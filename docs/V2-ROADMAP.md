@@ -1,0 +1,197 @@
+# V2 Roadmap
+
+**Baseline:** foundation complete (this commit). The roadmap is ordered by
+what blocks the Coimbatore launch, not by feature appeal. Every phase has an
+exit criterion that can be verified; “done” means tested, not scaffolded.
+
+Legend: **Done** · **Next** · **Later** · **Deferred** (not planned for launch)
+
+---
+
+## Phase 0 — Foundation (Done)
+
+**Goal:** a clean, tested base that fixes V1's structural defects.
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| Monorepo, workspace tooling, CI, secret scan | Done | `package.json`, `.github/workflows/ci.yml`, `scripts/scan-secrets.sh` |
+| Canonical taxonomy shared by Python and TypeScript | Done | `packages/domain/taxonomy.json`, both loaders |
+| Integer-paise domain helpers + plate + geo + matching | Done | `packages/domain`, `apps/api/app/domain` |
+| Auth: Argon2id, JWT access, rotating hashed refresh, CSRF, MFA | Done | `services/auth.py`, `core/security.py`, `core/middleware.py` |
+| Unified provider model with memberships and KYC | Done | `models/provider.py`, `services/providers.py` |
+| Vehicle CRUD | Done | `api/v1/vehicles.py` |
+| Booking state machine, offers, dispatch, cancellation | Done | `domain/booking_state.py`, `services/bookings.py` |
+| Server-owned pricing, GST, night rate, conditional fee | Done | `domain/pricing.py` |
+| Payments: intents, capture, cash, QR, webhook verification | Done | `services/payments.py` |
+| Admin: stats, KYC review, verification, roles, audit | Done | `api/v1/admin.py` |
+| Web app: all launch pages, EN/TA, cookie auth | Done | `apps/web/src/app` |
+| Initial schema + PostGIS indexes + migration | Done | `migrations/versions/0001_initial.py` |
+| Docker Compose, Caddy, systemd units | Done | `infra/` |
+
+**Exit criterion:** CI green (ruff, pytest, typecheck, unit tests, build,
+secret scan); no V1 files or secrets copied. Met — see
+`docs/MIGRATION-LOG.md`.
+
+---
+
+## Phase 1 — Launch readiness (Next)
+
+**Goal:** a real customer in Coimbatore can register, book, pay and review; a
+real provider can accept, serve and get paid; an admin can verify and audit.
+
+### 1.1 Delivery and notifications
+
+- [ ] Email provider (transactional) for verification and password reset;
+      remove the debug-code path entirely.
+- [ ] SMS/OTP for phone verification (India DLT-compliant provider).
+- [ ] Notification worker: consume `outbox_events`, write `notifications`,
+      send push via FCM, retry with backoff.
+- [ ] Offer expiry sweeper: expire `booking_offers` past `expires_at`, move
+      stale `searching` bookings to `expired`, notify the customer.
+- [ ] Multi-worker WebSocket fan-out via Redis pub/sub (or sticky sessions as
+      an interim control).
+
+**Exit:** a booking created on one API worker is visible to a socket held by
+another; reset mail arrives without echoing a code; expired offers free the
+booking.
+
+### 1.2 Payments and reconciliation
+
+- [ ] Razorpay sandbox end-to-end: order → checkout → signed webhook →
+      capture → booking completed; replay the webhook to prove idempotency.
+- [ ] Amount-mismatch and signature-failure tests with fixtures.
+- [ ] Refund endpoint (admin) with audit and status transition.
+- [ ] Daily reconciliation report: gateway settlements vs captured payments.
+- [ ] Cash/QR settlement confirmation restricted and audited; no timer.
+
+**Exit:** no payment can complete a booking without a capture record whose
+amount equals the server quote.
+
+### 1.3 Provider operations
+
+- [ ] Provider onboarding UX: create profile, add expertise/services, submit
+      KYC, see verification status.
+- [ ] KYC document storage in object storage with signed URLs; malware scanning;
+      delete on rejection.
+- [ ] Provider availability/location updates and “go online” flow.
+- [ ] Offer inbox with accept/decline and expiry countdown.
+- [ ] Provider earnings view (captured payments only; no payout ledger yet).
+- [ ] Penalty/suspension controls with reasons and audit.
+
+**Exit:** a mechanic and a virtual garage owned by the same account both appear
+in search and can accept bookings without duplicate logins.
+
+### 1.4 Admin and trust
+
+- [ ] Admin MFA enforced in production; recovery codes or a documented reset.
+- [ ] KYC queue with document preview, approve/reject notes, and bulk filters.
+- [ ] Booking inspection: timeline, payments, provider, customer, override with
+      mandatory reason.
+- [ ] Role management UI with confirmation and audit.
+- [ ] Content/security pages (terms, privacy, cancellation policy) in EN/TA.
+
+**Exit:** every admin mutation is attributable to a user and visible in
+`/admin/audit`.
+
+### 1.5 Web polish and accessibility
+
+- [ ] Tamil copy review by a native speaker; no untranslated keys.
+- [ ] Responsive layouts for 360 px, keyboard navigation, focus states,
+      reduced-motion.
+- [ ] Empty/error/loading states for every page.
+- [ ] Location permission fallback with manual address entry around Coimbatore.
+- [ ] PWA manifest and offline shell (no domain data cached as truth).
+
+**Exit:** axe/contrast check clean on launch pages; booking works on a mid-range
+Android phone.
+
+### 1.6 Operations
+
+- [ ] Production deploy on a single host (Compose + Caddy) with backups,
+      restore drill and log retention.
+- [ ] Uptime checks for `/health/ready`; alert on 5xx rate and payment failures.
+- [ ] Runbooks: rotate `JWT_SECRET` (invalidates sessions/MFA), rotate
+      Razorpay keys, restore database, revoke a compromised admin.
+- [ ] Rate-limit and body-size tuning under load.
+- [ ] Privacy: data export/delete request procedure (vehicles/bookings retained
+      where legally required).
+
+**Exit:** a restore from backup is demonstrated; an incident has a named owner
+and a written procedure.
+
+---
+
+## Phase 2 — Marketplace depth (Later)
+
+- Real-time location tracking with Redis-backed presence and ETA.
+- Chat between customer and provider (moderated, retained, no phone exposure).
+- Scheduling windows, reschedule and no-show handling.
+- Search ranking beyond distance/expertise: acceptance rate, recency,
+  conversion; A/B guardrails.
+- Favourites and repeat booking.
+- Reviews with provider replies and abuse reporting.
+- Dispute/ticket flow with evidence and admin resolution.
+- Payout/settlement ledger: commission, GST/TDS treatment, payout batches,
+  provider statements. Never simulated.
+- Fleet accounts (server-backed) and warranty records, if validated with users.
+
+---
+
+## Phase 3 — Mobile and expansion (Later)
+
+- Capacitor shell for Android/iOS using the same API and contracts.
+- Secure token storage (Keychain/Keystore), biometric unlock.
+- Push notifications wired to the outbox worker.
+- Tamil-first onboarding and low-bandwidth image handling.
+- Additional cities behind configuration (service radius, pricing policy,
+  provider supply) without forking the codebase.
+- Google/Apple sign-in with mandatory, fail-closed state validation.
+
+---
+
+## Phase 4 — Scale and intelligence (Later)
+
+- Read replicas, connection pooling (PgBouncer), partitioned events/audit.
+- Redis-backed WebSocket fan-out and presence at multi-region scale.
+- Demand forecasting, dynamic dispatch, provider incentives.
+- Fraud signals: payment/device/location anomalies, manual review queue.
+- Analytics warehouse and cohort reporting (privacy-reviewed).
+
+---
+
+## Explicitly deferred
+
+These are **not** planned for launch and have no schema or endpoints yet:
+parts marketplace and sellers, fitment, orders, referrals, certifications,
+charts component library, fleet localStorage demos, warranty local stores.
+They return only with a validated user need and a tested server design.
+
+---
+
+## Cross-cutting definition of done
+
+A feature is done when:
+
+1. The server is authoritative for money, state and identity.
+2. Expected failure modes return stable `error.code` values.
+3. Business rules have unit tests; the lifecycle has an integration test.
+4. Money is integer paise; no float rupees cross a boundary.
+5. EN and TA strings both exist; Tamil is typed against English keys.
+6. Authorization is explicit (role + ownership), not inferred from the body.
+7. `make test`, `make lint`, `make typecheck`, `make build` and
+   `make secret-scan` pass.
+8. Docs (`V2-API-PLAN`, `V2-DATABASE-PLAN`, `MIGRATION-LOG`) are updated in the
+   same commit.
+
+---
+
+## Launch gate (Phase 1 exit)
+
+- Payment integrity proven with sandbox webhooks and replay.
+- Reset/verification delivery works without exposing codes.
+- Provider onboarding + KYC + search + accept works for all three kinds.
+- Admin MFA and audit are active; overrides require a reason.
+- WebSocket tracking works across workers or is explicitly single-worker with
+  an operational constraint.
+- Backups restore; monitoring alerts fire; runbooks exist.
+- No critical/high issue from `docs/V1-ISSUES-AND-SECURITY.md` remains open.

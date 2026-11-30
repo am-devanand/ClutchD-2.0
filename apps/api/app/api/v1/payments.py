@@ -1,0 +1,178 @@
+import json
+from uuid import UUID
+
+from fastapi import APIRouter, Header, Request, Response
+from sqlalchemy import select
+
+from app.api.deps import AuthDep, SessionDep
+from app.core.config import get_settings
+from app.core.errors import ApiError
+from app.core.limiter import limiter
+from app.models import Booking, Payment
+from app.schemas import CashConfirmIn, PaymentIntentIn, PaymentIntentOut, PaymentOut
+from app.services import payments as payment_service
+
+router = APIRouter(prefix="/payments", tags=["payments"])
+
+
+async def _party_booking(db, booking: Booking, auth: AuthDep) -> Booking:
+    """Return the booking only when the caller is a party to it."""
+    if "admin" in auth.roles or str(booking.customer_id) == str(auth.user_id):
+        return booking
+    if booking.provider_id is not None:
+        from app.models import Provider, ProviderMember
+
+        member = await db.execute(
+            select(ProviderMember).where(
+                ProviderMember.provider_id == booking.provider_id,
+                ProviderMember.user_id == auth.user_id,
+            )
+        )
+        if member.scalar_one_or_none() is not None:
+            return booking
+        owned = await db.get(Provider, booking.provider_id)
+        if owned is not None and str(owned.owner_user_id) == str(auth.user_id):
+            return booking
+    raise ApiError("not_found", "Payment not found", status_code=404)
+
+
+async def _payment_party(db, payment: Payment, auth: AuthDep) -> Booking:
+    booking = await db.get(Booking, payment.booking_id)
+    if booking is None:
+        raise ApiError("not_found", "Payment not found", status_code=404)
+    return await _party_booking(db, booking, auth)
+
+
+@router.post(
+    "/bookings/{booking_id}", response_model=PaymentIntentOut, status_code=201
+)
+async def create_payment(
+    booking_id: UUID,
+    payload: PaymentIntentIn,
+    auth: AuthDep,
+    db: SessionDep,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> PaymentIntentOut:
+    booking = await db.get(Booking, booking_id)
+    if booking is None:
+        raise ApiError("not_found", "Booking not found", status_code=404)
+    payment, client = await payment_service.create_intent(
+        db,
+        booking=booking,
+        user=auth.user,
+        method=payload.method,
+        idempotency_key=idempotency_key,
+    )
+    await db.commit()
+    return PaymentIntentOut(**client)
+
+
+@router.get("/bookings/{booking_id}", response_model=list[PaymentOut])
+async def list_booking_payments(
+    booking_id: UUID, auth: AuthDep, db: SessionDep
+) -> list[Payment]:
+    booking = await db.get(Booking, booking_id)
+    if booking is None:
+        raise ApiError("not_found", "Booking not found", status_code=404)
+    await _party_booking(db, booking, auth)
+    result = await db.execute(
+        select(Payment)
+        .where(Payment.booking_id == booking.id)
+        .order_by(Payment.created_at.desc())
+    )
+    return list(result.scalars())
+
+
+@router.get("/{payment_id}", response_model=PaymentOut)
+async def get_payment(
+    payment_id: UUID, auth: AuthDep, db: SessionDep
+) -> Payment:
+    payment = await db.get(Payment, payment_id)
+    if payment is None:
+        raise ApiError("not_found", "Payment not found", status_code=404)
+    await _payment_party(db, payment, auth)
+    return payment
+
+
+@router.post("/{payment_id}/cash", response_model=PaymentOut)
+async def confirm_cash(
+    payment_id: UUID,
+    payload: CashConfirmIn,
+    auth: AuthDep,
+    db: SessionDep,
+) -> Payment:
+    payment = await db.get(Payment, payment_id)
+    if payment is None:
+        raise ApiError("not_found", "Payment not found", status_code=404)
+    if not payload.collected:
+        raise ApiError("not_collected", "Cash was not collected", status_code=400)
+    payment = await payment_service.confirm_cash(
+        db, payment, provider_user_id=auth.user_id
+    )
+    await db.commit()
+    await db.refresh(payment)
+    return payment
+
+
+@router.post("/{payment_id}/confirm-qr", response_model=PaymentOut)
+async def confirm_qr(
+    payment_id: UUID, auth: AuthDep, db: SessionDep
+) -> Payment:
+    if "admin" not in auth.roles:
+        raise ApiError("forbidden", "Admin only", status_code=403)
+    payment = await db.get(Payment, payment_id)
+    if payment is None:
+        raise ApiError("not_found", "Payment not found", status_code=404)
+    payment = await payment_service.confirm_qr_admin(
+        db, payment, admin_user_id=auth.user_id
+    )
+    await db.commit()
+    await db.refresh(payment)
+    return payment
+
+
+@router.post("/{payment_id}/capture", response_model=PaymentOut)
+@limiter.limit("10/minute")
+async def capture_fake(
+    request: Request, response: Response, payment_id: UUID, auth: AuthDep, db: SessionDep
+) -> Payment:
+    """Only available when PAYMENT_GATEWAY=fake (local/dev). Simulates a
+    successful gateway capture and is disabled in production by config."""
+    if get_settings().payment_gateway != "fake":
+        raise ApiError("not_found", "Not available", status_code=404)
+    payment = await db.get(Payment, payment_id)
+    if payment is None:
+        raise ApiError("not_found", "Payment not found", status_code=404)
+    booking = await _payment_party(db, payment, auth)
+    if str(booking.customer_id) != str(auth.user_id):
+        raise ApiError("forbidden", "Only the customer can pay", status_code=403)
+    payment = await payment_service.capture(
+        db,
+        payment,
+        gateway_payment_id=f"fake_{payment.id}",
+        confirmed_by="fake_gateway",
+    )
+    await db.commit()
+    await db.refresh(payment)
+    return payment
+
+
+@router.post("/webhook", status_code=200)
+@limiter.limit("120/minute")
+async def razorpay_webhook(
+    request: Request,
+    db: SessionDep,
+    x_razorpay_signature: str | None = Header(default=None),
+) -> Response:
+    body = await request.body()
+    if not x_razorpay_signature or not payment_service.verify_webhook_signature(
+        body, x_razorpay_signature
+    ):
+        raise ApiError("invalid_signature", "Invalid webhook signature", status_code=400)
+    try:
+        payload = json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise ApiError("invalid_payload", "Malformed webhook body", status_code=400) from exc
+    await payment_service.handle_razorpay_webhook(db, payload)
+    await db.commit()
+    return Response(status_code=200)

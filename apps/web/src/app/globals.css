@@ -1,0 +1,79 @@
+@import "tailwindcss";
+
+@theme {
+  --color-paper: #f4efe4;
+  --color-paper-deep: #eae2d2;
+  --color-ink: #14201d;
+  --color-ink-soft: #3d4a45;
+  --color-ink-faint: #6c7671;
+  --color-line: #d7cdbb;
+  --color-terracotta: #bf4f2c;
+  --color-terracotta-dark: #9a3d20;
+  --color-teal: #0e5a52;
+  --color-teal-soft: #d9e7e2;
+  --color-moss: #5c6b3f;
+  --color-sand: #e9d9bd;
+
+  --font-sans: "Inter", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --font-display: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
+
+  --radius-card: 1.25rem;
+  --shadow-card: 0 1px 0 rgba(20, 32, 29, 0.04), 0 18px 40px -28px rgba(20, 32, 29, 0.45);
+}
+
+@layer base {
+  * {
+    border-color: var(--color-line);
+  }
+
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+  }
+
+  ::selection {
+    background: var(--color-terracotta);
+    color: #fff8ef;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-teal);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .paper-grid {
+    background-image:
+      linear-gradient(to right, rgba(20, 32, 29, 0.045) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(20, 32, 29, 0.045) 1px, transparent 1px);
+    background-size: 44px 44px;
+  }
+
+  .eyebrow {
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--color-terracotta);
+  }
+
+  .prose-links a {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}

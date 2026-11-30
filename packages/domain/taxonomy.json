@@ -1,0 +1,168 @@
+{
+  "$schema_version": 1,
+  "description": "Canonical ClutchD domain taxonomy. Single source of truth for the API (Python) and web app (TypeScript). Labels are maintained in English and Tamil. Money is in paise (INR minor units).",
+  "default_locale": "en",
+  "supported_locales": ["en", "ta"],
+  "provider_kinds": [
+    { "id": "mechanic", "label": { "en": "Mobile mechanic", "ta": "மொபைல் மெக்கானிக்" } },
+    { "id": "virtual_garage", "label": { "en": "Virtual Garage", "ta": "மெய்நிகர் கேரேஜ்" } },
+    { "id": "physical_garage", "label": { "en": "Physical garage", "ta": "உண்மையான கேரேஜ்" } }
+  ],
+  "provider_statuses": [
+    { "id": "draft", "label": { "en": "Draft", "ta": "வரைவு" } },
+    { "id": "pending_verification", "label": { "en": "Pending verification", "ta": "சரிபார்ப்பு நிலுவையில்" } },
+    { "id": "verified", "label": { "en": "Verified", "ta": "சரிபார்க்கப்பட்டது" } },
+    { "id": "suspended", "label": { "en": "Suspended", "ta": "இடைநிறுத்தப்பட்டது" } }
+  ],
+  "booking_statuses": [
+    { "id": "searching", "label": { "en": "Finding a provider", "ta": "சேவை வழங்குநரைத் தேடுகிறது" } },
+    { "id": "assigned", "label": { "en": "Provider assigned", "ta": "சேவை வழங்குநர் ஒதுக்கப்பட்டார்" } },
+    { "id": "en_route", "label": { "en": "On the way", "ta": "வழியில்" } },
+    { "id": "in_progress", "label": { "en": "Work in progress", "ta": "பணி நடைபெறுகிறது" } },
+    { "id": "payment_pending", "label": { "en": "Payment pending", "ta": "பணம் நிலுவையில்" } },
+    { "id": "completed", "label": { "en": "Completed", "ta": "முடிந்தது" } },
+    { "id": "cancelled", "label": { "en": "Cancelled", "ta": "ரத்து செய்யப்பட்டது" } },
+    { "id": "expired", "label": { "en": "Expired", "ta": "காலாவதியானது" } }
+  ],
+  "expertise": [
+    { "id": "engine", "label": { "en": "Engine repair", "ta": "எஞ்சின் பழுது" } },
+    { "id": "electrical", "label": { "en": "Electrical systems", "ta": "மின்சார அமைப்புகள்" } },
+    { "id": "tires", "label": { "en": "Tyres & wheels", "ta": "டயர் மற்றும் சக்கரங்கள்" } },
+    { "id": "brakes", "label": { "en": "Brake systems", "ta": "பிரேக் அமைப்புகள்" } },
+    { "id": "transmission", "label": { "en": "Transmission", "ta": "டிரான்ஸ்மிஷன்" } },
+    { "id": "ac", "label": { "en": "AC & heating", "ta": "ஏசி மற்றும் வெப்பம்" } },
+    { "id": "bodywork", "label": { "en": "Body work", "ta": "பாடி வேலை" } },
+    { "id": "oil", "label": { "en": "Oil & fluids", "ta": "எண்ணெய் மற்றும் திரவங்கள்" } },
+    { "id": "battery", "label": { "en": "Battery service", "ta": "பேட்டரி சேவை" } },
+    { "id": "suspension", "label": { "en": "Suspension", "ta": "சஸ்பென்ஷன்" } },
+    { "id": "exhaust", "label": { "en": "Exhaust system", "ta": "வெளியேற்ற அமைப்பு" } },
+    { "id": "diagnostics", "label": { "en": "Diagnostics", "ta": "கண்டறிதல்" } }
+  ],
+  "issue_tags": [
+    {
+      "id": "flat_tire",
+      "label": { "en": "Flat tyre", "ta": "தட்டையான டயர்" },
+      "expertise": "tires",
+      "urgency": "high",
+      "estimate_paise": { "min": 20000, "max": 80000 }
+    },
+    {
+      "id": "engine_failure",
+      "label": { "en": "Engine failure", "ta": "எஞ்சின் கோளாறு" },
+      "expertise": "engine",
+      "urgency": "critical",
+      "estimate_paise": { "min": 200000, "max": 800000 }
+    },
+    {
+      "id": "battery_dead",
+      "label": { "en": "Dead battery", "ta": "பேட்டரி தீர்ந்தது" },
+      "expertise": "battery",
+      "urgency": "high",
+      "estimate_paise": { "min": 50000, "max": 200000 }
+    },
+    {
+      "id": "overheating",
+      "label": { "en": "Overheating", "ta": "அதிக வெப்பம்" },
+      "expertise": "engine",
+      "urgency": "high",
+      "estimate_paise": { "min": 80000, "max": 300000 }
+    },
+    {
+      "id": "brake_issue",
+      "label": { "en": "Brake issue", "ta": "பிரேக் சிக்கல்" },
+      "expertise": "brakes",
+      "urgency": "critical",
+      "estimate_paise": { "min": 100000, "max": 400000 }
+    },
+    {
+      "id": "oil_leak",
+      "label": { "en": "Oil leak", "ta": "எண்ணெய் கசிவு" },
+      "expertise": "oil",
+      "urgency": "medium",
+      "estimate_paise": { "min": 50000, "max": 250000 }
+    },
+    {
+      "id": "electrical",
+      "label": { "en": "Electrical problem", "ta": "மின்சார பிரச்சினை" },
+      "expertise": "electrical",
+      "urgency": "high",
+      "estimate_paise": { "min": 60000, "max": 300000 }
+    },
+    {
+      "id": "ac_not_working",
+      "label": { "en": "AC not working", "ta": "ஏசி வேலை செய்யவில்லை" },
+      "expertise": "ac",
+      "urgency": "medium",
+      "estimate_paise": { "min": 100000, "max": 500000 }
+    },
+    {
+      "id": "transmission",
+      "label": { "en": "Transmission issue", "ta": "டிரான்ஸ்மிஷன் சிக்கல்" },
+      "expertise": "transmission",
+      "urgency": "high",
+      "estimate_paise": { "min": 300000, "max": 1000000 }
+    },
+    {
+      "id": "starting_issue",
+      "label": { "en": "Vehicle won't start", "ta": "வாகனம் ஸ்டார்ட் ஆகவில்லை" },
+      "expertise": "engine",
+      "urgency": "high",
+      "estimate_paise": { "min": 50000, "max": 300000 }
+    },
+    {
+      "id": "noise",
+      "label": { "en": "Strange noise", "ta": "விசித்திரமான சத்தம்" },
+      "expertise": "diagnostics",
+      "urgency": "low",
+      "estimate_paise": { "min": 30000, "max": 200000 }
+    },
+    {
+      "id": "other",
+      "label": { "en": "Something else", "ta": "மற்றவை" },
+      "expertise": null,
+      "urgency": "medium",
+      "estimate_paise": { "min": 50000, "max": 500000 }
+    }
+  ],
+  "service_categories": [
+    {
+      "id": "repair",
+      "label": { "en": "Repairs", "ta": "பழுதுபார்ப்பு" },
+      "services": [
+        { "id": "general_service", "label": { "en": "General service", "ta": "பொது சேவை" }, "expertise": "engine" },
+        { "id": "brake_repair", "label": { "en": "Brake repair", "ta": "பிரேக் பழுது" }, "expertise": "brakes" },
+        { "id": "clutch_repair", "label": { "en": "Clutch repair", "ta": "கிளட்ச் பழுது" }, "expertise": "transmission" },
+        { "id": "suspension_repair", "label": { "en": "Suspension repair", "ta": "சஸ்பென்ஷன் பழுது" }, "expertise": "suspension" },
+        { "id": "electrical_repair", "label": { "en": "Electrical repair", "ta": "மின்சார பழுது" }, "expertise": "electrical" },
+        { "id": "bodywork", "label": { "en": "Body work", "ta": "பாடி வேலை" }, "expertise": "bodywork" }
+      ]
+    },
+    {
+      "id": "maintenance",
+      "label": { "en": "Maintenance", "ta": "பராமரிப்பு" },
+      "services": [
+        { "id": "oil_change", "label": { "en": "Oil change", "ta": "எண்ணெய் மாற்றம்" }, "expertise": "oil" },
+        { "id": "ac_service", "label": { "en": "AC service", "ta": "ஏசி சேவை" }, "expertise": "ac" },
+        { "id": "tyre_rotation", "label": { "en": "Tyre rotation", "ta": "டயர் சுழற்சி" }, "expertise": "tires" },
+        { "id": "battery_check", "label": { "en": "Battery check", "ta": "பேட்டரி சோதனை" }, "expertise": "battery" }
+      ]
+    },
+    {
+      "id": "diagnostics",
+      "label": { "en": "Diagnostics", "ta": "கண்டறிதல்" },
+      "services": [
+        { "id": "engine_diagnostic", "label": { "en": "Engine diagnostic", "ta": "எஞ்சின் கண்டறிதல்" }, "expertise": "diagnostics" },
+        { "id": "pre_purchase_inspection", "label": { "en": "Pre-purchase inspection", "ta": "வாங்கும் முன் பரிசோதனை" }, "expertise": "diagnostics" }
+      ]
+    },
+    {
+      "id": "roadside",
+      "label": { "en": "Roadside help", "ta": "சாலையோர உதவி" },
+      "services": [
+        { "id": "flat_tyre_help", "label": { "en": "Flat tyre help", "ta": "தட்டையான டயர் உதவி" }, "expertise": "tires" },
+        { "id": "jump_start", "label": { "en": "Jump start", "ta": "ஜம்ப் ஸ்டார்ட்" }, "expertise": "battery" },
+        { "id": "towing", "label": { "en": "Towing", "ta": "இழுத்துச் செல்லுதல்" }, "expertise": null }
+      ]
+    }
+  ]
+}

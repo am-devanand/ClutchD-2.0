@@ -1,0 +1,21 @@
+# Single TLS entry point. Web and API share one origin, so session cookies
+# stay same-site and the API never needs permissive CORS in production.
+{$DOMAIN:localhost} {
+	encode zstd gzip
+
+	@api path /api/* /ws/*
+	handle @api {
+		reverse_proxy api:8000
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}

@@ -1,0 +1,248 @@
+# V2 Database Plan
+
+**Engine:** PostgreSQL 16 + PostGIS 3.4 in production and Docker. SQLite
+(`aiosqlite`) is used only for the test suite and must remain portable.
+
+**Authority:** `apps/api/migrations/versions/0001_initial.py` is the single
+initial migration. Models under `apps/api/app/models/` and the migration are
+kept in sync; `alembic check` must report no drift before a migration commit.
+
+---
+
+## 1. Conventions
+
+- Primary keys are UUIDs (`uuid.uuid4`), except type-specific detail tables
+  which use `provider_id` as their primary key.
+- `created_at`/`updated_at` are timezone-aware UTC (`TIMESTAMPTZ` in
+  PostgreSQL).
+- Foreign keys are explicit about deletion: `CASCADE` for owned children,
+  `RESTRICT` where history must survive (bookings, payments), `SET NULL` for
+  optional reviewers/actors.
+- **Money is `INTEGER` paise.** No `FLOAT`, `NUMERIC` rupees or currency
+  strings in arithmetic. The only non-integer money field is none.
+- Distances are `FLOAT` metres/kilometres for display; fees are integer paise.
+- Tax is stored as basis points (`gst_rate_bp = 1800`) plus the resolved
+  `gst_paise`.
+- Enumerations are short strings validated in the domain layer, not PostgreSQL
+  enums, so adding a value does not require a type migration. `taxonomy.json`
+  is the single vocabulary source.
+- No raw document bytes, full government identifiers or secrets are stored.
+
+---
+
+## 2. Table catalogue
+
+### 2.1 Identity and security
+
+| Table | Key columns | Constraints / notes |
+| --- | --- | --- |
+| `users` | `email`, `phone`, `full_name`, `password_hash`, `locale`, `is_active`, `mfa_secret_encrypted`, `mfa_enabled` | unique email, unique phone (nullable), Argon2id hash, encrypted TOTP |
+| `role_assignments` | `user_id`, `role`, `granted_at` | `UNIQUE(user_id, role)`, cascade on user delete |
+| `auth_sessions` | `user_id`, `family_id`, `refresh_hash`, `user_agent`, `ip_address`, `expires_at`, `revoked_at`, `revoked_reason`, `replaced_by_id` | unique `refresh_hash`; indexes on user, family, expiry |
+| `password_reset_tokens` | `user_id`, `code_hash`, `attempts`, `expires_at`, `used_at` | hash only, no plaintext code |
+
+Roles are additive: `customer`, `mechanic`, `virtual_garage`,
+`physical_garage`, `admin`. Registration grants `customer`; provider roles are
+granted when the provider is created.
+
+### 2.2 Providers
+
+| Table | Key columns | Constraints / notes |
+| --- | --- | --- |
+| `providers` | `owner_user_id`, `kind`, `display_name`, `status`, `verified`, `available`, `penalized`, `rating`, `rating_count`, `base_lat`, `base_lon`, `address_line`, `city`, `phone`, `upi_id`, `description` | `UNIQUE(owner_user_id, kind)`; indexes on kind/status/verified/available/owner |
+| `provider_members` | `provider_id`, `user_id`, `member_role` | `UNIQUE(provider_id, user_id)` |
+| `provider_expertise` | `provider_id`, `expertise_id` | `UNIQUE(provider_id, expertise_id)`; id validated against taxonomy |
+| `provider_services` | `provider_id`, `service_id`, `base_price_paise` | `UNIQUE(provider_id, service_id)`; base price optional |
+| `provider_kyc_documents` | `provider_id`, `document_type`, `identifier_masked`, `file_key`, `status`, `reviewed_by_user_id`, `reviewed_at`, `notes` | masked identifier and object key only |
+| `virtual_garage_details` | `provider_id` (PK), `storage_capacity`, `access_hours`, `pickup_available` | one row per virtual garage |
+| `physical_garage_details` | `provider_id` (PK), `bay_count`, `opening_hours` | one row per physical garage |
+
+`kind` is one of `mechanic`, `virtual_garage`, `physical_garage`. One account
+may own one provider of each kind (requirement: one account, multiple
+capabilities).
+
+### 2.3 Customers and vehicles
+
+| Table | Key columns | Constraints / notes |
+| --- | --- | --- |
+| `vehicles` | `owner_user_id`, `make`, `model`, `year`, `fuel_type`, `transmission`, `colour`, `plate_normalized`, `odometer_km`, `nickname` | `UNIQUE(owner_user_id, plate_normalized)`; index on plate |
+
+`plate_normalized` is the canonical form produced by
+`domain/plate.py`/`packages/domain/src/plate.ts`; display formatting is
+separate. A vehicle is owned by exactly one customer; soft deletion is not
+used — deleting a vehicle with bookings is blocked by `RESTRICT`.
+
+### 2.4 Bookings and dispatch
+
+| Table | Key columns | Constraints / notes |
+| --- | --- | --- |
+| `bookings` | `customer_id`, `vehicle_id`, `provider_id`, `status`, `issue_tag`, `service_id`, `description`, `location_lat`, `location_lon`, `address`, `scheduled_at`, `assigned_at`, `started_at`, `completed_at`, `cancelled_at`, `cancelled_by`, `cancel_reason`, money breakdown | `RESTRICT` on customer/vehicle, `SET NULL` on provider; index on status/customer/provider |
+| `booking_offers` | `booking_id`, `provider_id`, `status`, `score`, `distance_m`, `expires_at`, `responded_at` | `UNIQUE(booking_id, provider_id)`; indexes on booking/provider/status |
+| `booking_events` | `booking_id`, `actor_user_id`, `actor_role`, `from_status`, `to_status`, `event_type`, `note`, `created_at` | append-only timeline; index on booking/created |
+
+Booking money columns (all integer paise):
+
+```
+service_paise
+distance_m, distance_km, distance_rate_paise_per_km, distance_fee_paise
+convenience_fee_paise
+cancellation_fee_paise
+subtotal_paise
+gst_rate_bp, gst_paise
+total_paise
+currency (INR)
+```
+
+The breakdown is written only by `domain/pricing.py` through
+`services/bookings.py`; no endpoint accepts these fields.
+
+### 2.5 Payments, reviews and messaging
+
+| Table | Key columns | Constraints / notes |
+| --- | --- | --- |
+| `payments` | `booking_id`, `method`, `status`, `amount_paise`, `currency`, `gateway_order_id`, `gateway_payment_id`, `idempotency_key`, `failure_reason`, `captured_at`, `refunded_at` | unique idempotency key; indexes on booking/status/gateway ids; `RESTRICT` on booking |
+| `reviews` | `booking_id`, `customer_id`, `provider_id`, `rating`, `comment` | `UNIQUE(booking_id)` — one review per booking |
+| `notifications` | `user_id`, `type`, `title`, `body`, `booking_id`, `read_at` | indexes on user/created |
+| `device_tokens` | `user_id`, `token`, `platform`, `enabled`, `last_seen_at` | unique token; delivery not implemented |
+| `audit_logs` | `actor_user_id`, `action`, `entity_type`, `entity_id`, `ip_address`, `payload` (JSON) | indexes on actor/action/entity/created |
+| `outbox_events` | `topic`, `payload` (JSON), `attempts`, `available_at`, `published_at`, `last_error` | transactional-outbox seam; indexes on topic/available_at |
+
+`payments.amount_paise` is copied from `bookings.total_paise` server-side. It
+is never accepted from the client (V1 issue P-2).
+
+---
+
+## 3. Relationships (simplified)
+
+```
+users 1─* role_assignments
+users 1─* auth_sessions
+users 1─* vehicles
+users 1─* providers (owner)
+users *─* providers (provider_members)
+
+providers 1─* provider_expertise
+providers 1─* provider_services
+providers 1─* provider_kyc_documents
+providers 1─1 virtual_garage_details
+providers 1─1 physical_garage_details
+
+bookings *─1 users (customer)
+bookings *─1 vehicles
+bookings *─0..1 providers
+bookings 1─* booking_offers
+bookings 1─* booking_events
+bookings 1─* payments
+bookings 1─0..1 reviews
+
+users 1─* notifications
+users 1─* device_tokens
+users 1─* audit_logs (actor)
+```
+
+---
+
+## 4. Indexes and geography
+
+Beyond primary/foreign-key indexes:
+
+- `ix_providers_geog` — GiST on
+  `geography(ST_SetSRID(ST_MakePoint(base_lon, base_lat), 4326))`.
+- `ix_bookings_geog` — GiST on
+  `geography(ST_SetSRID(ST_MakePoint(location_lon, location_lat), 4326))`.
+- Partial/plain indexes on `providers.kind/status/verified/available`,
+  `bookings.status`, `booking_offers.status/expires_at` (expiry queries),
+  `auth_sessions.expires_at/family_id`, `payments.gateway_order_id`.
+- Functional indexes are created only when the dialect is PostgreSQL; SQLite
+  tests skip them, so no `geoalchemy2` types are imported by models.
+
+Search uses a bounding box/radius filter in SQL where possible and falls back
+to haversine in `domain/geo.py`; the pure Python path is what unit tests cover.
+
+---
+
+## 5. Data integrity rules
+
+1. A booking can only be assigned to a provider of an eligible kind/expertise;
+   enforced in the service and covered by tests.
+2. A booking has at most one accepted offer; competing offers are declined in
+   the same transaction as accept.
+3. A review requires a completed booking owned by the caller; duplicate reviews
+   are blocked by the unique constraint and return 409.
+4. A payment's amount must equal the booking total at intent creation; capture
+   re-checks the gateway amount.
+5. Role assignments are additive and unique per `(user, role)`.
+6. Provider KYC documents never store raw bytes or complete document numbers.
+7. Deleting a user cascades sessions/roles/vehicles/tokens but is restricted by
+   bookings and payments, preserving financial history.
+
+---
+
+## 6. Money and rounding
+
+- Inputs and outputs are integer paise. `₹1 = 100 paise`.
+- Distance is rounded to two decimal kilometres (10 m) before multiplying.
+- Fee rounding uses `Decimal(...).quantize(Decimal("1"), ROUND_HALF_UP)`.
+- GST is computed on the subtotal with `percentage_bp`, which multiplies by
+  basis points and rounds half-up.
+- Display conversion happens only at the edge (`formatMoney`) and never feeds
+  back into storage.
+- The quote stores the policy values used (`gst_rate_bp`,
+  `distance_rate_paise_per_km`) for auditability.
+
+---
+
+## 7. Migration policy
+
+- `0001_initial` created the full foundation schema; it is immutable once
+  applied.
+- New changes: `alembic revision --autogenerate -m "..."`; review the generated
+  file (Alembic misses functional indexes and enum/string check intent).
+- Run `alembic upgrade head` against PostgreSQL, then
+  `alembic check` (must be clean) and the SQLite test suite.
+- Destructive changes require a two-step migration (add → backfill → switch →
+  drop) and a note in `docs/MIGRATION-LOG.md`.
+- Never edit an applied migration; never deploy a migration that has not been
+  replayed from an empty database.
+- PostGIS statements are guarded by dialect so SQLite can create the same
+  logical schema.
+
+---
+
+## 8. Retention and privacy
+
+- Bookings and payments are financial history: retain; do not cascade from
+  users.
+- Auth sessions: expired/revoked rows can be pruned after the refresh TTL.
+- Password reset tokens: prune after expiry; only hashes exist.
+- Audit logs: retain for admin accountability.
+- KYC: store masked identifiers and object keys; delete the object when the
+  provider is removed, keep the review record.
+- Backups must be encrypted; no credentials in the database beyond Argon2id
+  hashes, refresh hashes and encrypted TOTP secrets.
+
+---
+
+## 9. Deliberately deferred tables
+
+Not scaffolded, to avoid dead schema: marketplace products/sellers/fitment,
+fleet, warranty claims, certifications, disputes/tickets, payout ledger,
+settlement batches, chat messages, referral codes. Each will get its own
+migration when the feature is built and tested.
+
+---
+
+## 10. Verification checklist
+
+```bash
+cd apps/api
+.venv/bin/alembic upgrade head        # PostgreSQL
+.venv/bin/alembic check               # no model drift
+.venv/bin/pytest -q                   # SQLite portability + business rules
+```
+
+The test suite builds the schema from SQLAlchemy metadata against SQLite
+(`Base.metadata.create_all`) and exercises the business rules; keeping the
+models and `0001_initial` in sync is a review requirement (`alembic check`).
+The PostgreSQL/PostGIS migration path is run by the Docker Compose `migrate`
+service. Results are recorded in `docs/MIGRATION-LOG.md`.

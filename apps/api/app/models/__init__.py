@@ -1,0 +1,46 @@
+"""Import every model so ``Base.metadata`` is complete for Alembic/tests."""
+
+from app.models.booking import Booking, BookingEvent, BookingOffer
+from app.models.misc import (
+    AuditLog,
+    DeviceToken,
+    Notification,
+    OutboxEvent,
+    Payment,
+    Review,
+)
+from app.models.provider import (
+    PhysicalGarageDetails,
+    Provider,
+    ProviderExpertise,
+    ProviderKYCDocument,
+    ProviderMember,
+    ProviderService,
+    VirtualGarageDetails,
+)
+from app.models.user import AuthSession, PasswordResetToken, RoleAssignment, User
+from app.models.vehicle import Vehicle
+
+__all__ = [
+    "AuditLog",
+    "AuthSession",
+    "Booking",
+    "BookingEvent",
+    "BookingOffer",
+    "DeviceToken",
+    "Notification",
+    "OutboxEvent",
+    "PasswordResetToken",
+    "Payment",
+    "PhysicalGarageDetails",
+    "Provider",
+    "ProviderExpertise",
+    "ProviderKYCDocument",
+    "ProviderMember",
+    "ProviderService",
+    "Review",
+    "RoleAssignment",
+    "User",
+    "Vehicle",
+    "VirtualGarageDetails",
+]

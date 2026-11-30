@@ -1,0 +1,366 @@
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+from app.domain.plate import canonical_plate, is_valid_indian_plate
+
+Locale = Literal["en", "ta"]
+ProviderKind = Literal["mechanic", "virtual_garage", "physical_garage"]
+CANCEL_REASONS = Literal[
+    "changed_mind",
+    "found_other_provider",
+    "provider_too_late",
+    "price_too_high",
+    "emergency",
+    "other",
+]
+
+
+class ORMModel(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+
+# ── Auth ────────────────────────────────────────────────────────────────
+class RegisterIn(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=10, max_length=128)
+    full_name: str = Field(min_length=2, max_length=120)
+    phone: str | None = Field(default=None, max_length=20)
+    locale: Locale = "en"
+
+
+class LoginIn(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=128)
+    totp_code: str | None = Field(default=None, min_length=6, max_length=6)
+
+
+class RefreshIn(BaseModel):
+    """Mobile clients send the refresh token in the body; web uses the cookie."""
+
+    refresh_token: str | None = None
+
+
+class UserOut(ORMModel):
+    id: UUID
+    email: EmailStr
+    phone: str | None
+    full_name: str
+    locale: str
+    is_active: bool
+    mfa_enabled: bool
+    roles: list[str] = []
+    created_at: datetime
+
+
+class TokenOut(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int
+    refresh_token: str | None = None
+    csrf_token: str | None = None
+    user: UserOut
+
+
+class PasswordForgotIn(BaseModel):
+    email: EmailStr
+
+
+class PasswordResetIn(BaseModel):
+    email: EmailStr
+    code: str = Field(min_length=6, max_length=12)
+    new_password: str = Field(min_length=10, max_length=128)
+
+
+class MfaEnableIn(BaseModel):
+    code: str = Field(min_length=6, max_length=6)
+
+
+class MfaSetupOut(BaseModel):
+    secret: str
+    otpauth_uri: str
+
+
+class MeUpdate(BaseModel):
+    full_name: str | None = Field(default=None, min_length=2, max_length=120)
+    phone: str | None = Field(default=None, max_length=20)
+    locale: Locale | None = None
+
+
+class DeviceTokenIn(BaseModel):
+    token: str = Field(min_length=8, max_length=255)
+    platform: Literal["android", "ios", "web"]
+
+
+# ── Vehicles ────────────────────────────────────────────────────────────
+class VehicleIn(BaseModel):
+    make: str = Field(min_length=1, max_length=60)
+    model: str = Field(min_length=1, max_length=80)
+    year: int | None = Field(default=None, ge=1950, le=2100)
+    fuel_type: Literal["petrol", "diesel", "cng", "electric", "hybrid"] | None = None
+    transmission: Literal["manual", "automatic"] | None = None
+    colour: str | None = Field(default=None, max_length=30)
+    plate: str = Field(min_length=5, max_length=16)
+    odometer_km: int | None = Field(default=None, ge=0)
+    nickname: str | None = Field(default=None, max_length=60)
+
+    @field_validator("plate")
+    @classmethod
+    def _valid_plate(cls, value: str) -> str:
+        if not is_valid_indian_plate(value):
+            raise ValueError("plate must be a valid Indian registration number")
+        return canonical_plate(value)
+
+
+class VehicleUpdate(BaseModel):
+    make: str | None = Field(default=None, min_length=1, max_length=60)
+    model: str | None = Field(default=None, min_length=1, max_length=80)
+    year: int | None = Field(default=None, ge=1950, le=2100)
+    fuel_type: Literal["petrol", "diesel", "cng", "electric", "hybrid"] | None = None
+    transmission: Literal["manual", "automatic"] | None = None
+    colour: str | None = Field(default=None, max_length=30)
+    odometer_km: int | None = Field(default=None, ge=0)
+    nickname: str | None = Field(default=None, max_length=60)
+
+
+class VehicleOut(ORMModel):
+    id: UUID
+    make: str
+    model: str
+    year: int | None
+    fuel_type: str | None
+    transmission: str | None
+    colour: str | None
+    plate: str = Field(validation_alias="plate_normalized")
+    odometer_km: int | None
+    nickname: str | None
+    created_at: datetime
+
+
+# ── Providers ───────────────────────────────────────────────────────────
+class ProviderIn(BaseModel):
+    kind: ProviderKind
+    display_name: str = Field(min_length=2, max_length=160)
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+    address_line: str | None = Field(default=None, max_length=255)
+    city: str = Field(default="Coimbatore", max_length=80)
+    phone: str | None = Field(default=None, max_length=20)
+    upi_id: str | None = Field(default=None, max_length=120)
+    description: str | None = Field(default=None, max_length=2000)
+    expertise: list[str] = []
+    services: list[str] = []
+    storage_capacity: int | None = Field(default=None, ge=0)
+    access_hours: str | None = Field(default=None, max_length=80)
+    pickup_available: bool | None = None
+    bay_count: int | None = Field(default=None, ge=0)
+    opening_hours: str | None = Field(default=None, max_length=80)
+
+
+class ProviderUpdate(BaseModel):
+    display_name: str | None = Field(default=None, min_length=2, max_length=160)
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lon: float | None = Field(default=None, ge=-180, le=180)
+    address_line: str | None = Field(default=None, max_length=255)
+    phone: str | None = Field(default=None, max_length=20)
+    upi_id: str | None = Field(default=None, max_length=120)
+    description: str | None = Field(default=None, max_length=2000)
+    available: bool | None = None
+    expertise: list[str] | None = None
+    services: list[str] | None = None
+
+
+class ProviderOut(ORMModel):
+    id: UUID
+    owner_user_id: UUID
+    kind: str
+    display_name: str
+    status: str
+    verified: bool
+    available: bool
+    penalized: bool
+    rating: float
+    rating_count: int
+    base_lat: float
+    base_lon: float
+    address_line: str | None
+    city: str
+    phone: str | None
+    upi_id: str | None
+    description: str | None
+    expertise: list[str] = []
+    services: list[str] = []
+    created_at: datetime
+
+
+class KycIn(BaseModel):
+    document_type: Literal["aadhaar", "driving_licence", "gst", "shop_licence", "other"]
+    identifier_masked: str | None = Field(default=None, max_length=40)
+    file_key: str | None = Field(default=None, max_length=255)
+
+
+class ProviderMatchOut(ProviderOut):
+    distance_m: float
+    score: float
+
+
+# ── Bookings ────────────────────────────────────────────────────────────
+class BookingIn(BaseModel):
+    vehicle_id: UUID
+    issue_tag: str | None = Field(default=None, max_length=40)
+    service_id: str | None = Field(default=None, max_length=40)
+    description: str | None = Field(default=None, max_length=2000)
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+    address: str | None = Field(default=None, max_length=255)
+    scheduled_at: datetime | None = None
+
+
+class BookingStatusIn(BaseModel):
+    status: Literal[
+        "assigned",
+        "en_route",
+        "in_progress",
+        "payment_pending",
+        "completed",
+        "cancelled",
+        "expired",
+    ]
+    note: str | None = Field(default=None, max_length=255)
+    reason: CANCEL_REASONS | None = None
+
+
+class FinalizeIn(BaseModel):
+    service_paise: int = Field(ge=0, le=100_000_000)
+
+
+class CancelIn(BaseModel):
+    reason: CANCEL_REASONS = "other"
+    note: str | None = Field(default=None, max_length=255)
+
+
+class OfferOut(ORMModel):
+    id: UUID
+    booking_id: UUID
+    provider_id: UUID
+    status: str
+    score: float
+    distance_m: float
+    expires_at: datetime
+    created_at: datetime
+
+
+class BookingOut(ORMModel):
+    id: UUID
+    customer_id: UUID
+    vehicle_id: UUID
+    provider_id: UUID | None
+    status: str
+    issue_tag: str | None
+    service_id: str | None
+    description: str | None
+    location_lat: float
+    location_lon: float
+    address: str | None
+    scheduled_at: datetime | None
+    assigned_at: datetime | None
+    started_at: datetime | None
+    completed_at: datetime | None
+    cancelled_at: datetime | None
+    cancelled_by: str | None
+    cancel_reason: str | None
+    currency: str
+    service_paise: int
+    distance_m: float
+    distance_km: float
+    distance_rate_paise_per_km: int
+    distance_fee_paise: int
+    convenience_fee_paise: int
+    cancellation_fee_paise: int
+    subtotal_paise: int
+    gst_rate_bp: int
+    gst_paise: int
+    total_paise: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class QuoteOut(BaseModel):
+    booking_id: UUID
+    currency: str = "INR"
+    service_paise: int
+    distance_km: float
+    distance_rate_paise_per_km: int
+    distance_fee_paise: int
+    convenience_fee_paise: int
+    cancellation_fee_paise: int
+    subtotal_paise: int
+    gst_rate_bp: int
+    gst_paise: int
+    total_paise: int
+
+
+class ReviewIn(BaseModel):
+    rating: int = Field(ge=1, le=5)
+    comment: str | None = Field(default=None, max_length=2000)
+
+
+class ReviewOut(ORMModel):
+    id: UUID
+    booking_id: UUID
+    provider_id: UUID
+    rating: int
+    comment: str | None
+    created_at: datetime
+
+
+# ── Payments ────────────────────────────────────────────────────────────
+class PaymentIntentIn(BaseModel):
+    method: Literal["razorpay", "cash", "qr"]
+
+
+class PaymentOut(ORMModel):
+    id: UUID
+    booking_id: UUID
+    method: str
+    status: str
+    amount_paise: int
+    currency: str
+    gateway_order_id: str | None
+    gateway_payment_id: str | None
+    created_at: datetime
+
+
+class PaymentIntentOut(BaseModel):
+    payment_id: UUID
+    method: str
+    status: str
+    amount_paise: int
+    currency: str
+    gateway_order_id: str | None = None
+    razorpay_key_id: str | None = None
+    upi_uri: str | None = None
+
+
+class CashConfirmIn(BaseModel):
+    collected: bool = True
+
+
+# ── Admin ───────────────────────────────────────────────────────────────
+class ProviderVerifyIn(BaseModel):
+    verified: bool
+    note: str | None = Field(default=None, max_length=255)
+
+
+class KycReviewIn(BaseModel):
+    status: Literal["approved", "rejected"]
+    notes: str | None = Field(default=None, max_length=500)
+
+
+class RoleChangeIn(BaseModel):
+    role: Literal["customer", "mechanic", "virtual_garage", "physical_garage", "admin"]
+    grant: bool = True

@@ -1,0 +1,19 @@
+{
+  "name": "clutchd",
+  "version": "2.0.0",
+  "private": true,
+  "description": "ClutchD 2.0 monorepo — vehicle care platform for Coimbatore",
+  "workspaces": [
+    "apps/web",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm --workspace @clutchd/web run dev",
+    "build": "npm --workspace @clutchd/web run build",
+    "test": "npm --workspace @clutchd/domain run test && npm --workspace @clutchd/web run test",
+    "typecheck": "npm --workspace @clutchd/web run typecheck"
+  },
+  "engines": {
+    "node": ">=20.9"
+  }
+}

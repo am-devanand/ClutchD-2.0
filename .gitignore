@@ -1,0 +1,66 @@
+# ── Secrets ──────────────────────────────────────────────────────────────
+# Never commit real credentials. Only *.example files belong in git.
+.env
+.env.*
+!.env.example
+!*.env.example
+*.pem
+*.key
+*.p12
+*.keystore
+*.jks
+googleauth.txt
+secrets/
+credentials/
+
+# ── Python ───────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# ── Node / Next.js ───────────────────────────────────────────────────────
+node_modules/
+.next/
+out/
+.turbo/
+*.tsbuildinfo
+next-env.d.ts
+npm-debug.log*
+yarn-error.log*
+
+# ── Test / tooling output ────────────────────────────────────────────────
+playwright-report/
+test-results/
+coverage/
+
+# ── Uploads / runtime data ───────────────────────────────────────────────
+uploads/
+media/
+*.sqlite
+*.db
+pgdata/
+redis-data/
+
+# ── Mobile build artifacts ───────────────────────────────────────────────
+*.apk
+*.aab
+apps/mobile/android/.gradle/
+apps/mobile/android/app/build/
+apps/mobile/android/local.properties
+
+# ── OS / editors ─────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

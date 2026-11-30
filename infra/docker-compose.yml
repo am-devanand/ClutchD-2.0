@@ -1,0 +1,123 @@
+name: clutchd
+
+# Local/production-like stack: PostgreSQL 16 + PostGIS, Redis, the FastAPI
+# service, the Next.js web app and Caddy as the single TLS entry point.
+#
+#   cp .env.example .env      # fill in real values, never commit it
+#   docker compose -f infra/docker-compose.yml up --build
+#
+# The browser reaches both the web app and the API through Caddy, so cookies
+# stay same-site. Set PUBLIC_API_URL to the public origin when deploying.
+
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-clutchd}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-clutchd}
+      POSTGRES_DB: ${POSTGRES_DB:-clutchd}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-clutchd} -d ${POSTGRES_DB:-clutchd}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  migrate:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+    command: ["alembic", "upgrade", "head"]
+    env_file:
+      - ../.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-clutchd}:${POSTGRES_PASSWORD:-clutchd}@db:5432/${POSTGRES_DB:-clutchd}
+      SYNC_DATABASE_URL: postgresql://${POSTGRES_USER:-clutchd}:${POSTGRES_PASSWORD:-clutchd}@db:5432/${POSTGRES_DB:-clutchd}
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-clutchd}:${POSTGRES_PASSWORD:-clutchd}@db:5432/${POSTGRES_DB:-clutchd}
+      SYNC_DATABASE_URL: postgresql://${POSTGRES_USER:-clutchd}:${POSTGRES_PASSWORD:-clutchd}@db:5432/${POSTGRES_DB:-clutchd}
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  web:
+    build:
+      context: ..
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8080}
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+      - "${HTTPS_PORT:-8443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+    depends_on:
+      - web
+      - api
+
+volumes:
+  pgdata:
+  redisdata:
+  caddydata:
+  caddyconfig:

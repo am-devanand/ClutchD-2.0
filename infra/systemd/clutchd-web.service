@@ -1,0 +1,33 @@
+[Unit]
+Description=ClutchD web (Next.js)
+After=network-online.target clutchd-api.service
+Wants=network-online.target
+PartOf=clutchd.target
+
+[Service]
+Type=simple
+User=clutchd
+Group=clutchd
+WorkingDirectory=/srv/clutchd/apps/web
+EnvironmentFile=/etc/clutchd/web.env
+Environment=NODE_ENV=production
+Environment=PORT=3000
+Environment=HOSTNAME=127.0.0.1
+ExecStart=/usr/bin/node .next/standalone/apps/web/server.js
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/clutchd/apps/web/.next/cache
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

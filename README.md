@@ -1,0 +1,110 @@
+# ClutchD 2.0
+
+Vehicle care for Coimbatore, rebuilt from the ground up. One account can be a
+customer, a mechanic, a Virtual Garage and a physical garage at the same time.
+English and Tamil, INR only, every amount stored as integer paise.
+
+> V1 (`dharaneesh-sys/ClutchD-Frontend`, `ClutchD-Backend`) is the read-only
+> reference. This repository is a clean rebuild; it does not share history,
+> configuration or credentials with V1.
+
+## What is here
+
+| Path | Purpose |
+| --- | --- |
+| `apps/api` | FastAPI + async SQLAlchemy 2 + PostgreSQL/PostGIS + Redis |
+| `apps/web` | Next.js 16 App Router + React 19 + Tailwind 4 |
+| `apps/mobile` | Capacitor shell (reserved, not started) |
+| `packages/domain` | Canonical taxonomy JSON + pure TypeScript helpers |
+| `packages/contracts` | Wire-format types shared with the web client |
+| `infra` | Docker Compose, Dockerfiles, Caddy, systemd units |
+| `scripts` | Secret scan and developer utilities |
+| `docs` | V1 audit, reuse matrix, architecture, plans, migration log |
+
+## Prerequisites
+
+- Node.js 22+ (built with 26) and npm 10+
+- Python 3.11+ (the API targets 3.11; 3.12/3.13 also work)
+- PostgreSQL 16 with PostGIS 3.4 for the real database, or SQLite for tests
+- Redis 7 (rate limiting and the cache; the API degrades without it in dev)
+
+## Quick start
+
+```bash
+cp .env.example .env          # fill in placeholders; never commit .env
+make install                  # API venv + npm workspace install
+
+# Database (PostGIS + Redis only)
+docker compose -f infra/docker-compose.yml up -d db redis
+make migrate                  # alembic upgrade head
+
+make dev-api                  # http://localhost:8000/docs
+make dev-web                  # http://localhost:3000
+```
+
+No seeded accounts ship with the repo. Register through `/register`; the first
+admin must be promoted deliberately (see `docs/V2-ARCHITECTURE.md`).
+
+## Tests and checks
+
+```bash
+make test          # pytest + domain tests + web helper tests
+make lint          # ruff (API)
+make typecheck     # tsc across the web app
+make build         # production Next.js build
+make secret-scan   # fails on committed credentials
+```
+
+The API test suite runs against SQLite with the fake payment gateway, so it
+needs no external services. Results are recorded in `docs/MIGRATION-LOG.md`.
+
+## Money and pricing
+
+- All money crossing the API is integer paise (`₹1 = 100 paise`).
+- The server computes totals from the booking; clients never send amounts.
+- GST is 18%. Distance is ₹1/km by day and ₹2/km between 20:00 and 06:00 IST.
+- A cancellation fee (₹30) applies only when the customer cancels after a
+  provider committed, inside the two-hour window. Provider cancellations and
+  cancellations while still searching are free.
+
+## Security posture
+
+- Argon2id password hashing; short-lived JWT access tokens.
+- Opaque refresh tokens, stored only as SHA-256 hashes, rotated on every use,
+  with family revocation on replay.
+- httpOnly cookies for the web, Bearer tokens for mobile. CSRF double-submit
+  plus Origin checks on state-changing requests.
+- Admin TOTP MFA required by default; admin actions are audited.
+- Razorpay webhooks verify signatures against the raw body and compare amounts
+  server-side. A QR code is never marked paid without a capture record.
+- Uploads are size-limited and never trusted for content type.
+
+See `docs/V1-ISSUES-AND-SECURITY.md` for the defects this design closes.
+
+## Deployment
+
+`infra/docker-compose.yml` runs PostGIS, Redis, migrations, the API, the web app
+and Caddy behind one origin. Set `DOMAIN` and `PUBLIC_API_URL`, point DNS at the
+host, and run:
+
+```bash
+docker compose -f infra/docker-compose.yml up --build -d
+```
+
+Production requires `APP_ENV=production`, a 48+ character `JWT_SECRET`,
+`PAYMENT_GATEWAY=razorpay` with real keys, `COOKIE_SECURE=true`, and
+`AUTH_DEBUG_CODES=false`. The API refuses to boot otherwise.
+
+Alternative: `infra/systemd/` contains hardened units for a VM install.
+
+## Status
+
+Foundation complete: domain, database schema, auth, providers, vehicles,
+bookings, payments, reviews, admin, WebSocket tracking, web UI and tests.
+Not yet built: Capacitor shell, dispatch workers, notifications delivery,
+payouts/settlement, search ranking beyond distance/expertise, and media upload
+storage. `docs/V2-ROADMAP.md` keeps the list honest.
+
+## License
+
+Private and proprietary. All rights reserved.

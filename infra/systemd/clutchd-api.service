@@ -1,0 +1,32 @@
+[Unit]
+Description=ClutchD API (FastAPI/Uvicorn)
+After=network-online.target postgresql.service redis-server.service
+Wants=network-online.target
+PartOf=clutchd.target
+
+[Service]
+Type=simple
+User=clutchd
+Group=clutchd
+WorkingDirectory=/srv/clutchd/apps/api
+EnvironmentFile=/etc/clutchd/api.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/srv/clutchd/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 2
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+
+# Hardening: the API only needs its working directory and the network.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/clutchd/apps/api/uploads
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
