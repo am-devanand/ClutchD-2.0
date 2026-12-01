@@ -89,8 +89,10 @@ class ProviderMember(Base):
 
 class ProviderExpertise(Base):
     __tablename__ = "provider_expertise"
+    # Must not equal the table name: PostgreSQL creates a backing index with
+    # the constraint name and relation names share one namespace.
     __table_args__ = (
-        UniqueConstraint("provider_id", "expertise_id", name="provider_expertise"),
+        UniqueConstraint("provider_id", "expertise_id", name="provider_expertise_unique"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)

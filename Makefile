@@ -5,8 +5,8 @@ VENV := $(API_DIR)/.venv
 COMPOSE := docker compose -f infra/docker-compose.yml
 
 .PHONY: help install install-api install-web dev dev-api dev-web \
-        migrate migration test test-api test-web test-domain lint typecheck build \
-        docker-up docker-down docker-logs secret-scan clean
+        migrate migration verify-migrations test test-api test-web test-domain lint \
+        typecheck build docker-up docker-down docker-logs secret-scan clean
 
 help:
 	@echo "ClutchD 2.0"
@@ -15,6 +15,7 @@ help:
 	@echo "  make dev-api       Run the API with reload on :8000"
 	@echo "  make dev-web       Run the web app on :3000"
 	@echo "  make migrate       Apply Alembic migrations"
+	@echo "  make verify-migrations  Replay migrations on PostgreSQL (needs TEST_POSTGRES_URL)"
 	@echo "  make test          API + web + domain tests"
 	@echo "  make lint          ruff check (API)"
 	@echo "  make typecheck     tsc --noEmit (web/domain/contracts)"
@@ -46,6 +47,16 @@ migrate:
 migration:
 	@test -n "$(name)" || (echo "usage: make migration name=add_something" && exit 1)
 	cd $(API_DIR) && .venv/bin/alembic revision --autogenerate -m "$(name)"
+
+verify-migrations:
+	@test -n "$$TEST_POSTGRES_URL" || { \
+		echo "error: TEST_POSTGRES_URL is not set."; \
+		echo "Point it at a disposable PostgreSQL + PostGIS server, e.g."; \
+		echo "  TEST_POSTGRES_URL=postgresql+asyncpg://user:pass@127.0.0.1:5432/postgres make verify-migrations"; \
+		echo "The tests create and drop their own databases on that server."; \
+		exit 1; \
+	}
+	cd $(API_DIR) && REQUIRE_POSTGRES=1 .venv/bin/pytest -q tests/test_migrations_postgres.py
 
 test: test-api test-domain test-web
 

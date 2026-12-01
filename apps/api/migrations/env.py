@@ -23,6 +23,21 @@ config.set_main_option("sqlalchemy.url", settings.database_url_async)
 
 target_metadata = Base.metadata
 
+# Objects the database owns rather than the models: PostGIS installs its own
+# tables, and 0001_initial creates the functional GiST indexes as raw SQL
+# because the ORM has no geography column type. Filtering them out keeps
+# ``alembic check`` honest about the schema the models actually describe.
+POSTGIS_MANAGED_TABLES = {"spatial_ref_sys"}
+POSTGIS_MANAGED_INDEXES = {"ix_providers_geog", "ix_bookings_geog"}
+
+
+def include_object(object, name, type_, reflected, compare_to) -> bool:
+    if type_ == "table":
+        return name not in POSTGIS_MANAGED_TABLES
+    if type_ == "index":
+        return name not in POSTGIS_MANAGED_INDEXES
+    return True
+
 
 def run_migrations_offline() -> None:
     context.configure(
@@ -31,6 +46,7 @@ def run_migrations_offline() -> None:
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
+        include_object=include_object,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -42,6 +58,7 @@ def do_run_migrations(connection) -> None:
         target_metadata=target_metadata,
         compare_type=True,
         render_as_batch=True,
+        include_object=include_object,
     )
     with context.begin_transaction():
         context.run_migrations()

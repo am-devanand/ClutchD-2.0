@@ -41,6 +41,9 @@ packages = ["app"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+markers = [
+  "postgres: needs TEST_POSTGRES_URL; runs the real Alembic migrations on PostgreSQL + PostGIS",
+]
 filterwarnings = ["error::DeprecationWarning:app.*"]
 
 [tool.ruff]

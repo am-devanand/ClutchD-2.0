@@ -38,6 +38,129 @@ jobs:
           DATABASE_URL: sqlite+aiosqlite:///./.pytest.db
           JWT_SECRET: test-only-secret-value-with-enough-length-0123456789
 
+  migrations:
+    name: Migrations (PostgreSQL 16 + PostGIS)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_USER: clutchd
+          POSTGRES_PASSWORD: clutchd
+          POSTGRES_DB: clutchd
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U clutchd -d clutchd"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    defaults:
+      run:
+        working-directory: apps/api
+    env:
+      PGHOST: 127.0.0.1
+      PGUSER: clutchd
+      PGPASSWORD: clutchd
+      APP_ENV: development
+      JWT_SECRET: ci-only-secret-value-with-enough-length-0123456789
+      REDIS_URL: memory://
+      PAYMENT_GATEWAY: fake
+      DATABASE_URL: postgresql+asyncpg://clutchd:clutchd@127.0.0.1:5432/clutchd_migrate
+      # The migration tests create and drop their own databases on this server.
+      TEST_POSTGRES_URL: postgresql+asyncpg://clutchd:clutchd@127.0.0.1:5432/clutchd
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: apps/api/pyproject.toml
+      - name: Install API
+        run: pip install -e ".[dev]"
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - name: Create a fresh, empty database
+        run: psql -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE clutchd_migrate"
+      - name: Upgrade from an empty database
+        run: alembic upgrade head
+      - name: Drift check
+        run: alembic check
+      - name: Verify schema, indexes and PostGIS
+        run: |
+          psql -d clutchd_migrate -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          DECLARE
+            expected text[] := ARRAY[
+              'audit_logs', 'auth_sessions', 'booking_events', 'booking_offers',
+              'bookings', 'device_tokens', 'notifications', 'outbox_events',
+              'password_reset_tokens', 'payments', 'physical_garage_details',
+              'provider_expertise', 'provider_kyc_documents', 'provider_members',
+              'provider_services', 'providers', 'reviews', 'role_assignments',
+              'users', 'vehicles', 'virtual_garage_details', 'spatial_ref_sys'
+            ];
+            missing text[];
+            unexpected text[];
+          BEGIN
+            SELECT array_agg(name) INTO missing
+              FROM unnest(expected) AS t(name)
+             WHERE NOT EXISTS (
+               SELECT 1 FROM pg_tables
+                WHERE schemaname = 'public' AND tablename = name
+             );
+            IF missing IS NOT NULL THEN
+              RAISE EXCEPTION 'missing tables: %', missing;
+            END IF;
+
+            SELECT array_agg(tablename) INTO unexpected
+              FROM pg_tables
+             WHERE schemaname = 'public'
+               AND tablename <> 'alembic_version'
+               AND tablename <> ALL (expected);
+            IF unexpected IS NOT NULL THEN
+              RAISE EXCEPTION 'unexpected tables: %', unexpected;
+            END IF;
+
+            IF (SELECT count(*) FROM pg_indexes
+                 WHERE indexname IN ('ix_providers_geog', 'ix_bookings_geog')) <> 2 THEN
+              RAISE EXCEPTION 'functional GiST indexes missing';
+            END IF;
+            IF (SELECT count(*) FROM pg_extension WHERE extname = 'postgis') <> 1 THEN
+              RAISE EXCEPTION 'postgis extension missing';
+            END IF;
+          END $$;
+          SELECT postgis_full_version();
+          SQL
+      - name: Downgrade to base
+        run: alembic downgrade base
+      - name: Verify teardown (tables and indexes removed, PostGIS retained)
+        run: |
+          psql -d clutchd_migrate -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          DECLARE leftovers int;
+          BEGIN
+            SELECT count(*) INTO leftovers FROM pg_tables
+             WHERE schemaname = 'public'
+               AND tablename NOT IN ('alembic_version', 'spatial_ref_sys');
+            IF leftovers <> 0 THEN
+              RAISE EXCEPTION '% application tables survived the downgrade', leftovers;
+            END IF;
+            IF EXISTS (SELECT 1 FROM pg_indexes
+                        WHERE indexname IN ('ix_providers_geog', 'ix_bookings_geog')) THEN
+              RAISE EXCEPTION 'functional GiST indexes survived the downgrade';
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'postgis') THEN
+              RAISE EXCEPTION 'downgrade dropped the database-level postgis extension';
+            END IF;
+          END $$;
+          SQL
+      - name: Re-upgrade from the downgraded database
+        run: alembic upgrade head
+      - name: Drift check after re-upgrade
+        run: alembic check
+      - name: Migration regression tests
+        run: pytest -q tests/test_migrations_postgres.py
+
   web:
     name: Web (typecheck + unit + build)
     runs-on: ubuntu-latest
