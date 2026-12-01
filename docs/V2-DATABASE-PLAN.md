@@ -196,10 +196,34 @@ to haversine in `domain/geo.py`; the pure Python path is what unit tests cover.
 
 - `0001_initial` created the full foundation schema; it is immutable once
   applied.
+- PostgreSQL-only steps run in dependency order: `CREATE EXTENSION postgis`
+  first, application tables next, the two functional GiST indexes last. An
+  index cannot be created before the table it indexes.
+- Constraint names must differ from their table name: PostgreSQL keeps tables
+  and constraints in one namespace (`provider_expertise_unique`, not
+  `provider_expertise`).
+- `migrations/env.py` filters the objects the database owns out of
+  autogenerate: the `spatial_ref_sys` table and `ix_providers_geog` /
+  `ix_bookings_geog`, which are maintained as raw SQL. Everything else must
+  still match the models.
+- PostGIS is a database-level infrastructure dependency, not application
+  state. `upgrade` installs it with `CREATE EXTENSION IF NOT EXISTS postgis`;
+  `downgrade` removes application tables and their GiST indexes but leaves the
+  extension installed. It may have been provisioned by a DBA or shared with
+  other schemas, so migrations never drop it and never use `CASCADE`.
+- Each environment needs a dedicated database (or schema) for ClutchD. The
+  migration role must be allowed to run `CREATE EXTENSION postgis`, or a DBA
+  must pre-install PostGIS in the target database. The disposable databases
+  used by the migration tests inherit PostGIS from the `postgis/postgis`
+  server image.
 - New changes: `alembic revision --autogenerate -m "..."`; review the generated
   file (Alembic misses functional indexes and enum/string check intent).
 - Run `alembic upgrade head` against PostgreSQL, then
-  `alembic check` (must be clean) and the SQLite test suite.
+  `alembic check` (must be clean) and the SQLite test suite. The CI
+  `migrations` job does this on `postgis/postgis:16-3.4` from an empty database,
+  then `downgrade base`, asserts table/index teardown and extension retention,
+  re-upgrades and checks again; `make verify-migrations` runs the same lifecycle
+  locally via `TEST_POSTGRES_URL` (and fails if the variable is unset).
 - Destructive changes require a two-step migration (add → backfill → switch →
   drop) and a note in `docs/MIGRATION-LOG.md`.
 - Never edit an applied migration; never deploy a migration that has not been

@@ -135,6 +135,78 @@ No V1 repository was modified, forked or pushed to.
 
 ---
 
+## 2026-12-01 — PostgreSQL migration bootstrap
+
+Branch `fix/postgres-migration-bootstrap` (not pushed).
+
+### Changed
+
+- `apps/api/migrations/versions/0001_initial.py`
+  - `CREATE EXTENSION postgis` stays first; the two functional GiST indexes now
+    run at the end of `upgrade()`, after `providers` and `bookings` exist.
+  - `provider_expertise` unique constraint renamed to
+    `provider_expertise_unique` (it shared its table's name).
+  - `downgrade()` removes the application tables and their GiST indexes but
+    leaves the database-level PostGIS extension installed; it may have been
+    provisioned by a DBA or be shared with other schemas, so ClutchD never
+    drops it and never uses `CASCADE`.
+- `apps/api/app/models/provider.py`: same constraint rename in `__table_args__`.
+- `apps/api/migrations/env.py`: `include_object` filter for `spatial_ref_sys`
+  and `ix_providers_geog` / `ix_bookings_geog`, so `alembic check` no longer
+  reports them as drift.
+- `apps/api/tests/test_migrations_postgres.py`: PostgreSQL-only regression tests
+  (upgrade → check → downgrade → re-upgrade, index usability, extension
+  retention). Skipped unless `TEST_POSTGRES_URL` is set; `REQUIRE_POSTGRES=1`
+  turns a missing URL into a failure for `make verify-migrations`.
+- `apps/api/tests/conftest.py`: `pytest_report_header` states which engine each
+  test group used and redacts passwords via `URL.render_as_string()`
+  (`hide_password=True`). `apps/api/pyproject.toml`: `postgres` marker.
+- `.github/workflows/ci.yml`: `migrations` job on `postgis/postgis:16-3.4`
+  running the whole lifecycle plus the regression tests. It installs the
+  PostgreSQL client explicitly and compares the table set instead of a brittle
+  exact count.
+- `Makefile`: `make verify-migrations` fails with an instruction when
+  `TEST_POSTGRES_URL` is unset and never reports success for skipped tests.
+
+### Why
+
+- `alembic upgrade head` failed on PostgreSQL from an empty database:
+  `UndefinedTableError: relation "providers" does not exist` on
+  `CREATE INDEX ix_providers_geog`. SQLite never caught it because the tests
+  build the schema with `Base.metadata.create_all`, and the Docker Compose
+  `migrate` service had never been run against a fresh cluster.
+- With the ordering fixed, the next failure was
+  `DuplicateTableError: relation "provider_expertise" already exists`: a
+  constraint named after its table collides in PostgreSQL's shared namespace.
+- `alembic check` reported `spatial_ref_sys` and both GiST indexes as drift, so
+  the documented "drift check must be clean" gate could never pass.
+
+### Verified
+
+| Command | Result |
+| --- | --- |
+| `alembic upgrade head` on a fresh PostgreSQL 18.7 + PostGIS 3.6.4 database (local isolated cluster) | exit 0, 21 application tables, stamp `0001_initial` |
+| Full upgrade/check/downgrade/re-upgrade lifecycle on PostgreSQL 16.4 + PostGIS 3.4.3 (independent Freebuff review, matching the CI target `postgis/postgis:16-3.4`) | passed |
+| `alembic check` | exit 0, no drift |
+| `alembic downgrade base` | exit 0; only `alembic_version` and `spatial_ref_sys` left; `postgis` extension retained |
+| `alembic upgrade head` after the downgrade, then `alembic check` | exit 0, exit 0 |
+| `TEST_POSTGRES_URL=… pytest -q tests/test_migrations_postgres.py` | 2 passed |
+| `TEST_POSTGRES_URL=… make verify-migrations` | 2 passed |
+| `make verify-migrations` without `TEST_POSTGRES_URL` | non-zero, prints instruction, suite not run |
+| `.venv/bin/pytest -q` (SQLite) | 67 passed, 2 skipped |
+| `.venv/bin/ruff check app tests` | All checks passed |
+| `alembic upgrade head` against SQLite | exit 0, 21 application tables |
+
+### Open
+
+- No V2 database had ever been deployed at `0001_initial` (the migration could
+  not complete on PostgreSQL), so the initial revision was corrected in place
+  instead of adding a forward migration.
+- The CI job itself has not run on GitHub from this session; it was validated
+  locally against an equivalent disposable server and its YAML was parsed.
+
+---
+
 ## Template for future entries
 
 ```

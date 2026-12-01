@@ -15,6 +15,32 @@ os.environ.setdefault("RATE_LIMIT_WRITE", "1000/minute")
 
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy.engine import make_url
+
+
+def _redacted(url: str | None) -> str:
+    """Render a database URL without its password."""
+    if not url:
+        return "unset"
+    try:
+        return make_url(url).render_as_string(hide_password=True)
+    except Exception:
+        return "<unparseable URL>"
+
+
+def pytest_report_header(config):
+    """Say which database engine each group of tests ran against."""
+    postgres_url = os.environ.get("TEST_POSTGRES_URL")
+    return [
+        "database engines:",
+        f"  app tests       sqlite (aiosqlite) {_redacted(os.environ.get('DATABASE_URL'))}",
+        "  migration tests "
+        + (
+            _redacted(postgres_url)
+            if postgres_url
+            else "skipped (TEST_POSTGRES_URL is not set)"
+        ),
+    ]
 
 
 @pytest_asyncio.fixture
