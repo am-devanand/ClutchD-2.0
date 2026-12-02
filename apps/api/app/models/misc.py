@@ -9,13 +9,16 @@ from typing import Any
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
     Uuid,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -27,9 +30,64 @@ class Payment(UUIDPrimaryKey, Timestamps, Base):
 
     ``amount_paise`` is copied from the booking server-side; the client can
     never supply or change it (V1 flaw P-2).
+
+    Lifecycle: ``created -> pending -> captured`` for a successful settlement.
+    ``failed``/``cancelled`` are terminal attempts that release the active
+    payment slot, so the customer can start a fresh attempt.
+
+    ``refund_pending`` records money the gateway confirmed but which could not
+    be settled normally (late capture, duplicate capture, amount mismatch). It
+    is intentionally *not* part of the active/settled uniqueness predicate:
+    the legitimate captured payment keeps its slot while the extra charge is
+    queued for manual refund/reconciliation. No refund is ever claimed here.
+
+    ``amount_paise``/``currency`` are the invoice values copied at intent
+    time. ``gateway_amount_paise``/``gateway_currency`` are the values the
+    gateway independently reported when it captured money. They are kept even
+    when they disagree with the invoice, because refunds and reconciliation
+    must use the amount actually collected. ``manual_reconciliation_required``
+    marks legacy rows whose true gateway amount is unknown (or whose gateway
+    identifier had to be released to satisfy uniqueness).
     """
 
     __tablename__ = "payments"
+    __table_args__ = (
+        # The naming convention prepends ``ck_<table>_`` to the supplied name.
+        # Keep the bare suffix here so the final PostgreSQL name is
+        # ``ck_payments_status_valid`` rather than a doubled prefix.
+        CheckConstraint(
+            "status IN ('created', 'pending', 'captured', 'failed', "
+            "'cancelled', 'refund_pending', 'refunded')",
+            name="status_valid",
+        ),
+        CheckConstraint(
+            "method IN ('razorpay', 'cash', 'qr')",
+            name="method_valid",
+        ),
+        # At most one active or settled payment per booking. Failed/cancelled
+        # attempts and refund_pending reconciliation rows are excluded.
+        Index(
+            "uq_payments_active_booking",
+            "booking_id",
+            unique=True,
+            postgresql_where=text("status IN ('created', 'pending', 'captured')"),
+            sqlite_where=text("status IN ('created', 'pending', 'captured')"),
+        ),
+        Index(
+            "uq_payments_gateway_order_id",
+            "gateway_order_id",
+            unique=True,
+            postgresql_where=text("gateway_order_id IS NOT NULL"),
+            sqlite_where=text("gateway_order_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_payments_gateway_payment_id",
+            "gateway_payment_id",
+            unique=True,
+            postgresql_where=text("gateway_payment_id IS NOT NULL"),
+            sqlite_where=text("gateway_payment_id IS NOT NULL"),
+        ),
+    )
 
     booking_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("bookings.id", ondelete="RESTRICT"), index=True
@@ -38,12 +96,51 @@ class Payment(UUIDPrimaryKey, Timestamps, Base):
     status: Mapped[str] = mapped_column(String(20), default="created", index=True)
     amount_paise: Mapped[int] = mapped_column(Integer)
     currency: Mapped[str] = mapped_column(String(3), default="INR")
-    gateway_order_id: Mapped[str | None] = mapped_column(String(120), index=True)
-    gateway_payment_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    gateway_order_id: Mapped[str | None] = mapped_column(String(120))
+    gateway_payment_id: Mapped[str | None] = mapped_column(String(120))
+    # Independent gateway evidence for money actually collected. These stay
+    # NULL for cash/QR/manual settlements and for legacy rows whose gateway
+    # amount was never recorded.
+    gateway_amount_paise: Mapped[int | None] = mapped_column(Integer)
+    gateway_currency: Mapped[str | None] = mapped_column(String(3))
+    gateway_captured_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    manual_reconciliation_required: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
     idempotency_key: Mapped[str] = mapped_column(String(80), unique=True)
     failure_reason: Mapped[str | None] = mapped_column(String(255))
     captured_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     refunded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PaymentWebhookEvent(UUIDPrimaryKey, Base):
+    """Durable dedupe record for Razorpay webhook deliveries.
+
+    Only the event identity and routing ids are stored; never the full payload
+    or customer data. ``status`` is ``pending`` while the event cannot be
+    matched to a payment yet, then ``processed`` or ``ignored``.
+    """
+
+    __tablename__ = "payment_webhook_events"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'processed', 'ignored')",
+            name="status_valid",
+        ),
+    )
+
+    event_id: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    event_type: Mapped[str] = mapped_column(String(80))
+    gateway_order_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    gateway_payment_id: Mapped[str | None] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    outcome: Mapped[str | None] = mapped_column(String(64))
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow
+    )
 
 
 class Review(UUIDPrimaryKey, Base):
@@ -116,12 +213,28 @@ class AuditLog(UUIDPrimaryKey, Base):
 
 
 class OutboxEvent(UUIDPrimaryKey, Base):
-    """Transactional outbox for notifications/webhooks; no Celery beat required."""
+    """Transactional outbox for notifications/webhooks; no Celery beat required.
+
+    ``dedupe_key`` is an optional durable identity for events that must be
+    created at most once per real-world incident (for example one refund
+    instruction per gateway charge). A partial unique index enforces it in the
+    database, not just in application code; unrelated events leave it NULL.
+    """
 
     __tablename__ = "outbox_events"
+    __table_args__ = (
+        Index(
+            "uq_outbox_events_dedupe_key",
+            "dedupe_key",
+            unique=True,
+            postgresql_where=text("dedupe_key IS NOT NULL"),
+            sqlite_where=text("dedupe_key IS NOT NULL"),
+        ),
+    )
 
     topic: Mapped[str] = mapped_column(String(64), index=True)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    dedupe_key: Mapped[str | None] = mapped_column(String(255))
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     available_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, index=True

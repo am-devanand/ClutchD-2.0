@@ -3,13 +3,14 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from app.api.deps import SessionDep, require_roles
 from app.core.errors import ApiError
 from app.models import (
     AuditLog,
     Booking,
+    OutboxEvent,
     Payment,
     Provider,
     ProviderKYCDocument,
@@ -18,6 +19,11 @@ from app.models import (
 )
 from app.schemas import KycReviewIn, ProviderOut, ProviderVerifyIn, RoleChangeIn
 from app.services import providers as provider_service
+from app.services.payments import (
+    TOPIC_MANUAL_SETTLEMENT_CONFLICT,
+    TOPIC_RECONCILIATION_REQUIRED,
+    TOPIC_REFUND_REQUIRED,
+)
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_roles("admin"))])
 
@@ -83,6 +89,85 @@ async def stats(db: SessionDep) -> dict:
             or 0
         ),
         "captured_revenue_paise": int(revenue.scalar() or 0),
+    }
+
+
+@router.get("/payments/reconciliation")
+async def payment_reconciliation_queue(
+    db: SessionDep,
+    limit: int = Query(default=100, ge=1, le=500),
+) -> dict:
+    """Authorized view of payments that need human financial reconciliation.
+
+    Covers retained legacy settlements whose real gateway amount is unknown or
+    differs from the invoice, extra gateway charges awaiting refund, and any
+    row explicitly flagged for manual review. The outbox entries carry the
+    durable instruction payload; this endpoint never performs a refund.
+    """
+    payment_rows = (
+        await db.execute(
+            select(Payment)
+            .where(
+                or_(
+                    Payment.manual_reconciliation_required.is_(True),
+                    Payment.status.in_(("refund_pending", "refunded")),
+                )
+            )
+            .order_by(Payment.created_at.desc())
+            .limit(limit)
+        )
+    ).scalars()
+    outbox_rows = (
+        await db.execute(
+            select(OutboxEvent)
+            .where(
+                OutboxEvent.topic.in_(
+                    (
+                        TOPIC_REFUND_REQUIRED,
+                        TOPIC_RECONCILIATION_REQUIRED,
+                        TOPIC_MANUAL_SETTLEMENT_CONFLICT,
+                    )
+                )
+            )
+            .order_by(OutboxEvent.created_at.desc())
+            .limit(limit)
+        )
+    ).scalars()
+    return {
+        "payments": [
+            {
+                "id": item.id,
+                "booking_id": item.booking_id,
+                "method": item.method,
+                "status": item.status,
+                "amount_paise": item.amount_paise,
+                "currency": item.currency,
+                "gateway_order_id": item.gateway_order_id,
+                "gateway_payment_id": item.gateway_payment_id,
+                "gateway_amount_paise": item.gateway_amount_paise,
+                "gateway_currency": item.gateway_currency,
+                "gateway_captured_at": item.gateway_captured_at,
+                "manual_reconciliation_required": (
+                    item.manual_reconciliation_required
+                ),
+                "failure_reason": item.failure_reason,
+                "captured_at": item.captured_at,
+                "refunded_at": item.refunded_at,
+                "created_at": item.created_at,
+            }
+            for item in payment_rows
+        ],
+        "outbox": [
+            {
+                "id": item.id,
+                "topic": item.topic,
+                "dedupe_key": item.dedupe_key,
+                "payload": item.payload,
+                "created_at": item.created_at,
+                "published_at": item.published_at,
+            }
+            for item in outbox_rows
+        ],
     }
 
 

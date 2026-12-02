@@ -23,6 +23,7 @@ Legend: **Done** · **Next** · **Later** · **Deferred** (not planned for launc
 | Booking state machine, offers, dispatch, cancellation | Done | `domain/booking_state.py`, `services/bookings.py` |
 | Server-owned pricing, GST, night rate, conditional fee | Done | `domain/pricing.py` |
 | Payments: intents, capture, cash, QR, webhook verification | Done | `services/payments.py` |
+| Payment integrity: booking/payment locks, idempotent intents, webhook dedupe, gateway-evidence reconciliation | Done | `services/payments.py`, `migrations/versions/0002_payment_integrity.py` |
 | Admin: stats, KYC review, verification, roles, audit | Done | `api/v1/admin.py` |
 | Web app: all launch pages, EN/TA, cookie auth | Done | `apps/web/src/app` |
 | Initial schema + PostGIS indexes + migration | Done | `migrations/versions/0001_initial.py` |
@@ -59,10 +60,19 @@ booking.
 
 - [ ] Razorpay sandbox end-to-end: order → checkout → signed webhook →
       capture → booking completed; replay the webhook to prove idempotency.
-- [ ] Amount-mismatch and signature-failure tests with fixtures.
+- [x] Amount-mismatch and signature-failure tests with fixtures.
 - [ ] Refund endpoint (admin) with audit and status transition.
 - [ ] Daily reconciliation report: gateway settlements vs captured payments.
-- [ ] Cash/QR settlement confirmation restricted and audited; no timer.
+- [x] Cash/QR settlement confirmation restricted and audited; no timer.
+- [x] Payment lifecycle CHECK constraints and 80-character printable-ASCII
+      idempotency keys.
+- [x] Persist the gateway-reported amount/currency and queue late, duplicate or
+      mismatched charges as durable `refund_pending` outbox work.
+- [x] Deduplicate refund/reconciliation instructions per actual gateway charge
+      at the database level, including concurrent `payment.captured` /
+      `order.paid` delivery.
+- [x] Admin reconciliation queue for legacy/manual-review payments
+      (`GET /admin/payments/reconciliation`).
 
 **Exit:** no payment can complete a booking without a capture record whose
 amount equals the server quote.

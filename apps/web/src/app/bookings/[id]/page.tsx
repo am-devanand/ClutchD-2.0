@@ -198,10 +198,16 @@ function BookingDetail() {
 
   function startPayment(method: "razorpay" | "cash" | "qr") {
     return run(`pay:${method}`, async () => {
+      // A fresh key per attempt. The server still collapses repeated clicks
+      // onto the single active intent and rejects a key reused differently.
+      const idempotencyKey =
+        typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `web-${Date.now()}-${Math.random().toString(16).slice(2)}`;
       const result = await api.post<PaymentIntent>(
         `/api/v1/payments/bookings/${id}`,
         { method },
-        { "Idempotency-Key": `web-${id}-${method}` },
+        { "Idempotency-Key": idempotencyKey },
       );
       setIntent(result);
       await load();

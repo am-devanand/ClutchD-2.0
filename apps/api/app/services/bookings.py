@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -18,6 +18,7 @@ from app.models import (
     Booking,
     BookingEvent,
     BookingOffer,
+    Payment,
     Provider,
     Review,
     User,
@@ -229,6 +230,7 @@ async def transition(
     user_id,
     note: str | None = None,
     reason: str | None = None,
+    event_actor_role: str | None = None,
 ) -> Booking:
     current = booking.status
     booking_state.assert_transition(current, target, actor)
@@ -250,7 +252,7 @@ async def transition(
         db,
         booking,
         actor_user_id=user_id,
-        actor_role=actor,
+        actor_role=event_actor_role or actor,
         from_status=current,
         to_status=target,
         note=note,
@@ -275,6 +277,20 @@ async def cancel_booking(
     reason: str,
     note: str | None = None,
 ) -> Booking:
+    # Lock the booking row first so cancellation serialises with capture, which
+    # also starts by locking the booking. Re-read after the lock so the invoice
+    # we recalculate is the committed one.
+    locked = (
+        await db.execute(
+            select(Booking)
+            .where(Booking.id == booking.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if locked is not None:
+        booking = locked
+
     now = utcnow()
     context = CancellationContext(
         cancelled_by=actor,
@@ -299,7 +315,7 @@ async def cancel_booking(
     booking.gst_rate_bp = quote.gst_rate_bp
     booking.gst_paise = quote.gst_paise
     booking.total_paise = quote.total_paise
-    return await transition(
+    booking = await transition(
         db,
         booking,
         "cancelled",
@@ -308,6 +324,21 @@ async def cancel_booking(
         note=note,
         reason=reason,
     )
+
+    # Invalidate open payment intents in the same transaction. A late gateway
+    # capture for one of these is routed to refund/reconciliation by the
+    # payment service rather than settling against the cancelled invoice.
+    await db.execute(
+        update(Payment)
+        .where(
+            Payment.booking_id == booking.id,
+            Payment.status.in_(("created", "pending")),
+        )
+        .values(status="cancelled", failure_reason="booking_cancelled")
+        .execution_options(synchronize_session=False)
+    )
+    await db.flush()
+    return booking
 
 
 async def finalize_quote(

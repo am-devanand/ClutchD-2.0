@@ -1,33 +1,153 @@
-"""Payment intents, capture and gateway webhooks.
+"""Payment intents, capture, cancellation and gateway webhooks.
 
 V1 flaws addressed here:
 * amount is always read from the booking, never from the request (P-2);
 * a QR code is never reported as paid until a capture is recorded (P-3);
 * payouts/escrow are not pretended: only capture is implemented. Provider
   settlement is a documented next phase.
+
+P0-2 integrity rules
+--------------------
+* Intent creation and capture lock the booking row first, then the payment row,
+  so capture always serialises with cancellation.
+* A partial unique index permits at most one ``created``/``pending``/
+  ``captured`` payment per booking.
+* Capture re-reads the invoice, rejects stale amounts/currencies and prevents a
+  second payment from settling the same booking.
+* A gateway-confirmed charge that cannot be settled (booking cancelled, invoice
+  changed, duplicate capture) is persisted as ``refund_pending`` and queued in
+  the transactional outbox. This code never performs or claims a refund.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import secrets
 import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import select, text, update
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.errors import ApiError
 from app.db.base import utcnow
-from app.models import Booking, OutboxEvent, Payment, Provider, ProviderMember, User
+from app.models import (
+    AuditLog,
+    Booking,
+    OutboxEvent,
+    Payment,
+    PaymentWebhookEvent,
+    Provider,
+    ProviderMember,
+    User,
+)
 from app.services.bookings import transition
 
 RAZORPAY_ORDERS_URL = "https://api.razorpay.com/v1/orders"
 
+ACTIVE_PAYMENT_STATUSES = ("created", "pending")
+SETTLED_PAYMENT_STATUSES = ("captured",)
+BLOCKING_PAYMENT_STATUSES = ACTIVE_PAYMENT_STATUSES + SETTLED_PAYMENT_STATUSES
+CLOSED_PAYMENT_STATUSES = ("failed", "cancelled")
+RECONCILIATION_STATUSES = ("refund_pending", "refunded")
+
+IDEMPOTENCY_KEY_MAX_LENGTH = 80
+
+TOPIC_REFUND_REQUIRED = "payment.refund_required"
+TOPIC_RECONCILIATION_REQUIRED = "payment.reconciliation_required"
+TOPIC_GATEWAY_ID_CONFLICT = "payment.gateway_id_conflict"
+TOPIC_WEBHOOK_MALFORMED = "payment.webhook_malformed"
+TOPIC_MANUAL_SETTLEMENT_CONFLICT = "payment.manual_settlement_conflict"
+
+
+class CaptureConflict(Exception):
+    """A capture that cannot proceed.
+
+    ``recorded`` means the failure/reconciliation state was written to the
+    session; the caller must commit before mapping this to an HTTP error so the
+    evidence is not rolled back. The webhook handler treats a recorded conflict
+    as terminal (the event is marked processed) and an unrecorded conflict as
+    retryable, so there is no separate, easily-forgotten ``retry`` flag.
+    """
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        status_code: int = 409,
+        recorded: bool = False,
+        outcome: str = "rejected",
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status_code = status_code
+        self.recorded = recorded
+        self.outcome = outcome
+
+
+@dataclass
+class WebhookResult:
+    outcome: str
+    processed: bool
+
+    @property
+    def retryable(self) -> bool:
+        # Only an unmatched order is worth redelivering. Malformed signed
+        # payloads are recorded as ignored because retrying cannot fix them.
+        return self.outcome == "pending"
+
+
+def validate_idempotency_key(key: str | None) -> str | None:
+    """Reject keys that cannot be stored or replayed safely.
+
+    The database column is ``String(80)``. Printable ASCII keeps the header
+    round-trippable through every client/proxy; a non-ASCII or oversized key is
+    a client error, not a 500 from a truncation or encoding failure.
+    """
+    if key is None:
+        return None
+    if not key or len(key) > IDEMPOTENCY_KEY_MAX_LENGTH:
+        raise ApiError(
+            "invalid_idempotency_key",
+            f"Idempotency-Key must be 1-{IDEMPOTENCY_KEY_MAX_LENGTH} printable "
+            "ASCII characters",
+            status_code=422,
+        )
+    if any(ord(character) < 0x20 or ord(character) > 0x7E for character in key):
+        raise ApiError(
+            "invalid_idempotency_key",
+            "Idempotency-Key must contain only printable ASCII characters",
+            status_code=422,
+        )
+    return key
+
+
+# ── gateway helpers ────────────────────────────────────────────────────────
+
 
 async def _razorpay_order(booking: Booking, amount_paise: int) -> str:
+    """Create an unpaid Razorpay order.
+
+    This is called while the booking row is locked (to serialise intent
+    creation). The accepted lock duration is bounded by the 10s HTTP timeout;
+    order creation moves no money. If the surrounding transaction later rolls
+    back, the gateway order is an unpaid orphan carrying ``receipt`` =
+    booking id and ``notes.booking_id``, so reconciliation can match it to the
+    booking; Razorpay orders also expire if never paid. A future optimisation
+    can move the call outside the lock once an order/idempotency record exists,
+    but that requires a two-phase payment state and is deliberately out of
+    scope here.
+    """
     settings = get_settings()
     assert settings.razorpay_key_id and settings.razorpay_key_secret
     payload = {
@@ -61,6 +181,83 @@ def upi_uri(*, upi_id: str, name: str, amount_paise: int, reference: str) -> str
     )
 
 
+# ── locking helpers ────────────────────────────────────────────────────────
+# Lock order is always booking -> payment. Cancellation locks only the booking,
+# so capture and cancellation serialise on that row.
+
+
+async def _lock_booking(db: AsyncSession, booking_id) -> Booking | None:
+    result = await db.execute(
+        select(Booking)
+        .where(Booking.id == booking_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return result.scalar_one_or_none()
+
+
+async def _lock_payment(db: AsyncSession, payment_id) -> Payment | None:
+    result = await db.execute(
+        select(Payment)
+        .where(Payment.id == payment_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return result.scalar_one_or_none()
+
+
+async def _payment_by_key(db: AsyncSession, key: str) -> Payment | None:
+    result = await db.execute(
+        select(Payment)
+        .where(Payment.idempotency_key == key)
+        .execution_options(populate_existing=True)
+    )
+    return result.scalar_one_or_none()
+
+
+async def _blocking_payment(db: AsyncSession, booking_id) -> Payment | None:
+    result = await db.execute(
+        select(Payment)
+        .where(
+            Payment.booking_id == booking_id,
+            Payment.status.in_(BLOCKING_PAYMENT_STATUSES),
+        )
+        .order_by(Payment.created_at.desc())
+        .limit(1)
+        .execution_options(populate_existing=True)
+    )
+    return result.scalar_one_or_none()
+
+
+def _check_reusable(
+    found: Payment, booking: Booking, method: str
+) -> None:
+    if str(found.booking_id) != str(booking.id):
+        raise ApiError(
+            "idempotency_conflict",
+            "This Idempotency-Key was already used for another booking",
+            status_code=409,
+        )
+    if found.method != method:
+        raise ApiError(
+            "idempotency_conflict",
+            "This Idempotency-Key was already used with a different method",
+            status_code=409,
+        )
+    if found.amount_paise != booking.total_paise:
+        raise ApiError(
+            "idempotency_conflict",
+            "This Idempotency-Key was already used with a different amount",
+            status_code=409,
+        )
+    if found.status in CLOSED_PAYMENT_STATUSES:
+        raise ApiError(
+            "idempotency_closed",
+            "This payment attempt is closed; start a new attempt with a new key",
+            status_code=409,
+        )
+
+
 async def create_intent(
     db: AsyncSession,
     *,
@@ -69,8 +266,17 @@ async def create_intent(
     method: str,
     idempotency_key: str | None,
 ) -> tuple[Payment, dict]:
+    idempotency_key = validate_idempotency_key(idempotency_key)
     if str(booking.customer_id) != str(user.id):
         raise ApiError("forbidden", "Only the customer can pay", status_code=403)
+
+    # Serialise all intent creation for this booking. Re-read after the lock so
+    # status/total decisions use the committed row.
+    locked = await _lock_booking(db, booking.id)
+    if locked is None:
+        raise ApiError("not_found", "Booking not found", status_code=404)
+    booking = locked
+
     if booking.status != "payment_pending":
         raise ApiError(
             "invalid_status", "This booking is not awaiting payment", status_code=409
@@ -78,16 +284,49 @@ async def create_intent(
     if booking.total_paise <= 0:
         raise ApiError("invalid_amount", "Nothing is payable", status_code=409)
 
-    key = idempotency_key or uuid.uuid4().hex
-    provider = await db.get(Provider, booking.provider_id) if booking.provider_id else None
-    existing = await db.execute(
-        select(Payment).where(Payment.idempotency_key == key)
+    provider = (
+        await db.get(Provider, booking.provider_id)
+        if booking.provider_id
+        else None
     )
-    found = existing.scalar_one_or_none()
-    if found is not None:
-        if str(found.booking_id) != str(booking.id):
-            raise ApiError("idempotency_conflict", "Key already used", status_code=409)
-        return found, await _client_payload(found, booking, provider=provider)
+
+    supplied_key = idempotency_key or None
+    if supplied_key is not None:
+        found = await _payment_by_key(db, supplied_key)
+        if found is not None:
+            _check_reusable(found, booking, method)
+            return found, await _client_payload(found, booking, provider=provider)
+
+    # No key (or an unseen key): reuse the single active intent, and reject a
+    # second active intent with a different method.
+    blocking = await _blocking_payment(db, booking.id)
+    if blocking is not None:
+        if blocking.status in SETTLED_PAYMENT_STATUSES:
+            raise ApiError(
+                "already_paid",
+                "This booking already has a captured payment",
+                status_code=409,
+            )
+        if blocking.method != method:
+            raise ApiError(
+                "payment_method_conflict",
+                "An active payment already exists with a different method",
+                status_code=409,
+            )
+        if (
+            blocking.amount_paise != booking.total_paise
+            or blocking.currency != booking.currency
+        ):
+            # The invoice changed after this intent was minted. Reusing it
+            # would guarantee a capture mismatch, so close it and create a
+            # fresh intent for the current invoice.
+            blocking.status = "cancelled"
+            blocking.failure_reason = "invoice_changed"
+            await db.flush()
+        else:
+            return blocking, await _client_payload(
+                blocking, booking, provider=provider
+            )
 
     settings = get_settings()
     gateway_order_id = None
@@ -97,6 +336,7 @@ async def create_intent(
         else:
             gateway_order_id = f"fake_{secrets.token_hex(8)}"
 
+    key = supplied_key or uuid.uuid4().hex
     payment = Payment(
         booking_id=booking.id,
         method=method,
@@ -106,8 +346,28 @@ async def create_intent(
         gateway_order_id=gateway_order_id,
         idempotency_key=key,
     )
-    db.add(payment)
-    await db.flush()
+    try:
+        # A savepoint keeps the booking lock usable if a concurrent request on
+        # another booking uses the same key and hits the unique constraint.
+        async with db.begin_nested():
+            db.add(payment)
+            await db.flush()
+    except IntegrityError:
+        with contextlib.suppress(Exception):
+            db.expunge(payment)
+        found = await _payment_by_key(db, key)
+        if found is not None:
+            _check_reusable(found, booking, method)
+            return found, await _client_payload(found, booking, provider=provider)
+        blocking = await _blocking_payment(db, booking.id)
+        if blocking is not None and blocking.method == method:
+            return blocking, await _client_payload(blocking, booking, provider=provider)
+        raise ApiError(
+            "payment_conflict",
+            "A concurrent payment attempt conflicted; please retry",
+            status_code=409,
+        ) from None
+
     return payment, await _client_payload(payment, booking, provider=provider)
 
 
@@ -143,6 +403,333 @@ async def _client_payload(
     return payload
 
 
+# ── capture ────────────────────────────────────────────────────────────────
+
+
+def _reconciliation_payload(
+    payment: Payment,
+    booking: Booking,
+    *,
+    reason: str,
+    gateway_payment_id: str | None,
+    gateway_order_id: str | None,
+    gateway_amount_paise: int | None,
+    gateway_currency: str | None,
+    gateway_captured_at: datetime | None = None,
+    amount_source: str | None = None,
+    manual_reconciliation_required: bool = False,
+    conflicting_payment_id: str | None = None,
+    conflicting_booking_id: str | None = None,
+    previous_gateway_payment_id: str | None = None,
+) -> dict:
+    """Build an outbox payload that never confuses invoice and gateway money.
+
+    ``amount_paise``/``currency`` are the values an operator should act on: the
+    gateway-reported values when available, otherwise the expected invoice
+    values with ``amount_source = "invoice_expected"`` and an explicit manual
+    reconciliation flag. The expected invoice amounts are always retained
+    alongside them.
+    """
+    verified = gateway_amount_paise is not None and gateway_currency is not None
+    amount = gateway_amount_paise if verified else booking.total_paise
+    currency = gateway_currency if verified else booking.currency
+    return {
+        "payment_id": str(payment.id),
+        "booking_id": str(booking.id),
+        "gateway_order_id": gateway_order_id or payment.gateway_order_id,
+        "gateway_payment_id": gateway_payment_id or payment.gateway_payment_id,
+        "amount_paise": amount,
+        "currency": currency,
+        "expected_amount_paise": booking.total_paise,
+        "expected_currency": booking.currency,
+        "payment_amount_paise": payment.amount_paise,
+        "payment_currency": payment.currency,
+        "gateway_amount_paise": gateway_amount_paise,
+        "gateway_currency": gateway_currency,
+        "gateway_captured_at": (
+            gateway_captured_at.isoformat() if gateway_captured_at else None
+        ),
+        "amount_source": amount_source or ("gateway" if verified else "invoice_expected"),
+        "manual_reconciliation_required": manual_reconciliation_required or not verified,
+        "reason": reason,
+        "refund_executed": False,
+        "conflicting_payment_id": conflicting_payment_id,
+        "conflicting_booking_id": conflicting_booking_id,
+        "previous_gateway_payment_id": previous_gateway_payment_id,
+    }
+
+
+def _instruction_dedupe_key(
+    topic: str, *, gateway_payment_id: str | None, payment_id
+) -> str:
+    """Stable identity for one instruction about one actual gateway charge.
+
+    Webhook event ids are not a financial identity: Razorpay may deliver both
+    ``payment.captured`` and ``order.paid`` for the same charge, with different
+    event ids. Keying the outbox row by the charge itself (and the instruction
+    kind) makes creation idempotent at the database level while keeping
+    genuinely distinct charges as separate rows. Legacy rows without a gateway
+    id fall back to the payment row, which is the strongest identity available.
+    """
+    charge = f"charge:{gateway_payment_id}" if gateway_payment_id else f"payment:{payment_id}"
+    return f"{topic}:{charge}"
+
+
+def _outbox_insert_statement(
+    db: AsyncSession, *, topic: str, payload: dict, dedupe_key: str
+):
+    """Dialect-native INSERT ... ON CONFLICT DO NOTHING for the dedupe index.
+
+    Only a conflict on ``uq_outbox_events_dedupe_key`` is ignored. Every other
+    integrity failure (bad FK, not-null, value too long, ...) propagates
+    untouched instead of being misreported as an already-recorded event. The
+    statement names the exact partial index predicate so it cannot silently
+    swallow a different unique constraint.
+    """
+    dialect = db.get_bind().dialect.name
+    if dialect == "postgresql":
+        insert = postgresql_insert
+    elif dialect == "sqlite":
+        insert = sqlite_insert
+    else:  # pragma: no cover - the project only deploys PostgreSQL/SQLite
+        raise RuntimeError(f"unsupported outbox dialect: {dialect}")
+    return (
+        insert(OutboxEvent)
+        .values(topic=topic, payload=payload, dedupe_key=dedupe_key)
+        .on_conflict_do_nothing(
+            index_elements=["dedupe_key"],
+            index_where=text("dedupe_key IS NOT NULL"),
+        )
+    )
+
+
+async def _add_outbox_once(
+    db: AsyncSession,
+    *,
+    topic: str,
+    payload: dict,
+    dedupe_key: str | None,
+) -> bool:
+    """Insert an outbox row once, relying on the partial unique index.
+
+    Database-native ``ON CONFLICT DO NOTHING`` keeps the surrounding
+    transaction usable when another delivery already inserted the same
+    financial instruction, without catching unrelated integrity errors.
+    Returning ``False`` means the incident was already recorded, so the caller
+    can still acknowledge the webhook rather than retrying forever.
+    """
+    if dedupe_key is None:
+        db.add(OutboxEvent(topic=topic, payload=payload, dedupe_key=None))
+        await db.flush()
+        return True
+    statement = _outbox_insert_statement(
+        db, topic=topic, payload=payload, dedupe_key=dedupe_key
+    )
+    result = await db.execute(statement)
+    return result.rowcount == 1
+
+
+async def _queue_refund(
+    db: AsyncSession,
+    payment: Payment,
+    booking: Booking,
+    *,
+    reason: str,
+    gateway_payment_id: str | None,
+    gateway_amount_paise: int | None = None,
+    gateway_currency: str | None = None,
+    gateway_order_id: str | None = None,
+    gateway_captured_at: datetime | None = None,
+    topic: str = TOPIC_REFUND_REQUIRED,
+    manual_reconciliation_required: bool = False,
+) -> None:
+    """Persist an actual gateway charge that cannot be settled normally.
+
+    The status intentionally stays out of the active/settled unique predicate so
+    the legitimate captured payment keeps its slot. A durable outbox event asks
+    an operator/worker to refund or reconcile manually; this function never
+    claims or performs the refund. The gateway-reported amount/currency and ids
+    are persisted even when they disagree with the invoice.
+    """
+    payment.status = "refund_pending"
+    payment.failure_reason = reason[:255]
+    if gateway_amount_paise is not None:
+        payment.gateway_amount_paise = gateway_amount_paise
+    if gateway_currency is not None:
+        payment.gateway_currency = gateway_currency
+    if gateway_amount_paise is None or gateway_currency is None:
+        # Legacy/replayed evidence is incomplete: an operator must check the
+        # gateway before treating the invoice amount as collected.
+        payment.manual_reconciliation_required = True
+    if manual_reconciliation_required:
+        payment.manual_reconciliation_required = True
+    previous_gateway_payment_id = None
+    conflicting_payment_id = None
+    conflicting_booking_id = None
+    if gateway_payment_id:
+        collision = (
+            await db.execute(
+                select(Payment.id, Payment.booking_id)
+                .where(
+                    Payment.gateway_payment_id == gateway_payment_id,
+                    Payment.id != payment.id,
+                )
+                .limit(1)
+            )
+        ).first()
+        if collision is None:
+            if (
+                payment.gateway_payment_id
+                and payment.gateway_payment_id != gateway_payment_id
+            ):
+                previous_gateway_payment_id = payment.gateway_payment_id
+            payment.gateway_payment_id = gateway_payment_id
+        else:
+            # Another row already owns this identifier. Never erase it there;
+            # keep the actual id in the outbox and identify the other row so
+            # operators can tell both database records referred to the same
+            # gateway charge.
+            conflicting_payment_id = str(collision.id)
+            conflicting_booking_id = str(collision.booking_id)
+            payment.manual_reconciliation_required = True
+    if gateway_captured_at is not None:
+        payment.gateway_captured_at = gateway_captured_at
+    payment.captured_at = payment.captured_at or utcnow()
+    await db.flush()
+    await _add_outbox_once(
+        db,
+        topic=topic,
+        payload=_reconciliation_payload(
+            payment,
+            booking,
+            reason=reason,
+            gateway_payment_id=gateway_payment_id,
+            gateway_order_id=gateway_order_id,
+            gateway_amount_paise=gateway_amount_paise,
+            gateway_currency=gateway_currency,
+            gateway_captured_at=gateway_captured_at,
+            manual_reconciliation_required=manual_reconciliation_required,
+            conflicting_payment_id=conflicting_payment_id,
+            conflicting_booking_id=conflicting_booking_id,
+            previous_gateway_payment_id=previous_gateway_payment_id,
+        ),
+        dedupe_key=_instruction_dedupe_key(
+            topic,
+            gateway_payment_id=gateway_payment_id,
+            payment_id=payment.id,
+        ),
+    )
+    await db.flush()
+
+
+async def _queue_extra_charge(
+    db: AsyncSession,
+    payment: Payment,
+    booking: Booking,
+    *,
+    gateway_payment_id: str,
+    gateway_amount_paise: int | None,
+    gateway_currency: str | None,
+    gateway_order_id: str | None = None,
+    gateway_captured_at: datetime | None = None,
+    reason: str = "extra_charge_after_settlement",
+    previous_gateway_payment_id: str | None = None,
+) -> None:
+    """Queue a second gateway charge against an already-settled payment.
+
+    The settled payment row is left untouched: it legitimately keeps the
+    booking's active/settled slot. Only an outbox record of the extra charge is
+    written so an operator can refund it. This never claims a refund happened
+    and uses the gateway-reported amount/currency, not the settled row's
+    invoice amount. Creation is idempotent per gateway charge so a second
+    webhook type (``order.paid`` after ``payment.captured``) cannot duplicate
+    the instruction.
+    """
+    topic = TOPIC_REFUND_REQUIRED
+    await _add_outbox_once(
+        db,
+        topic=topic,
+        payload=_reconciliation_payload(
+            payment,
+            booking,
+            reason=reason,
+            gateway_payment_id=gateway_payment_id,
+            gateway_order_id=gateway_order_id,
+            gateway_amount_paise=gateway_amount_paise,
+            gateway_currency=gateway_currency,
+            gateway_captured_at=gateway_captured_at,
+            manual_reconciliation_required=(
+                gateway_amount_paise is None or gateway_currency is None
+            ),
+            conflicting_payment_id=str(payment.id),
+            conflicting_booking_id=str(booking.id),
+            previous_gateway_payment_id=previous_gateway_payment_id,
+        ),
+        dedupe_key=_instruction_dedupe_key(
+            topic,
+            gateway_payment_id=gateway_payment_id,
+            payment_id=payment.id,
+        ),
+    )
+    await db.flush()
+
+
+async def _record_manual_settlement_conflict(
+    db: AsyncSession,
+    payment: Payment,
+    booking: Booking,
+    *,
+    reason: str,
+    actor_user_id,
+    actor_role: str,
+    confirmed_by: str,
+    gateway_payment_id: str | None = None,
+) -> None:
+    """Persist durable evidence for a manual collection that was rejected.
+
+    The audit row is written only when this call actually created the outbox
+    instruction, so a retried/duplicated request cannot accumulate duplicate
+    audit noise for the same incident. The payment itself is never modified.
+    """
+    resolved_gateway_payment_id = gateway_payment_id or payment.gateway_payment_id
+    conflict_payload = {
+        "payment_id": str(payment.id),
+        "booking_id": str(booking.id),
+        "method": payment.method,
+        "reason": reason,
+        "gateway_payment_id": resolved_gateway_payment_id,
+        "gateway_order_id": payment.gateway_order_id,
+        "collected_amount_paise": payment.amount_paise,
+        "collected_currency": payment.currency,
+        "actor_user_id": (
+            str(actor_user_id) if actor_user_id is not None else None
+        ),
+        "actor_role": actor_role,
+        "confirmed_by": confirmed_by,
+        "refund_executed": False,
+    }
+    inserted = await _add_outbox_once(
+        db,
+        topic=TOPIC_MANUAL_SETTLEMENT_CONFLICT,
+        payload=conflict_payload,
+        dedupe_key=(
+            f"{TOPIC_MANUAL_SETTLEMENT_CONFLICT}:{payment.id}:"
+            f"{resolved_gateway_payment_id}:{actor_user_id}"
+        ),
+    )
+    if inserted:
+        db.add(
+            AuditLog(
+                actor_user_id=actor_user_id,
+                action=TOPIC_MANUAL_SETTLEMENT_CONFLICT,
+                entity_type="payment",
+                entity_id=str(payment.id),
+                payload=conflict_payload,
+            )
+        )
+        await db.flush()
+
+
 async def capture(
     db: AsyncSession,
     payment: Payment,
@@ -150,41 +737,394 @@ async def capture(
     gateway_payment_id: str | None,
     confirmed_by: str,
     amount_paise: int | None = None,
+    currency: str | None = None,
+    gateway_confirmed: bool = False,
+    gateway_order_id: str | None = None,
+    gateway_captured_at: datetime | None = None,
+    actor_user_id=None,
+    actor_role: str = "system",
+    audit_action: str = "payment.captured",
 ) -> Payment:
-    if payment.status == "captured":
-        return payment
-    if payment.status not in {"created", "pending"}:
-        raise ApiError("invalid_payment", "Payment cannot be captured", status_code=409)
-    if amount_paise is not None and amount_paise != payment.amount_paise:
-        payment.status = "failed"
-        payment.failure_reason = "amount_mismatch"
+    """Settle a payment transactionally.
+
+    ``gateway_confirmed`` distinguishes real gateway money (webhook) from the
+    fake/local, cash and QR confirmations. Only the former may be persisted as
+    ``refund_pending`` when settlement is impossible. The gateway-reported
+    amount, currency, ids and timestamp are persisted before any rejection
+    decision, so a mismatch never loses the evidence needed to refund or
+    reconcile the actual collection.
+    """
+    booking = await _lock_booking(db, payment.booking_id)
+    if booking is None:
+        raise CaptureConflict("not_found", "Booking not found", status_code=404)
+    locked = await _lock_payment(db, payment.id)
+    if locked is None:
+        raise CaptureConflict("not_found", "Payment not found", status_code=404)
+    payment = locked
+
+    now = utcnow()
+    if gateway_confirmed and gateway_captured_at is None:
+        # The gateway did not send a timestamp (or the local fake path has
+        # none). Record the observation time so the evidence is never lost.
+        gateway_captured_at = now
+    evidence: dict = {}
+    if gateway_confirmed:
+        if amount_paise is not None:
+            evidence["gateway_amount_paise"] = amount_paise
+        if currency is not None:
+            evidence["gateway_currency"] = currency
+        if gateway_captured_at is not None:
+            evidence["gateway_captured_at"] = gateway_captured_at
+        evidence.setdefault("gateway_captured_at", now)
+        if gateway_order_id and not payment.gateway_order_id:
+            evidence["gateway_order_id"] = gateway_order_id
+        # Evidence is deliberately not applied to the row yet. A later charge
+        # arriving for an already settled/refund-pending payment must never
+        # overwrite the original settlement evidence; each terminal branch
+        # below either records the new charge separately or applies evidence
+        # only when this row is the one being settled.
+
+    # Idempotent replay of the same successful capture.
+    if payment.status in SETTLED_PAYMENT_STATUSES:
+        if gateway_confirmed:
+            if (
+                gateway_payment_id
+                and gateway_payment_id != payment.gateway_payment_id
+            ):
+                # A different gateway charge against an already-settled payment
+                # (including a manual cash capture followed by a webhook). Do
+                # not demote the legitimate capture or overwrite its evidence;
+                # queue the extra charge, once per actual gateway charge.
+                await _queue_extra_charge(
+                    db,
+                    payment,
+                    booking,
+                    gateway_payment_id=gateway_payment_id,
+                    gateway_amount_paise=amount_paise,
+                    gateway_currency=currency,
+                    gateway_order_id=gateway_order_id,
+                    gateway_captured_at=gateway_captured_at,
+                    previous_gateway_payment_id=payment.gateway_payment_id,
+                )
+            else:
+                await db.flush()
+            return payment
+        if payment.gateway_payment_id and not gateway_payment_id:
+            # The provider/admin is trying to record a manual collection for a
+            # payment the gateway already settled. Reject rather than silently
+            # treating a second cash/QR collection as an idempotent replay, but
+            # keep durable evidence of the manual conflict for audit.
+            await _record_manual_settlement_conflict(
+                db,
+                payment,
+                booking,
+                reason="already_settled_by_gateway",
+                actor_user_id=actor_user_id,
+                actor_role=actor_role,
+                confirmed_by=confirmed_by,
+                gateway_payment_id=payment.gateway_payment_id,
+            )
+            raise CaptureConflict(
+                "already_paid",
+                "This payment was already settled through the gateway; the "
+                "manual collection attempt was recorded for review",
+                status_code=409,
+                recorded=True,
+                outcome="manual_settlement_conflict",
+            )
         await db.flush()
-        raise ApiError(
-            "amount_mismatch", "Captured amount does not match the invoice", status_code=400
+        return payment
+    if payment.status in RECONCILIATION_STATUSES:
+        if not gateway_confirmed:
+            # A manual cash/QR collection against money that is already
+            # awaiting a refund is a second, unreconciled collection. Never
+            # report it as success: record durable evidence and reject. The
+            # original payment status and settlement evidence stay untouched.
+            await _record_manual_settlement_conflict(
+                db,
+                payment,
+                booking,
+                reason="payment_awaiting_refund",
+                actor_user_id=actor_user_id,
+                actor_role=actor_role,
+                confirmed_by=confirmed_by,
+                gateway_payment_id=payment.gateway_payment_id,
+            )
+            raise CaptureConflict(
+                "already_paid",
+                "This payment is awaiting refund/reconciliation; the manual "
+                "collection attempt was recorded for review",
+                status_code=409,
+                recorded=True,
+                outcome="manual_settlement_conflict",
+            )
+        if gateway_payment_id and gateway_payment_id != payment.gateway_payment_id:
+            # The original charge is already awaiting refund/reconciliation.
+            # This is a *second* real charge: record it as its own durable
+            # instruction while leaving the original row's gateway id, amount,
+            # currency and capture timestamp untouched.
+            await _queue_extra_charge(
+                db,
+                payment,
+                booking,
+                gateway_payment_id=gateway_payment_id,
+                gateway_amount_paise=amount_paise,
+                gateway_currency=currency,
+                gateway_order_id=gateway_order_id,
+                reason="extra_charge_after_refund_pending",
+                gateway_captured_at=gateway_captured_at,
+                previous_gateway_payment_id=payment.gateway_payment_id,
+            )
+        await db.flush()
+        return payment
+
+    if payment.status not in ACTIVE_PAYMENT_STATUSES:
+        if gateway_confirmed:
+            await _queue_refund(
+                db,
+                payment,
+                booking,
+                reason="payment_not_active",
+                gateway_payment_id=gateway_payment_id,
+                gateway_amount_paise=amount_paise,
+                gateway_currency=currency,
+                gateway_order_id=gateway_order_id,
+                gateway_captured_at=gateway_captured_at,
+            )
+            raise CaptureConflict(
+                "payment_not_active",
+                "Gateway captured money for a payment that was no longer active; "
+                "it was recorded for refund/reconciliation",
+                recorded=True,
+                outcome="refund_required",
+            )
+        raise CaptureConflict(
+            "invalid_payment", "Payment cannot be captured", status_code=409
         )
 
-    payment.status = "captured"
-    payment.gateway_payment_id = gateway_payment_id
-    payment.captured_at = utcnow()
-
-    booking = await db.get(Booking, payment.booking_id)
-    if booking is not None and booking.status == "payment_pending":
-        await transition(
-            db,
-            booking,
-            "completed",
-            "system",
-            user_id=None,
-            note=f"payment captured ({confirmed_by})",
-        )
+    amount_ok = (
+        (amount_paise is None or amount_paise == booking.total_paise)
+        and payment.amount_paise == booking.total_paise
+    )
+    currency_ok = (
+        (currency is None or currency == booking.currency)
+        and payment.currency == booking.currency
+    )
+    if not amount_ok or not currency_ok:
+        reason = "amount_mismatch" if not amount_ok else "currency_mismatch"
+        if gateway_confirmed:
+            await _queue_refund(
+                db,
+                payment,
+                booking,
+                reason=reason,
+                gateway_payment_id=gateway_payment_id,
+                gateway_amount_paise=amount_paise,
+                gateway_currency=currency,
+                gateway_order_id=gateway_order_id,
+                gateway_captured_at=gateway_captured_at,
+            )
+            raise CaptureConflict(
+                reason,
+                "Gateway amount or currency does not match the current invoice; "
+                "the charge was recorded for refund/reconciliation",
+                status_code=400,
+                recorded=True,
+                outcome="refund_required",
+            )
+        # Cash/QR/fake: persist the rejection, then let the caller commit it.
+        payment.status = "failed"
+        payment.failure_reason = reason
+        await db.flush()
         db.add(
             OutboxEvent(
-                topic="booking.completed",
-                payload={"booking_id": str(booking.id), "payment_id": str(payment.id)},
+                topic="payment.capture_rejected",
+                payload={
+                    "payment_id": str(payment.id),
+                    "booking_id": str(booking.id),
+                    "reason": reason,
+                },
             )
         )
+        await db.flush()
+        raise CaptureConflict(
+            reason,
+            "Captured amount or currency does not match the invoice",
+            status_code=400,
+            recorded=True,
+            outcome=reason,
+        )
+
+    if booking.status != "payment_pending":
+        if gateway_confirmed:
+            await _queue_refund(
+                db,
+                payment,
+                booking,
+                reason="booking_not_payable",
+                gateway_payment_id=gateway_payment_id,
+                gateway_amount_paise=amount_paise,
+                gateway_currency=currency,
+                gateway_order_id=gateway_order_id,
+                gateway_captured_at=gateway_captured_at,
+            )
+            raise CaptureConflict(
+                "booking_not_payable",
+                "The booking is no longer awaiting payment; the charge was "
+                "recorded for refund/reconciliation",
+                recorded=True,
+                outcome="refund_required",
+            )
+        raise CaptureConflict(
+            "invalid_status",
+            "This booking is not awaiting payment",
+            status_code=409,
+        )
+
+    # Another payment must not settle the same booking.
+    other = await db.execute(
+        select(Payment.id)
+        .where(
+            Payment.booking_id == booking.id,
+            Payment.id != payment.id,
+            Payment.status.in_(SETTLED_PAYMENT_STATUSES),
+        )
+        .limit(1)
+    )
+    if other.scalar_one_or_none() is not None:
+        if gateway_confirmed:
+            await _queue_refund(
+                db,
+                payment,
+                booking,
+                reason="duplicate_capture",
+                gateway_payment_id=gateway_payment_id,
+                gateway_amount_paise=amount_paise,
+                gateway_currency=currency,
+                gateway_order_id=gateway_order_id,
+                gateway_captured_at=gateway_captured_at,
+            )
+            raise CaptureConflict(
+                "duplicate_capture",
+                "This booking was already paid; the extra charge was recorded "
+                "for refund/reconciliation",
+                recorded=True,
+                outcome="refund_required",
+            )
+        raise CaptureConflict(
+            "already_paid",
+            "This booking already has a captured payment",
+            status_code=409,
+        )
+
+    # A gateway payment id is unique; a collision means a duplicate identifier,
+    # not necessarily a second collection. Preserve both references in a
+    # reconciliation event and require a human to verify before refunding.
+    if gateway_payment_id:
+        collision = await db.execute(
+            select(Payment.id, Payment.booking_id)
+            .where(
+                Payment.gateway_payment_id == gateway_payment_id,
+                Payment.id != payment.id,
+            )
+            .limit(1)
+        )
+        collision_row = collision.first()
+        if collision_row is not None:
+            if gateway_confirmed:
+                await _queue_refund(
+                    db,
+                    payment,
+                    booking,
+                    reason="duplicate_gateway_payment_id",
+                    gateway_payment_id=gateway_payment_id,
+                    gateway_amount_paise=amount_paise,
+                    gateway_currency=currency,
+                    gateway_order_id=gateway_order_id,
+                    gateway_captured_at=gateway_captured_at,
+                    topic=TOPIC_RECONCILIATION_REQUIRED,
+                    manual_reconciliation_required=True,
+                )
+                raise CaptureConflict(
+                    "duplicate_gateway_payment_id",
+                    "This gateway payment id is already recorded; the charge "
+                    "was queued for reconciliation",
+                    recorded=True,
+                    outcome="reconciliation_required",
+                )
+            raise CaptureConflict(
+                "duplicate_gateway_payment",
+                "Gateway payment id already recorded",
+                status_code=409,
+            )
+
+    values = {
+        "status": "captured",
+        "gateway_payment_id": gateway_payment_id or payment.gateway_payment_id,
+        "captured_at": now,
+    }
+    values.update(evidence)
+    result = await db.execute(
+        update(Payment)
+        .where(
+            Payment.id == payment.id,
+            Payment.status.in_(ACTIVE_PAYMENT_STATUSES),
+        )
+        .values(**values)
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != 1:
+        await db.refresh(payment)
+        if payment.status in SETTLED_PAYMENT_STATUSES:
+            return payment
+        raise CaptureConflict(
+            "invalid_payment", "Payment cannot be captured", status_code=409
+        )
+    await db.refresh(payment)
+
+    # Only the first capture reaches here: the payment and booking rows are
+    # locked, so completion and its outbox event happen exactly once.
+    await transition(
+        db,
+        booking,
+        "completed",
+        "system",
+        user_id=actor_user_id,
+        note=f"payment captured ({confirmed_by})",
+        event_actor_role=actor_role,
+    )
+    db.add(
+        OutboxEvent(
+            topic="booking.completed",
+            payload={"booking_id": str(booking.id), "payment_id": str(payment.id)},
+        )
+    )
+    db.add(
+        AuditLog(
+            actor_user_id=actor_user_id,
+            action=audit_action,
+            entity_type="payment",
+            entity_id=str(payment.id),
+            payload={
+                "payment_id": str(payment.id),
+                "booking_id": str(booking.id),
+                "method": payment.method,
+                "amount_paise": payment.amount_paise,
+                "currency": payment.currency,
+                "gateway_order_id": payment.gateway_order_id,
+                "gateway_payment_id": payment.gateway_payment_id,
+                "gateway_amount_paise": payment.gateway_amount_paise,
+                "gateway_currency": payment.gateway_currency,
+                "confirmed_by": confirmed_by,
+                "actor_role": actor_role,
+            },
+        )
+    )
     await db.flush()
     return payment
+
+
+# ── settlement methods ─────────────────────────────────────────────────────
 
 
 async def confirm_cash(
@@ -193,9 +1133,13 @@ async def confirm_cash(
     booking = await db.get(Booking, payment.booking_id)
     if booking is None:
         raise ApiError("not_found", "Booking not found", status_code=404)
-    provider = await db.get(Provider, booking.provider_id) if booking.provider_id else None
-    if provider is None:
-        raise ApiError("forbidden", "Only the assigned provider can record cash", status_code=403)
+    provider = (
+        await db.get(Provider, booking.provider_id) if booking.provider_id else None
+    )
+    if provider is None or str(booking.provider_id) != str(provider.id):
+        raise ApiError(
+            "forbidden", "Only the assigned provider can record cash", status_code=403
+        )
     if str(provider.owner_user_id) != str(provider_user_id):
         member = await db.execute(
             select(ProviderMember).where(
@@ -205,11 +1149,26 @@ async def confirm_cash(
         )
         if member.scalar_one_or_none() is None:
             raise ApiError(
-                "forbidden", "Only the assigned provider can record cash", status_code=403
+                "forbidden",
+                "Only the assigned provider can record cash",
+                status_code=403,
             )
     if payment.method != "cash":
-        raise ApiError("invalid_payment", "Only cash payments can be confirmed", status_code=409)
-    return await capture(db, payment, gateway_payment_id=None, confirmed_by="provider_cash")
+        raise ApiError(
+            "invalid_payment",
+            "Only cash payments can be confirmed",
+            status_code=409,
+        )
+    return await capture(
+        db,
+        payment,
+        gateway_payment_id=None,
+        confirmed_by="provider_cash",
+        gateway_confirmed=False,
+        actor_user_id=provider_user_id,
+        actor_role="provider",
+        audit_action="payment.cash_confirmed",
+    )
 
 
 async def confirm_qr_admin(
@@ -218,41 +1177,273 @@ async def confirm_qr_admin(
     """QR/UPI settlement must be evidenced by a gateway webhook or an admin.
     The customer tapping "I paid" is deliberately not sufficient (V1 flaw P-3)."""
     if payment.method != "qr":
-        raise ApiError("invalid_payment", "Only QR payments use this endpoint", status_code=409)
-    return await capture(db, payment, gateway_payment_id=None, confirmed_by="admin_qr")
+        raise ApiError(
+            "invalid_payment", "Only QR payments use this endpoint", status_code=409
+        )
+    return await capture(
+        db,
+        payment,
+        gateway_payment_id=None,
+        confirmed_by="admin_qr",
+        gateway_confirmed=False,
+        actor_user_id=admin_user_id,
+        actor_role="admin",
+        audit_action="payment.qr_confirmed",
+    )
+
+
+# ── Razorpay webhooks ──────────────────────────────────────────────────────
 
 
 def verify_webhook_signature(body: bytes, signature: str) -> bool:
     settings = get_settings()
     if not settings.razorpay_webhook_secret:
         return False
+    if not isinstance(signature, str) or not signature:
+        return False
+    try:
+        candidate = signature.encode("ascii")
+    except (UnicodeEncodeError, AttributeError):
+        # Starlette decodes headers as text; a non-ASCII byte sequence is not a
+        # valid hex HMAC and must never raise inside the request handler.
+        return False
     expected = hmac.new(
         settings.razorpay_webhook_secret.encode(), body, hashlib.sha256
     ).hexdigest()
-    return hmac.compare_digest(expected, signature)
+    return hmac.compare_digest(expected.encode("ascii"), candidate)
 
 
-async def handle_razorpay_webhook(db: AsyncSession, payload: dict) -> None:
-    event = payload.get("event", "")
-    if event not in {"payment.captured", "order.paid"}:
-        return
+async def _claim_event(
+    db: AsyncSession,
+    *,
+    event_id: str,
+    event_type: str,
+    order_id: str | None,
+    gateway_payment_id: str | None,
+) -> PaymentWebhookEvent | None:
+    """Return a claimable event row, or ``None`` if it was already handled."""
+    existing = (
+        await db.execute(
+            select(PaymentWebhookEvent)
+            .where(PaymentWebhookEvent.event_id == event_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if existing is None:
+        event = PaymentWebhookEvent(
+            event_id=event_id,
+            event_type=event_type,
+            gateway_order_id=order_id,
+            gateway_payment_id=gateway_payment_id,
+            status="pending",
+        )
+        try:
+            async with db.begin_nested():
+                db.add(event)
+                await db.flush()
+        except IntegrityError:
+            with contextlib.suppress(Exception):
+                db.expunge(event)
+            existing = (
+                await db.execute(
+                    select(PaymentWebhookEvent)
+                    .where(PaymentWebhookEvent.event_id == event_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
+            if existing is None:
+                raise
+            event = existing
+        else:
+            return event
+    if existing.status in {"processed", "ignored"}:
+        return None
+    return existing
+
+
+async def _record_event(
+    db: AsyncSession,
+    *,
+    event_id: str,
+    event_type: str,
+    order_id: str | None,
+    gateway_payment_id: str | None,
+    status: str,
+    outcome: str,
+) -> bool:
+    """Insert a terminal/durable event record once. Returns whether we won."""
+    existing = (
+        await db.execute(
+            select(PaymentWebhookEvent)
+            .where(PaymentWebhookEvent.event_id == event_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        return False
+    event = PaymentWebhookEvent(
+        event_id=event_id,
+        event_type=event_type,
+        gateway_order_id=order_id,
+        gateway_payment_id=gateway_payment_id,
+        status=status,
+        outcome=outcome,
+        processed_at=utcnow() if status in {"processed", "ignored"} else None,
+    )
+    try:
+        async with db.begin_nested():
+            db.add(event)
+            await db.flush()
+    except IntegrityError:
+        with contextlib.suppress(Exception):
+            db.expunge(event)
+        return False
+    return True
+
+
+async def handle_razorpay_webhook(
+    db: AsyncSession, *, event_id: str, payload: dict
+) -> WebhookResult:
+    event_type = payload.get("event", "")
     entity = payload.get("payload", {}).get("payment", {}).get("entity", {})
     order_id = entity.get("order_id")
     gateway_payment_id = entity.get("id")
     amount = entity.get("amount")
-    if not order_id or not isinstance(amount, int):
-        return
+    currency = entity.get("currency")
+    captured_epoch = entity.get("created_at")
+    gateway_captured_at = None
+    if isinstance(captured_epoch, (int, float)) and not isinstance(
+        captured_epoch, bool
+    ):
+        with contextlib.suppress(ValueError, OverflowError, OSError):
+            gateway_captured_at = datetime.fromtimestamp(captured_epoch, tz=UTC)
+
+    if event_type not in {"payment.captured", "order.paid"}:
+        await _record_event(
+            db,
+            event_id=event_id,
+            event_type=str(event_type)[:80],
+            order_id=order_id if isinstance(order_id, str) else None,
+            gateway_payment_id=(
+                gateway_payment_id if isinstance(gateway_payment_id, str) else None
+            ),
+            status="ignored",
+            outcome="unsupported_event",
+        )
+        return WebhookResult("ignored", processed=False)
+
+    if (
+        not isinstance(order_id, str)
+        or not isinstance(gateway_payment_id, str)
+        or not isinstance(amount, int)
+        or isinstance(amount, bool)
+        or not isinstance(currency, str)
+    ):
+        # The signature is valid, so redelivery cannot repair a malformed
+        # payload. Record it as terminal and queue a durable operator signal
+        # instead of retrying forever.
+        recorded = await _record_event(
+            db,
+            event_id=event_id,
+            event_type=str(event_type)[:80],
+            order_id=order_id if isinstance(order_id, str) else None,
+            gateway_payment_id=(
+                gateway_payment_id if isinstance(gateway_payment_id, str) else None
+            ),
+            status="ignored",
+            outcome="malformed_payload",
+        )
+        if recorded:
+            db.add(
+                OutboxEvent(
+                    topic=TOPIC_WEBHOOK_MALFORMED,
+                    payload={
+                        "event_id": event_id,
+                        "event_type": str(event_type)[:80],
+                        "gateway_order_id": (
+                            order_id if isinstance(order_id, str) else None
+                        ),
+                        "gateway_payment_id": (
+                            gateway_payment_id
+                            if isinstance(gateway_payment_id, str)
+                            else None
+                        ),
+                        "reason": "malformed_payload",
+                    },
+                )
+            )
+            await db.flush()
+        return WebhookResult("ignored", processed=False)
+
+    event = await _claim_event(
+        db,
+        event_id=event_id,
+        event_type=event_type,
+        order_id=order_id,
+        gateway_payment_id=gateway_payment_id,
+    )
+    if event is None:
+        return WebhookResult("duplicate", processed=True)
 
     result = await db.execute(
-        select(Payment).where(Payment.gateway_order_id == order_id)
+        select(Payment)
+        .where(Payment.gateway_order_id == order_id)
+        .order_by(Payment.created_at.desc())
+        .limit(1)
+        .execution_options(populate_existing=True)
     )
     payment = result.scalar_one_or_none()
     if payment is None:
-        return
-    await capture(
-        db,
-        payment,
-        gateway_payment_id=gateway_payment_id,
-        confirmed_by="razorpay_webhook",
-        amount_paise=amount,
-    )
+        # Deliberate retry strategy: the event is durably stored as pending and
+        # the endpoint returns 503 so Razorpay redelivers it after the intent
+        # (or a reconciliation worker) catches up.
+        if event.outcome != "unknown_order":
+            event.outcome = "unknown_order"
+            db.add(
+                OutboxEvent(
+                    topic="payment.webhook_unmatched",
+                    payload={
+                        "event_id": event_id,
+                        "event_type": event_type,
+                        "gateway_order_id": order_id,
+                    },
+                )
+            )
+            await db.flush()
+        return WebhookResult("pending", processed=False)
+
+    try:
+        await capture(
+            db,
+            payment,
+            gateway_payment_id=gateway_payment_id,
+            confirmed_by="razorpay_webhook",
+            amount_paise=amount,
+            currency=currency,
+            gateway_confirmed=True,
+            gateway_order_id=order_id,
+            gateway_captured_at=gateway_captured_at,
+            actor_user_id=None,
+            actor_role="system",
+            audit_action="payment.gateway_captured",
+        )
+    except CaptureConflict as exc:
+        # A recorded conflict has durably written its rejection/reconciliation
+        # evidence, so the event is terminal. An unrecorded conflict (e.g. a
+        # concurrent removal) is left pending so redelivery can retry it.
+        retry = not exc.recorded
+        event.status = "pending" if retry else "processed"
+        event.outcome = exc.outcome
+        event.processed_at = None if retry else utcnow()
+        await db.flush()
+        if retry:
+            return WebhookResult("pending", processed=False)
+        return WebhookResult(exc.outcome, processed=True)
+
+    event.status = "processed"
+    event.outcome = "captured"
+    event.processed_at = utcnow()
+    await db.flush()
+    return WebhookResult("processed", processed=True)

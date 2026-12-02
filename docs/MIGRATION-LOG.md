@@ -207,6 +207,271 @@ Branch `fix/postgres-migration-bootstrap` (not pushed).
 
 ---
 
+## 2026-12-01 — Payment integrity (P0-2)
+
+### Changed
+
+- Added forward migration `0002_payment_integrity` after `0001_initial`:
+  repairs legacy duplicate active payments and duplicate gateway ids, replaces
+  the non-unique gateway indexes with partial unique indexes, adds the partial
+  unique active/settled index on `payments.booking_id`, and creates
+  `payment_webhook_events`.
+- `services/payments.py`: booking-first/payment-second row locks with
+  `populate_existing`, idempotent intent reuse and conflicts, conditional
+  `UPDATE ... WHERE status IN ('created','pending')` capture, stale
+  amount/currency rejection, second-settlement block, late/duplicate gateway
+  capture persisted as `refund_pending` with a `payment.refund_required`
+  outbox event, and webhook dedupe by `x-razorpay-event-id`.
+- `services/bookings.py`: cancellation locks the booking and invalidates open
+  `created`/`pending` intents in the same transaction.
+- `api/v1/payments.py`: webhook event-id header, `503` for retryable events,
+  commit-before-error mapping for recorded capture conflicts, and commit-time
+  unique-race handling.
+- Web booking page sends a fresh `crypto.randomUUID()` `Idempotency-Key` per
+  payment attempt.
+- Tests: `tests/test_payment_integrity.py` (SQLite) and
+  `tests/test_payments_postgres_concurrency.py` (independent PostgreSQL
+  sessions). Migration tests and CI table set now include
+  `payment_webhook_events`.
+- Docs: final lifecycle, retry behaviour, webhook handling and the explicit
+  refund limitation recorded in `V2-DATABASE-PLAN.md` and `V2-API-PLAN.md`.
+
+### Why
+
+Independent review P0-2 found that a booking could hold multiple active
+intents, more than one could be captured, capture did not re-check the invoice,
+cancellation did not invalidate intents, and duplicate webhooks could repeat
+side effects. The changes make the payment lifecycle transactional, idempotent
+and serialised against cancellation.
+
+### Verified
+
+| Command | Result |
+| --- | --- |
+| `.venv/bin/ruff check app tests` | All checks passed |
+| `.venv/bin/pytest -q` (SQLite) | 85 passed, 9 skipped (PostgreSQL-only tests) |
+| `TEST_POSTGRES_URL=… pytest -q tests/test_migrations_postgres.py` | 3 passed |
+| `TEST_POSTGRES_URL=… pytest -q tests/test_payments_postgres_concurrency.py` | 6 passed |
+| `alembic upgrade head` on a fresh SQLite database | reached `0002_payment_integrity` |
+| `alembic check` on that database | No new upgrade operations detected |
+| `make secret-scan` | No obvious credentials found |
+| `npm run typecheck` | passed |
+| `npm run build` (with `NEXT_PUBLIC_API_URL`) | passed |
+| `npm --workspace @clutchd/web run test` | 9 passed |
+| `npm --workspace @clutchd/domain run test` | 22 passed |
+
+### Open
+
+- Refunds are not executed. Late, duplicate or mismatched gateway charges are
+  persisted as `refund_pending` with gateway identifiers and a durable outbox
+  event; an operator/worker must perform and record the actual refund.
+- The CI workflow has not run on GitHub from this session; it was validated
+  locally against the disposable PostgreSQL server.
+
+---
+
+## 2026-12-01 — Payment integrity review corrections (P0-2)
+
+### Changed
+
+- Rewrote the still-unreleased `0002_payment_integrity` data repair:
+  - one strongest legitimate captured payment per booking is kept;
+  - additional captured payments become `refund_pending` (never `failed`) with
+    `failure_reason = legacy_duplicate_capture` and a durable
+    `payment.refund_required` (or `payment.reconciliation_required` when the
+    gateway payment id is shared) outbox event preserving payment, booking,
+    gateway order/payment ids, expected amount, currency and
+    `refund_executed: false`;
+  - only `created`/`pending` duplicates are demoted to `failed`;
+  - duplicate gateway identifiers are cleared only after a
+    `payment.gateway_id_conflict` event records the original id and both
+    database references; captured status is never changed and no refund is
+    implied.
+- Added `payments.gateway_amount_paise`, `gateway_currency`,
+  `gateway_captured_at` and `manual_reconciliation_required`, plus CHECK
+  constraints for payment status/method and webhook status.
+- Capture now persists gateway-reported amount, currency, ids and timestamp
+  before deciding to accept or reject, including amount/currency mismatches.
+  Refund/reconciliation outbox payloads use the actual gateway values with the
+  expected invoice values alongside; legacy unknowns are marked
+  `amount_source: "invoice_expected"` and require manual reconciliation.
+- A settled payment receiving a different gateway payment id now queues the
+  extra charge instead of silently ignoring it (e.g. cash confirmed first, then
+  a real gateway webhook). A manual cash/QR confirmation after a gateway
+  settlement is rejected instead of appearing successful.
+- Cash and admin-QR confirmations are attributed to the acting
+  provider/admin user in `audit_logs` and `booking_events`.
+- `Idempotency-Key` is validated as 1–80 printable ASCII and returns
+  `422 invalid_idempotency_key` otherwise.
+- Stale active intents are cancelled and re-minted when the booking invoice
+  changes; explicit key reuse with a different amount still returns 409.
+- `CaptureConflict.retry` was removed: recorded conflicts are terminal for the
+  webhook event, unrecorded ones stay retryable. Signed malformed webhooks are
+  now `ignored` with a `payment.webhook_malformed` outbox signal instead of
+  retrying forever. Non-ASCII signature headers are rejected safely.
+- Documented the accepted Razorpay order-creation lock duration (10s timeout)
+  and the unpaid orphan-order reconciliation strategy.
+- Updated `V2-DATABASE-PLAN.md`, `V2-API-PLAN.md` and `V2-ROADMAP.md` for the
+  new evidence columns, CHECK constraints, idempotency validation, webhook
+  terminal outcomes and reconciliation events.
+- Tests: PostgreSQL migration regressions for two captured legacy payments and
+  a cross-booking duplicate gateway id; PostgreSQL concurrency regressions for
+  duplicate webhook delivery, cash-versus-webhook, both barrier-forced
+  cancellation/capture orderings, exact amount/currency outbox payloads,
+  duplicate gateway id across bookings and an oversized idempotency key.
+
+### Why
+
+The independent P0-2 review found that the first implementation demoted
+additional captured payments to `failed` (losing evidence of collected money),
+cleared conflicting captured gateway ids without durable references, discarded
+the gateway-reported amount/currency, and left several smaller integrity gaps
+around auditing, idempotency validation, malformed webhooks, stale intents and
+race tests.
+
+### Verified
+
+| Command | Result |
+| --- | --- |
+| `.venv/bin/ruff check app tests migrations/versions/0002_payment_integrity.py` | All checks passed |
+| `.venv/bin/pytest -q` (SQLite) | 96 passed, 18 skipped, 2 warnings |
+| `TEST_POSTGRES_URL=… REQUIRE_POSTGRES=1 .venv/bin/pytest -q` | 114 passed, 2 warnings |
+| `… pytest -q tests/test_migrations_postgres.py` | 5 passed |
+| `… pytest -q tests/test_payments_postgres_concurrency.py` | 13 passed |
+| `alembic upgrade head` on a fresh SQLite database | reached `0002_payment_integrity` |
+| `alembic check` on that database | No new upgrade operations detected |
+| `make secret-scan` | No obvious credentials found |
+| `npm run typecheck` | passed |
+| `NEXT_PUBLIC_API_URL=… npm run build` | passed |
+| `npm --workspace @clutchd/web run test` | 9 passed |
+| `npm --workspace @clutchd/domain run test` | 22 passed |
+
+### Open
+
+- Refunds are still not executed. Additional/late/mismatched charges are
+  persisted with the actual gateway amount and durable outbox work; an
+  operator/worker must perform and record the refund.
+- Razorpay order creation still happens under the booking lock. The 10s bound
+  and orphan-order reconciliation path are documented; removing the lock would
+  require a two-phase payment state and is deliberately out of scope.
+- The CI workflow has not run on GitHub from this session; it was validated
+  locally against the disposable PostgreSQL server.
+
+---
+
+## 2026-12-02 — P0-2 final corrections after independent review
+
+### Changed
+
+- `apps/api/app/services/payments.py`: preserve a second real gateway charge on
+  an already `refund_pending`/`refunded` payment as its own durable extra-charge
+  event, without overwriting the original gateway id, amount, currency or
+  capture timestamp; key refund/reconciliation instructions by gateway charge;
+  record an audit log and `payment.manual_settlement_conflict` outbox event when
+  cash is collected after a gateway settlement.
+- `apps/api/app/models/misc.py`: add nullable `outbox_events.dedupe_key` with a
+  partial unique index; fix CHECK constraint suffixes so the naming convention
+  produces `ck_payments_status_valid`, `ck_payments_method_valid` and
+  `ck_payment_webhook_events_status_valid` without doubling the prefix.
+- `apps/api/migrations/versions/0002_payment_integrity.py`: use `op.f(...)` for
+  CHECK names; add `dedupe_key` and `uq_outbox_events_dedupe_key`; emit a
+  `payment.reconciliation_required` event for retained legacy gateway captures
+  whose real gateway amount is unknown or differs from the invoice, without
+  inventing an amount.
+- `apps/api/app/api/v1/admin.py`: add read-only
+  `GET /api/v1/admin/payments/reconciliation` for the authorized reconciliation
+  queue.
+- `apps/api/tests/test_payment_integrity.py`,
+  `apps/api/tests/test_payments_postgres_concurrency.py`,
+  `apps/api/tests/test_migrations_postgres.py`: add the review's mandatory
+  regressions, including migration-built concurrency schema and exact CHECK
+  names.
+- `docs/V2-DATABASE-PLAN.md`, `docs/V2-API-PLAN.md`, `docs/V2-ROADMAP.md`:
+  document per-charge dedupe, the second-charge rule, the cash-conflict
+  evidence, the admin queue and the reconciliation SQL.
+
+### Why
+
+The independent review found that a different gateway charge arriving on a
+`refund_pending` row was silently acknowledged, refund instructions could be
+duplicated by `payment.captured` + `order.paid` or concurrent deliveries,
+legacy `manual_reconciliation_required` rows were invisible, rejected cash
+collections left no durable evidence, and PostgreSQL CHECK names were doubled
+by the naming convention. Concurrency tests also built the schema from model
+metadata instead of the deployed migrations.
+
+### Verified
+
+| Command | Result |
+| --- | --- |
+| `.venv/bin/ruff check app tests` | All checks passed |
+| `.venv/bin/pytest -q` (SQLite) | 100 passed, 23 skipped, 2 warnings |
+| `TEST_POSTGRES_URL=… REQUIRE_POSTGRES=1 .venv/bin/pytest -q` | 123 passed, 2 warnings |
+| `… pytest -q tests/test_migrations_postgres.py` | 7 passed |
+| `… pytest -q tests/test_payments_postgres_concurrency.py` | 16 passed |
+| SQLite `alembic upgrade head` / `check` / `downgrade base` / re-upgrade | reached `0002_payment_integrity`; no drift |
+| PostgreSQL migration roundtrip + exact CHECK names | passed |
+| `make secret-scan` | No obvious credentials found |
+| `git diff --check` | clean |
+
+### Open
+
+- Refunds are still not executed; the new instructions only make the required
+  work durable and visible.
+- Razorpay order creation still happens under the booking lock, unchanged from
+  the previous entry.
+- The CI workflow has not run on GitHub from this session.
+
+---
+
+## 2026-12-02 — P0-2 corrections F, G, H
+
+### Changed
+- `apps/api/app/services/payments.py`: manual cash/QR confirmation against a
+  `refund_pending`/`refunded` payment now records an audit row plus a
+  `payment.manual_settlement_conflict` outbox event with reason
+  `payment_awaiting_refund` and raises a committed 409 instead of returning
+  success. The existing gateway-settlement conflict path shares the same
+  helper. `_add_outbox_once` now uses dialect-native
+  `INSERT ... ON CONFLICT DO NOTHING` against
+  `uq_outbox_events_dedupe_key`, so only a dedupe duplicate is idempotent and
+  unrelated integrity errors propagate.
+- `apps/api/app/api/v1/admin.py`: the reconciliation endpoint exposes
+  manual-settlement conflict instructions alongside refund/reconciliation rows.
+- `docs/V2-DATABASE-PLAN.md`: the operator SQL is outbox-first (refund
+  instructions remain visible even when the payment is still `captured`), with
+  a separate query for legacy flagged payments that have no instruction.
+- `apps/api/tests/test_payment_integrity.py`,
+  `apps/api/tests/test_payments_postgres_concurrency.py`: regressions for F, G
+  and H, including concurrent PostgreSQL sessions and the documented SQL.
+
+### Why
+The final independent review found that a manual collection against money
+already awaiting a refund could return HTTP 200 without evidence, the
+documented reconciliation query missed refund instructions attached to
+captured payments, and `_add_outbox_once` treated every integrity error as an
+idempotent duplicate.
+
+### Verified
+
+| Command | Result |
+| --- | --- |
+| `.venv/bin/ruff check app tests` | All checks passed |
+| `.venv/bin/pytest -q` (SQLite) | 110 passed, 28 skipped, 2 warnings |
+| `TEST_POSTGRES_URL=… REQUIRE_POSTGRES=1 .venv/bin/pytest -q` | 137 passed, 2 warnings |
+| `… pytest -q tests/test_migrations_postgres.py` | 7 passed |
+| `… pytest -q tests/test_payments_postgres_concurrency.py` | 21 passed |
+| `make secret-scan` | No obvious credentials found |
+| `git diff --check` | clean |
+
+### Open
+- Refunds are still not executed; the instructions remain durable work for an
+  operator/worker.
+- The branch is intentionally uncommitted and unpushed for another read-only
+  review.
+
+---
+
 ## Template for future entries
 
 ```
