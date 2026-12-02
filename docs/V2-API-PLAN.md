@@ -67,9 +67,24 @@ Login 10/min, register 5/min, refresh 60/min, password 5/min, payment capture
 
 ### Idempotency
 
-`POST /payments/bookings/{id}` accepts `Idempotency-Key`. The key is unique in
-`payments`; replaying it returns the existing intent rather than creating a
-second charge.
+`POST /payments/bookings/{id}` accepts `Idempotency-Key` (the web client sends a
+fresh `crypto.randomUUID()` per attempt). The key must be 1–80 printable ASCII
+characters; anything else is rejected with `422 invalid_idempotency_key` before
+the booking is touched. The key is unique in `payments`:
+
+- replaying the same key with the same booking, method and amount returns the
+  existing intent (201) without a second charge;
+- reusing it for another booking, method or amount returns `409
+  idempotency_conflict`;
+- reusing it for a `failed`/`cancelled` attempt returns `409 idempotency_closed`
+  so the client starts a new attempt with a new key.
+
+Requests without a key reuse the one active intent for the booking. If the
+invoice total/currency changed after that intent was created, the stale intent
+is cancelled (`failure_reason = invoice_changed`) and a fresh intent is minted
+for the new invoice. A second active intent with a different method returns
+`409 payment_method_conflict`; a booking that already has a captured payment
+returns `409 already_paid`.
 
 ---
 
@@ -177,13 +192,72 @@ and `reason`.
 | POST | `/bookings/{booking_id}` | party | 201; `{method}`, optional `Idempotency-Key`; amount server-side |
 | GET | `/bookings/{booking_id}` | party | all payment attempts for the booking |
 | GET | `/{payment_id}` | party | one payment |
-| POST | `/{payment_id}/cash` | assigned provider | provider/member only |
-| POST | `/{payment_id}/confirm-qr` | admin | manual UPI confirmation, audited |
+| POST | `/{payment_id}/cash` | assigned provider | provider/member only; booking must be `payment_pending` |
+| POST | `/{payment_id}/confirm-qr` | admin | manual UPI confirmation; booking/amount/state re-checked |
 | POST | `/{payment_id}/capture` | customer | **fake gateway only**; disabled in production |
-| POST | `/webhook` | Razorpay signature | raw-body signature + amount check; idempotent |
+| POST | `/webhook` | Razorpay signature | raw-body HMAC, `x-razorpay-event-id` dedupe, retry `503` |
 
-Payment statuses: `created`, `pending`, `captured`, `failed`, `refunded`.
-A successful capture completes the booking as `system` and appends the event.
+Payment statuses: `created`, `pending`, `captured`, `failed`, `cancelled`,
+`refund_pending`, `refunded`. A successful capture completes the booking as
+`system` and appends exactly one `booking.completed` outbox event; repeated
+delivery is idempotent. Cash and admin-QR confirmations write an `audit_logs`
+entry attributed to the acting provider/admin user, and their `booking_events`
+row carries that user id (with role `provider`/`admin`) instead of an anonymous
+system actor.
+
+Settlement rules:
+
+- Capture locks the booking row and then the payment row, so it serialises with
+  cancellation (which locks the booking and invalidates open intents in the same
+  transaction).
+- Capture re-reads the invoice and rejects a stale amount or currency. Cash/QR/
+  fake rejections are persisted as `failed` with a `payment.capture_rejected`
+  outbox event before the 4xx is returned.
+- A gateway-confirmed charge that cannot be settled (late capture after
+  cancellation, duplicate capture, amount/currency mismatch) is stored as
+  `refund_pending` with a `payment.refund_required` outbox event. A duplicate
+  gateway identifier is treated as a reconciliation, not proof of a second
+  collection, and writes `payment.reconciliation_required` with both database
+  references. **No refund is performed or claimed**; execution is a documented
+  next phase.
+- A different gateway payment id arriving while the row is already
+  `refund_pending`/`refunded` is a second real charge: it gets its own durable
+  extra-charge event, and the original row's gateway id, amount, currency and
+  capture timestamp are never overwritten.
+- Refund/reconciliation instructions are deduped in the database per actual
+  gateway charge (`outbox_events.dedupe_key`). `payment.captured` followed by
+  `order.paid` for one charge yields exactly one `payment.refund_required`;
+  concurrent distinct event ids behave the same, while distinct charges remain
+  separate rows.
+- If cash is collected after the gateway already settled the same payment, the
+  manual collection is rejected with `409 already_paid` and durable audit plus
+  `payment.manual_settlement_conflict` outbox evidence records the booking,
+  payment, acting user/role and reason. The payment is not settled again.
+- Manual cash or admin QR confirmation against a `refund_pending`/`refunded`
+  payment is rejected the same way (`409 already_paid`) with reason
+  `payment_awaiting_refund`. The audit/outbox evidence records the booking,
+  payment, actor, role and gateway id, and the payment status and original
+  settlement evidence stay unchanged.
+- Gateway evidence is persisted before the settlement decision:
+  `gateway_amount_paise`, `gateway_currency`, `gateway_payment_id`,
+  `gateway_order_id` and `gateway_captured_at`. Outbox payloads use the actual
+  gateway amount/currency; the expected invoice amount stays alongside. A
+  legacy row with no recorded gateway amount is marked
+  `manual_reconciliation_required` and its payload says
+  `amount_source: "invoice_expected"`.
+- Razorpay order creation happens while the booking row is locked, so intent
+  creation stays serialised. The accepted lock duration is bounded by the 10s
+  HTTP timeout. Order creation moves no money; an unpaid order left by a later
+  rollback is an orphan carrying `receipt`/`notes.booking_id` for
+  reconciliation and expires if never paid.
+- Webhook events are deduped by `x-razorpay-event-id` in
+  `payment_webhook_events`. A duplicate returns 200 without reprocessing.
+  Unknown orders are stored `pending`, queued for reconciliation, and answered
+  with `503` so Razorpay redelivers. Unsupported events are stored `ignored`.
+  A signed but malformed payload is terminal (`ignored`, outcome
+  `malformed_payload`) with a `payment.webhook_malformed` outbox signal — it is
+  never retried forever. Non-ASCII signature headers are rejected as a normal
+  `400 invalid_signature`, not a 500.
 
 ### 2.9 Admin — `/api/v1/admin`
 
@@ -198,6 +272,7 @@ for mutations.
 | GET | `/kyc?status=pending&limit` | KYC queue |
 | POST | `/kyc/{document_id}/review` | approve/reject with notes; audited |
 | GET | `/bookings?status&limit` | cross-market booking list |
+| GET | `/payments/reconciliation?limit` | payments/outbox needing refund or manual reconciliation; read-only |
 | POST | `/users/{id}/roles` | grant/revoke a role; audited |
 | GET | `/audit?limit` | newest audit entries |
 

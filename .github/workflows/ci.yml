@@ -94,7 +94,8 @@ jobs:
             expected text[] := ARRAY[
               'audit_logs', 'auth_sessions', 'booking_events', 'booking_offers',
               'bookings', 'device_tokens', 'notifications', 'outbox_events',
-              'password_reset_tokens', 'payments', 'physical_garage_details',
+              'password_reset_tokens', 'payments', 'payment_webhook_events',
+              'physical_garage_details',
               'provider_expertise', 'provider_kyc_documents', 'provider_members',
               'provider_services', 'providers', 'reviews', 'role_assignments',
               'users', 'vehicles', 'virtual_garage_details', 'spatial_ref_sys'

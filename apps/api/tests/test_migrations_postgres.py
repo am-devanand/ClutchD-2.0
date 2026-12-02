@@ -19,6 +19,7 @@ they create, but a misconfigured URL would still be a production server.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -28,6 +29,9 @@ from urllib.parse import urlsplit, urlunsplit
 
 import asyncpg
 import pytest
+from sqlalchemy import CheckConstraint
+
+from app.models import Payment, PaymentWebhookEvent
 
 API_DIR = Path(__file__).resolve().parents[1]
 TEST_POSTGRES_URL = os.environ.get("TEST_POSTGRES_URL", "")
@@ -35,7 +39,7 @@ TEST_POSTGRES_URL = os.environ.get("TEST_POSTGRES_URL", "")
 # Named in every assertion so a failure says which engine produced it.
 ENGINE = "PostgreSQL + PostGIS"
 
-# Every table 0001_initial creates, apart from the PostGIS-owned objects.
+# Every application table the migrations create, apart from PostGIS-owned objects.
 APP_TABLES = {
     "audit_logs",
     "auth_sessions",
@@ -47,6 +51,7 @@ APP_TABLES = {
     "outbox_events",
     "password_reset_tokens",
     "payments",
+    "payment_webhook_events",
     "physical_garage_details",
     "provider_expertise",
     "provider_kyc_documents",
@@ -165,6 +170,191 @@ def _index_definitions(database: str) -> dict[str, str]:
     return {row["indexname"]: row["indexdef"] for row in rows}
 
 
+def _model_check_constraint_names() -> set[str]:
+    names: set[str] = set()
+    for table in (Payment.__table__, PaymentWebhookEvent.__table__):
+        for constraint in table.constraints:
+            if isinstance(constraint, CheckConstraint) and constraint.name:
+                names.add(constraint.name)
+    return names
+
+
+def _database_check_constraint_names(database: str) -> set[str]:
+    rows = asyncio.run(
+        _fetch(
+            database,
+            "SELECT conname FROM pg_constraint "
+            "WHERE contype = 'c' AND conrelid IN "
+            "('payments'::regclass, 'payment_webhook_events'::regclass)",
+        )
+    )
+    return {row["conname"] for row in rows}
+
+
+def _execute(database: str, *statements: str) -> None:
+    asyncio.run(_execute_statements(database, statements))
+
+
+async def _execute_statements(database: str, statements) -> None:
+    connection = await asyncpg.connect(_dsn(database))
+    try:
+        for statement in statements:
+            await connection.execute(statement)
+    finally:
+        await connection.close()
+
+
+def _seed_legacy_payments(database: str) -> dict[str, uuid.UUID]:
+    """Insert a booking with duplicate active intents and duplicate gateway ids.
+
+    Runs after ``0001_initial`` so the rows exist before ``0002`` repairs them.
+    """
+    user_id = uuid.uuid4()
+    vehicle_id = uuid.uuid4()
+    booking_id = uuid.uuid4()
+    captured_id = uuid.uuid4()
+    pending_id = uuid.uuid4()
+    created_id = uuid.uuid4()
+
+    _execute(
+        database,
+        f"""
+        INSERT INTO users (id, email, full_name, password_hash, locale,
+                           is_active, mfa_enabled, created_at, updated_at)
+        VALUES ('{user_id}'::uuid, 'legacy-{user_id.hex[:8]}@example.com',
+                'Legacy', 'x', 'en', true, false, now(), now())
+        """,
+        f"""
+        INSERT INTO vehicles (id, owner_user_id, make, model, plate_normalized,
+                              created_at, updated_at)
+        VALUES ('{vehicle_id}'::uuid, '{user_id}'::uuid, 'Honda', 'City',
+                '{vehicle_id.hex[:8]}', now(), now())
+        """,
+        f"""
+        INSERT INTO bookings (id, customer_id, vehicle_id, status,
+                              location_lat, location_lon, currency,
+                              service_paise, distance_m, distance_km,
+                              distance_rate_paise_per_km, distance_fee_paise,
+                              convenience_fee_paise, cancellation_fee_paise,
+                              subtotal_paise, gst_rate_bp, gst_paise,
+                              total_paise, created_at, updated_at)
+        VALUES ('{booking_id}'::uuid, '{user_id}'::uuid, '{vehicle_id}'::uuid,
+                'payment_pending', 11.0, 76.9, 'INR', 100000, 0, 0, 0, 0, 0, 0,
+                100000, 1800, 18000, 118000, now(), now())
+        """,
+        # Strongest attempt: captured, owns the gateway ids.
+        f"""
+        INSERT INTO payments (id, booking_id, method, status, amount_paise,
+                              currency, gateway_order_id, gateway_payment_id,
+                              idempotency_key, created_at, updated_at)
+        VALUES ('{captured_id}'::uuid, '{booking_id}'::uuid, 'razorpay',
+                'captured', 118000, 'INR', 'order_legacy_dup', 'pay_legacy_dup',
+                'legacy-captured', now() - interval '3 minutes',
+                now() - interval '3 minutes')
+        """,
+        # Duplicate active attempt with the same gateway ids.
+        f"""
+        INSERT INTO payments (id, booking_id, method, status, amount_paise,
+                              currency, gateway_order_id, gateway_payment_id,
+                              idempotency_key, created_at, updated_at)
+        VALUES ('{pending_id}'::uuid, '{booking_id}'::uuid, 'razorpay',
+                'pending', 118000, 'INR', 'order_legacy_dup', 'pay_legacy_dup',
+                'legacy-pending', now() - interval '2 minutes',
+                now() - interval '2 minutes')
+        """,
+        # A third active attempt with no gateway ids.
+        f"""
+        INSERT INTO payments (id, booking_id, method, status, amount_paise,
+                              currency, idempotency_key, created_at, updated_at)
+        VALUES ('{created_id}'::uuid, '{booking_id}'::uuid, 'cash', 'created',
+                118000, 'INR', 'legacy-created', now() - interval '1 minute',
+                now() - interval '1 minute')
+        """,
+    )
+    return {
+        "booking_id": booking_id,
+        "captured_id": captured_id,
+        "pending_id": pending_id,
+        "created_id": created_id,
+    }
+
+
+def _insert_booking(database: str, *, total_paise: int = 118_000) -> uuid.UUID:
+    """Insert a payment_pending booking and return its id."""
+    user_id = uuid.uuid4()
+    vehicle_id = uuid.uuid4()
+    booking_id = uuid.uuid4()
+    _execute(
+        database,
+        f"""
+        INSERT INTO users (id, email, full_name, password_hash, locale,
+                           is_active, mfa_enabled, created_at, updated_at)
+        VALUES ('{user_id}'::uuid, 'seed-{user_id.hex[:8]}@example.com',
+                'Seed', 'x', 'en', true, false, now(), now())
+        """,
+        f"""
+        INSERT INTO vehicles (id, owner_user_id, make, model, plate_normalized,
+                              created_at, updated_at)
+        VALUES ('{vehicle_id}'::uuid, '{user_id}'::uuid, 'Honda', 'City',
+                '{vehicle_id.hex[:8]}', now(), now())
+        """,
+        f"""
+        INSERT INTO bookings (id, customer_id, vehicle_id, status,
+                              location_lat, location_lon, currency,
+                              service_paise, distance_m, distance_km,
+                              distance_rate_paise_per_km, distance_fee_paise,
+                              convenience_fee_paise, cancellation_fee_paise,
+                              subtotal_paise, gst_rate_bp, gst_paise,
+                              total_paise, created_at, updated_at)
+        VALUES ('{booking_id}'::uuid, '{user_id}'::uuid, '{vehicle_id}'::uuid,
+                'payment_pending', 11.0, 76.9, 'INR', {total_paise}, 0, 0, 0, 0,
+                0, 0, {total_paise}, 0, 0, {total_paise}, now(), now())
+        """,
+    )
+    return booking_id
+
+
+def _insert_captured_payment(
+    database: str,
+    *,
+    booking_id: uuid.UUID,
+    amount_paise: int = 118_000,
+    currency: str = "INR",
+    gateway_order_id: str,
+    gateway_payment_id: str,
+    created_at: str = "now()",
+) -> uuid.UUID:
+    payment_id = uuid.uuid4()
+    _execute(
+        database,
+        f"""
+        INSERT INTO payments (id, booking_id, method, status, amount_paise,
+                              currency, gateway_order_id, gateway_payment_id,
+                              idempotency_key, captured_at, created_at,
+                              updated_at)
+        VALUES ('{payment_id}'::uuid, '{booking_id}'::uuid, 'razorpay',
+                'captured', {amount_paise}, '{currency}', '{gateway_order_id}',
+                '{gateway_payment_id}', 'seed-{payment_id.hex[:10]}',
+                {created_at}, {created_at}, {created_at})
+        """,
+    )
+    return payment_id
+
+
+def _outbox(database: str) -> list[dict]:
+    rows = asyncio.run(
+        _fetch(
+            database,
+            "SELECT topic, payload::text AS payload FROM outbox_events "
+            "ORDER BY created_at",
+        )
+    )
+    return [
+        {"topic": row["topic"], "payload": json.loads(row["payload"])}
+        for row in rows
+    ]
+
+
 @pytest.fixture
 def fresh_database():
     """A disposable, empty database on the test server."""
@@ -188,13 +378,27 @@ def test_upgrade_check_downgrade_roundtrip(fresh_database: str) -> None:
     # 1. Extension + tables + functional indexes, in dependency order.
     _alembic(fresh_database, "upgrade", "head")
 
-    assert _alembic_version(fresh_database) == "0001_initial", f"stamp on {ENGINE}"
+    assert _alembic_version(fresh_database) == "0002_payment_integrity", f"stamp on {ENGINE}"
     tables = _tables(fresh_database)
     assert tables >= APP_TABLES, f"missing tables on {ENGINE}: {sorted(APP_TABLES - tables)}"
     assert "spatial_ref_sys" in tables, f"PostGIS tables missing on {ENGINE}"
 
     # 2. No model drift. PostGIS-owned objects are filtered in migrations/env.py.
     _alembic(fresh_database, "check")
+
+    # 2b. CHECK constraints use exactly the names in the model metadata; the
+    #     naming convention must not double the ck_<table>_ prefix.
+    expected_checks = _model_check_constraint_names()
+    assert _database_check_constraint_names(fresh_database) == expected_checks, (
+        f"CHECK constraint names drifted on {ENGINE}: "
+        f"{_database_check_constraint_names(fresh_database)} != {expected_checks}"
+    )
+    assert expected_checks == {
+        "ck_payments_status_valid",
+        "ck_payments_method_valid",
+        "ck_payment_webhook_events_status_valid",
+    }, expected_checks
+    assert not any(name.startswith("ck_payments_ck_") for name in expected_checks)
 
     # 3. Both functional GiST indexes exist and really are geography GiST indexes.
     indexes = _index_definitions(fresh_database)
@@ -203,6 +407,22 @@ def test_upgrade_check_downgrade_roundtrip(fresh_database: str) -> None:
         definition = indexes[name]
         assert "USING gist" in definition, definition
         assert "geography" in definition, definition
+
+    # 3b. Payment-integrity partial unique indexes exist with their predicates.
+    for name in (
+        "uq_payments_active_booking",
+        "uq_payments_gateway_order_id",
+        "uq_payments_gateway_payment_id",
+    ):
+        assert name in indexes, f"{name} missing on {ENGINE}: {sorted(indexes)}"
+        definition = indexes[name]
+        assert "UNIQUE INDEX" in definition, definition
+        assert " WHERE " in definition, definition
+    assert "created" in indexes["uq_payments_active_booking"]
+    assert "captured" in indexes["uq_payments_active_booking"]
+    assert "refund_pending" not in indexes["uq_payments_active_booking"]
+    assert "ix_payment_webhook_events_event_id" in indexes
+    assert "UNIQUE INDEX" in indexes["ix_payment_webhook_events_event_id"]
 
     # 4. The indexes are usable for KNN proximity ordering, not just present.
     plan = asyncio.run(
@@ -257,10 +477,11 @@ def test_upgrade_check_downgrade_roundtrip(fresh_database: str) -> None:
     #    re-check drift.
     _alembic(fresh_database, "upgrade", "head")
 
-    assert _alembic_version(fresh_database) == "0001_initial"
+    assert _alembic_version(fresh_database) == "0002_payment_integrity"
     assert _tables(fresh_database) >= APP_TABLES, f"re-upgrade incomplete on {ENGINE}"
     assert _postgis_installed(fresh_database), f"postgis missing after re-upgrade on {ENGINE}"
     assert set(POSTGIS_INDEXES) <= set(_index_definitions(fresh_database))
+    assert _database_check_constraint_names(fresh_database) == expected_checks
     _alembic(fresh_database, "check")
 
 
@@ -272,4 +493,325 @@ def test_upgrade_is_idempotent(fresh_database: str) -> None:
     _alembic(fresh_database, "upgrade", "head")
 
     assert _tables(fresh_database) == before, f"second upgrade changed the schema on {ENGINE}"
-    assert _alembic_version(fresh_database) == "0001_initial"
+    assert _alembic_version(fresh_database) == "0002_payment_integrity"
+
+
+def test_payment_integrity_migration_repairs_legacy_rows(fresh_database: str) -> None:
+    """0002 must dedupe legacy payment rows before adding the unique indexes."""
+    _alembic(fresh_database, "upgrade", "0001_initial")
+    ids = _seed_legacy_payments(fresh_database)
+
+    _alembic(fresh_database, "upgrade", "head")
+    _alembic(fresh_database, "check")
+
+    rows = asyncio.run(
+        _fetch(
+            fresh_database,
+            "SELECT id::text AS id, status, failure_reason, gateway_order_id, "
+            "gateway_payment_id FROM payments ORDER BY created_at",
+        )
+    )
+    by_id = {row["id"]: row for row in rows}
+
+    captured = by_id[str(ids["captured_id"])]
+    assert captured["status"] == "captured", f"captured row changed on {ENGINE}"
+    assert captured["gateway_order_id"] == "order_legacy_dup"
+    assert captured["gateway_payment_id"] == "pay_legacy_dup"
+
+    for key in ("pending_id", "created_id"):
+        row = by_id[str(ids[key])]
+        assert row["status"] == "failed", f"{key} was not demoted on {ENGINE}: {row}"
+        assert row["failure_reason"] == "duplicate_active_cleaned"
+        assert row["gateway_order_id"] is None
+        assert row["gateway_payment_id"] is None
+
+    active = asyncio.run(
+        _fetch(
+            fresh_database,
+            "SELECT count(*) AS n FROM payments "
+            f"WHERE booking_id = '{ids['booking_id']}'::uuid "
+            "AND status IN ('created', 'pending', 'captured')",
+        )
+    )
+    assert active[0]["n"] == 1, f"more than one active payment survived on {ENGINE}"
+
+    # A second active attempt for the same booking is now rejected.
+    with pytest.raises(asyncpg.exceptions.UniqueViolationError):
+        _execute(
+            fresh_database,
+            f"""
+            INSERT INTO payments (id, booking_id, method, status, amount_paise,
+                                  currency, idempotency_key, created_at, updated_at)
+            VALUES ('{uuid.uuid4()}'::uuid, '{ids['booking_id']}'::uuid, 'cash',
+                    'created', 118000, 'INR', 'legacy-intruder', now(), now())
+            """,
+        )
+
+    # A non-active attempt may exist, but a duplicate non-null gateway order id
+    # is still rejected.
+    with pytest.raises(asyncpg.exceptions.UniqueViolationError):
+        _execute(
+            fresh_database,
+            f"""
+            INSERT INTO payments (id, booking_id, method, status, amount_paise,
+                                  currency, gateway_order_id, idempotency_key,
+                                  created_at, updated_at)
+            VALUES ('{uuid.uuid4()}'::uuid, '{ids['booking_id']}'::uuid, 'cash',
+                    'failed', 118000, 'INR', 'order_legacy_dup',
+                    'legacy-duplicate-order', now(), now())
+            """,
+        )
+
+
+def test_legacy_duplicate_captured_payments_are_preserved_for_refund(
+    fresh_database: str,
+) -> None:
+    """A second genuinely captured payment must never become ``failed``.
+
+    Money may already have been collected for both rows. The migration keeps
+    the strongest settlement and reclassifies the extra captured row as
+    ``refund_pending`` with a durable reconciliation event that preserves the
+    payment/booking/gateway identifiers and the expected invoice amount.
+    """
+    _alembic(fresh_database, "upgrade", "0001_initial")
+    booking_id = _insert_booking(fresh_database, total_paise=118_000)
+    canonical_id = _insert_captured_payment(
+        fresh_database,
+        booking_id=booking_id,
+        gateway_order_id="order_capture_one",
+        gateway_payment_id="pay_capture_one",
+        created_at="now() - interval '3 minutes'",
+    )
+    extra_id = _insert_captured_payment(
+        fresh_database,
+        booking_id=booking_id,
+        gateway_order_id="order_capture_two",
+        gateway_payment_id="pay_capture_two",
+        created_at="now() - interval '1 minute'",
+    )
+
+    _alembic(fresh_database, "upgrade", "head")
+    _alembic(fresh_database, "check")
+
+    rows = asyncio.run(
+        _fetch(
+            fresh_database,
+            "SELECT id::text AS id, status, failure_reason, amount_paise, "
+            "currency, gateway_order_id, gateway_payment_id, "
+            "gateway_amount_paise, gateway_currency, "
+            "manual_reconciliation_required, captured_at, refunded_at "
+            "FROM payments ORDER BY created_at",
+        )
+    )
+    by_id = {row["id"]: row for row in rows}
+
+    canonical = by_id[str(canonical_id)]
+    assert canonical["status"] == "captured", f"canonical row changed on {ENGINE}"
+    assert canonical["gateway_payment_id"] == "pay_capture_one"
+    # Legacy gateway rows have no verified collected amount, so even the kept
+    # settlement is flagged for reconciliation rather than pretending the
+    # invoice amount was gateway-confirmed.
+    assert canonical["manual_reconciliation_required"] is True
+    assert canonical["gateway_amount_paise"] is None
+
+    extra = by_id[str(extra_id)]
+    assert extra["status"] == "refund_pending", (
+        f"a captured extra charge was not preserved on {ENGINE}: {extra}"
+    )
+    assert extra["failure_reason"] == "legacy_duplicate_capture"
+    assert extra["amount_paise"] == 118_000
+    assert extra["currency"] == "INR"
+    assert extra["gateway_order_id"] == "order_capture_two"
+    assert extra["gateway_payment_id"] == "pay_capture_two"
+    # The gateway amount is unknown for legacy rows, so the expected invoice
+    # amount is kept separately and manual verification is required.
+    assert extra["gateway_amount_paise"] is None
+    assert extra["gateway_currency"] is None
+    assert extra["manual_reconciliation_required"] is True
+    assert extra["captured_at"] is not None
+    assert extra["refunded_at"] is None, "the migration must never claim a refund"
+
+    events = _outbox(fresh_database)
+    refunds = [
+        event for event in events if event["topic"] == "payment.refund_required"
+    ]
+    assert len(refunds) == 1, f"expected one refund event on {ENGINE}: {events}"
+    payload = refunds[0]["payload"]
+    assert payload["payment_id"] == str(extra_id)
+    assert payload["booking_id"] == str(booking_id)
+    assert payload["gateway_order_id"] == "order_capture_two"
+    assert payload["gateway_payment_id"] == "pay_capture_two"
+    assert payload["amount_paise"] == 118_000
+    assert payload["currency"] == "INR"
+    assert payload["expected_amount_paise"] == 118_000
+    assert payload["gateway_amount_paise"] is None
+    assert payload["amount_source"] == "invoice_expected"
+    assert payload["manual_reconciliation_required"] is True
+    assert payload["reason"] == "legacy_duplicate_capture"
+    assert payload["canonical_payment_id"] == str(canonical_id)
+    assert payload["refund_executed"] is False
+
+
+def test_duplicate_gateway_payment_id_across_bookings_is_recorded(
+    fresh_database: str,
+) -> None:
+    """Clearing a conflicting captured gateway id must leave durable evidence.
+
+    Both rows represent captured money on different bookings. The migration may
+    keep the id on only one row (the unique index requires it), but it must
+    record the original id and both database references, keep both payments
+    captured, and must not queue an automatic refund for the identifier clash.
+    """
+    _alembic(fresh_database, "upgrade", "0001_initial")
+    first_booking = _insert_booking(fresh_database)
+    second_booking = _insert_booking(fresh_database)
+    first_payment = _insert_captured_payment(
+        fresh_database,
+        booking_id=first_booking,
+        gateway_order_id="order_shared_one",
+        gateway_payment_id="pay_shared",
+        created_at="now() - interval '3 minutes'",
+    )
+    second_payment = _insert_captured_payment(
+        fresh_database,
+        booking_id=second_booking,
+        gateway_order_id="order_shared_two",
+        gateway_payment_id="pay_shared",
+        created_at="now() - interval '1 minute'",
+    )
+
+    _alembic(fresh_database, "upgrade", "head")
+    _alembic(fresh_database, "check")
+
+    rows = asyncio.run(
+        _fetch(
+            fresh_database,
+            "SELECT id::text AS id, status, gateway_payment_id, "
+            "manual_reconciliation_required FROM payments ORDER BY created_at",
+        )
+    )
+    by_id = {row["id"]: row for row in rows}
+    assert by_id[str(first_payment)]["status"] == "captured"
+    assert by_id[str(second_payment)]["status"] == "captured"
+
+    retained = [
+        row for row in rows if row["gateway_payment_id"] == "pay_shared"
+    ]
+    cleared = [
+        row for row in rows if row["gateway_payment_id"] is None
+    ]
+    assert len(retained) == 1, f"gateway id was not deduped on {ENGINE}: {rows}"
+    assert len(cleared) == 1, rows
+    assert cleared[0]["manual_reconciliation_required"] is True
+
+    events = _outbox(fresh_database)
+    conflicts = [
+        event
+        for event in events
+        if event["topic"] == "payment.gateway_id_conflict"
+    ]
+    assert len(conflicts) == 1, f"conflict evidence missing on {ENGINE}: {events}"
+    payload = conflicts[0]["payload"]
+    assert payload["field"] == "gateway_payment_id"
+    assert payload["gateway_id"] == "pay_shared"
+    assert payload["payment_id"] == cleared[0]["id"]
+    assert payload["kept_payment_id"] == retained[0]["id"]
+    assert {payload["booking_id"], payload["kept_booking_id"]} == {
+        str(first_booking),
+        str(second_booking),
+    }
+    assert payload["action"] == "identifier_released"
+    assert payload["refund_executed"] is False
+
+    # A duplicate identifier is not proof of a second collection, so the
+    # migration must not queue an automatic refund for this case.
+    assert not [
+        event for event in events if event["topic"] == "payment.refund_required"
+    ], events
+
+
+def test_legacy_captured_payment_with_unknown_gateway_amount_is_flagged(
+    fresh_database: str,
+) -> None:
+    """A retained legacy gateway capture must produce a reconciliation event.
+
+    The migration cannot know what the gateway really collected. It must not
+    invent an amount, but it must make the retained settlement visible to an
+    operator with the expected invoice value clearly labelled.
+    """
+    _alembic(fresh_database, "upgrade", "0001_initial")
+    booking_id = _insert_booking(fresh_database, total_paise=118_000)
+    payment_id = _insert_captured_payment(
+        fresh_database,
+        booking_id=booking_id,
+        gateway_order_id="order_legacy_unknown",
+        gateway_payment_id="pay_legacy_unknown",
+    )
+
+    _alembic(fresh_database, "upgrade", "head")
+    _alembic(fresh_database, "check")
+
+    rows = asyncio.run(
+        _fetch(
+            fresh_database,
+            "SELECT id::text AS id, status, manual_reconciliation_required, "
+            "gateway_amount_paise FROM payments",
+        )
+    )
+    assert rows[0]["id"] == str(payment_id)
+    assert rows[0]["status"] == "captured"
+    assert rows[0]["manual_reconciliation_required"] is True
+    assert rows[0]["gateway_amount_paise"] is None
+
+    events = _outbox(fresh_database)
+    reconciliations = [
+        event
+        for event in events
+        if event["topic"] == "payment.reconciliation_required"
+    ]
+    assert len(reconciliations) == 1, events
+    payload = reconciliations[0]["payload"]
+    assert payload["payment_id"] == str(payment_id)
+    assert payload["booking_id"] == str(booking_id)
+    assert payload["gateway_payment_id"] == "pay_legacy_unknown"
+    assert payload["gateway_amount_paise"] is None
+    assert payload["amount_paise"] == 118_000
+    assert payload["expected_amount_paise"] == 118_000
+    assert payload["amount_source"] == "invoice_expected"
+    assert payload["manual_reconciliation_required"] is True
+    assert payload["reason"] == "legacy_gateway_amount_unknown"
+    assert payload["refund_executed"] is False
+
+
+def test_legacy_captured_payment_amount_mismatch_is_flagged(
+    fresh_database: str,
+) -> None:
+    """A retained legacy capture whose amount differs from the invoice is flagged."""
+    _alembic(fresh_database, "upgrade", "0001_initial")
+    booking_id = _insert_booking(fresh_database, total_paise=118_000)
+    payment_id = _insert_captured_payment(
+        fresh_database,
+        booking_id=booking_id,
+        amount_paise=100_000,
+        gateway_order_id="order_legacy_short",
+        gateway_payment_id="pay_legacy_short",
+    )
+
+    _alembic(fresh_database, "upgrade", "head")
+    _alembic(fresh_database, "check")
+
+    events = _outbox(fresh_database)
+    reconciliations = [
+        event
+        for event in events
+        if event["topic"] == "payment.reconciliation_required"
+    ]
+    assert len(reconciliations) == 1, events
+    payload = reconciliations[0]["payload"]
+    assert payload["payment_id"] == str(payment_id)
+    assert payload["payment_amount_paise"] == 100_000
+    assert payload["expected_amount_paise"] == 118_000
+    assert payload["gateway_amount_paise"] is None
+    assert payload["amount_source"] == "invoice_expected"
+    assert payload["amount_matches_invoice"] is False
+    assert payload["reason"] == "legacy_gateway_amount_mismatch"

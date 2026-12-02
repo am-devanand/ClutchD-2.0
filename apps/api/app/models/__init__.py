@@ -7,6 +7,7 @@ from app.models.misc import (
     Notification,
     OutboxEvent,
     Payment,
+    PaymentWebhookEvent,
     Review,
 )
 from app.models.provider import (
@@ -32,6 +33,7 @@ __all__ = [
     "OutboxEvent",
     "PasswordResetToken",
     "Payment",
+    "PaymentWebhookEvent",
     "PhysicalGarageDetails",
     "Provider",
     "ProviderExpertise",

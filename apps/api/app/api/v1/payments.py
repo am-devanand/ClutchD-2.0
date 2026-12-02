@@ -3,6 +3,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Header, Request, Response
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import AuthDep, SessionDep
 from app.core.config import get_settings
@@ -43,6 +44,26 @@ async def _payment_party(db, payment: Payment, auth: AuthDep) -> Booking:
     return await _party_booking(db, booking, auth)
 
 
+async def _settle(db, awaitable) -> Payment:
+    """Run a capture-style service call and map conflicts correctly.
+
+    ``CaptureConflict.recorded`` means the service already wrote a rejection or
+    reconciliation row; that evidence must be committed before the HTTP error is
+    returned. Unrecorded conflicts roll back so no partial state or lock leaks.
+    """
+    try:
+        payment = await awaitable
+    except payment_service.CaptureConflict as exc:
+        if exc.recorded:
+            await db.commit()
+        else:
+            await db.rollback()
+        raise ApiError(exc.code, exc.message, status_code=exc.status_code) from None
+    await db.commit()
+    await db.refresh(payment)
+    return payment
+
+
 @router.post(
     "/bookings/{booking_id}", response_model=PaymentIntentOut, status_code=201
 )
@@ -53,6 +74,9 @@ async def create_payment(
     db: SessionDep,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> PaymentIntentOut:
+    # Validate before touching the booking so an oversized/non-ASCII key is a
+    # clean 422 instead of a truncated unique value or a 500.
+    idempotency_key = payment_service.validate_idempotency_key(idempotency_key)
     booking = await db.get(Booking, booking_id)
     if booking is None:
         raise ApiError("not_found", "Booking not found", status_code=404)
@@ -106,12 +130,12 @@ async def confirm_cash(
         raise ApiError("not_found", "Payment not found", status_code=404)
     if not payload.collected:
         raise ApiError("not_collected", "Cash was not collected", status_code=400)
-    payment = await payment_service.confirm_cash(
-        db, payment, provider_user_id=auth.user_id
+    return await _settle(
+        db,
+        payment_service.confirm_cash(
+            db, payment, provider_user_id=auth.user_id
+        ),
     )
-    await db.commit()
-    await db.refresh(payment)
-    return payment
 
 
 @router.post("/{payment_id}/confirm-qr", response_model=PaymentOut)
@@ -123,12 +147,12 @@ async def confirm_qr(
     payment = await db.get(Payment, payment_id)
     if payment is None:
         raise ApiError("not_found", "Payment not found", status_code=404)
-    payment = await payment_service.confirm_qr_admin(
-        db, payment, admin_user_id=auth.user_id
+    return await _settle(
+        db,
+        payment_service.confirm_qr_admin(
+            db, payment, admin_user_id=auth.user_id
+        ),
     )
-    await db.commit()
-    await db.refresh(payment)
-    return payment
 
 
 @router.post("/{payment_id}/capture", response_model=PaymentOut)
@@ -146,15 +170,18 @@ async def capture_fake(
     booking = await _payment_party(db, payment, auth)
     if str(booking.customer_id) != str(auth.user_id):
         raise ApiError("forbidden", "Only the customer can pay", status_code=403)
-    payment = await payment_service.capture(
+    return await _settle(
         db,
-        payment,
-        gateway_payment_id=f"fake_{payment.id}",
-        confirmed_by="fake_gateway",
+        payment_service.capture(
+            db,
+            payment,
+            gateway_payment_id=f"fake_{payment.id}",
+            confirmed_by="fake_gateway",
+            actor_user_id=auth.user_id,
+            actor_role="system",
+            audit_action="payment.fake_captured",
+        ),
     )
-    await db.commit()
-    await db.refresh(payment)
-    return payment
 
 
 @router.post("/webhook", status_code=200)
@@ -163,16 +190,35 @@ async def razorpay_webhook(
     request: Request,
     db: SessionDep,
     x_razorpay_signature: str | None = Header(default=None),
+    x_razorpay_event_id: str | None = Header(default=None),
 ) -> Response:
     body = await request.body()
     if not x_razorpay_signature or not payment_service.verify_webhook_signature(
         body, x_razorpay_signature
     ):
         raise ApiError("invalid_signature", "Invalid webhook signature", status_code=400)
+    if not x_razorpay_event_id:
+        # Without an event identity we cannot dedupe safely; ask for redelivery.
+        raise ApiError(
+            "missing_event_id", "Missing webhook event id", status_code=400
+        )
     try:
         payload = json.loads(body)
     except json.JSONDecodeError as exc:
         raise ApiError("invalid_payload", "Malformed webhook body", status_code=400) from exc
-    await payment_service.handle_razorpay_webhook(db, payload)
-    await db.commit()
+
+    result = await payment_service.handle_razorpay_webhook(
+        db, event_id=x_razorpay_event_id, payload=payload
+    )
+    # Persist the event row (and any outbox row) before acknowledging or asking
+    # for a retry. A retryable outcome is committed but not acknowledged as done.
+    try:
+        await db.commit()
+    except IntegrityError:
+        # A competing delivery won a unique constraint (event id or gateway id).
+        # Roll back and let the gateway redeliver rather than 500.
+        await db.rollback()
+        return Response(status_code=503)
+    if result.retryable:
+        return Response(status_code=503)
     return Response(status_code=200)

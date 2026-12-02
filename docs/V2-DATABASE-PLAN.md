@@ -100,15 +100,130 @@ The breakdown is written only by `domain/pricing.py` through
 
 | Table | Key columns | Constraints / notes |
 | --- | --- | --- |
-| `payments` | `booking_id`, `method`, `status`, `amount_paise`, `currency`, `gateway_order_id`, `gateway_payment_id`, `idempotency_key`, `failure_reason`, `captured_at`, `refunded_at` | unique idempotency key; indexes on booking/status/gateway ids; `RESTRICT` on booking |
+| `payments` | `booking_id`, `method`, `status`, `amount_paise`, `currency`, `gateway_order_id`, `gateway_payment_id`, `gateway_amount_paise`, `gateway_currency`, `gateway_captured_at`, `manual_reconciliation_required`, `idempotency_key`, `failure_reason`, `captured_at`, `refunded_at` | CHECK on `status`/`method`; unique idempotency key; **partial unique** `(booking_id)` over `created/pending/captured`; **partial unique** non-null gateway order/payment ids; `RESTRICT` on booking |
+| `payment_webhook_events` | `event_id`, `event_type`, `gateway_order_id`, `gateway_payment_id`, `status`, `outcome`, `processed_at` | CHECK on `status`; unique `event_id`; durable Razorpay dedupe; stores ids only, never the payload |
 | `reviews` | `booking_id`, `customer_id`, `provider_id`, `rating`, `comment` | `UNIQUE(booking_id)` — one review per booking |
 | `notifications` | `user_id`, `type`, `title`, `body`, `booking_id`, `read_at` | indexes on user/created |
 | `device_tokens` | `user_id`, `token`, `platform`, `enabled`, `last_seen_at` | unique token; delivery not implemented |
 | `audit_logs` | `actor_user_id`, `action`, `entity_type`, `entity_id`, `ip_address`, `payload` (JSON) | indexes on actor/action/entity/created |
-| `outbox_events` | `topic`, `payload` (JSON), `attempts`, `available_at`, `published_at`, `last_error` | transactional-outbox seam; indexes on topic/available_at |
+| `outbox_events` | `topic`, `payload` (JSON), `dedupe_key`, `attempts`, `available_at`, `published_at`, `last_error` | transactional-outbox seam; indexes on topic/available_at; **partial unique** `dedupe_key` over non-null values so one financial incident cannot create duplicate instructions |
 
 `payments.amount_paise` is copied from `bookings.total_paise` server-side. It
 is never accepted from the client (V1 issue P-2).
+
+#### Payment lifecycle
+
+`created → pending → captured` is the successful path. `failed` and `cancelled`
+are terminal attempts that release the single active slot, so the customer can
+retry with a new attempt. `refund_pending` and `refunded` are reconciliation
+states.
+
+The partial unique index `uq_payments_active_booking` allows at most one
+`created`/`pending`/`captured` row per booking. `refund_pending` is deliberately
+excluded: if the gateway confirmed an extra or late charge while a legitimate
+payment already holds the slot, the extra charge is recorded beside it for an
+operator to refund. A successful capture completes the booking and writes one
+`booking.completed` outbox event; a charge that cannot be settled writes a
+durable `payment.refund_required` or `payment.reconciliation_required` outbox
+event instead. A pure gateway-identifier conflict writes
+`payment.gateway_id_conflict` because it is not proof of a second collection.
+
+`payments.amount_paise`/`currency` are the invoice values copied at intent
+time. `gateway_amount_paise`/`gateway_currency`/`gateway_captured_at` are the
+values the gateway independently reported at capture, retained even when they
+disagree with the invoice. Refund/reconciliation payloads act on the gateway
+values; the expected invoice values stay alongside them. Legacy rows whose
+gateway amount was never recorded keep `gateway_amount_paise = NULL`,
+`manual_reconciliation_required = true`, and use the expected invoice amount
+explicitly marked `amount_source: "invoice_expected"`.
+
+Refund and reconciliation instructions are idempotent per actual gateway
+charge, not per webhook event id. `outbox_events.dedupe_key` is
+`<topic>:charge:<gateway_payment_id>` (falling back to the payment id when no
+gateway id exists) and is enforced by `uq_outbox_events_dedupe_key`. Therefore
+`payment.captured` followed by `order.paid` for the same charge produces one
+instruction, while a genuinely different gateway charge gets its own row. A
+second charge that arrives after the row is already `refund_pending` is recorded
+as extra-charge evidence and never overwrites the original gateway id, amount,
+currency or capture timestamp.
+
+Legacy migration repair keeps at most one legitimate captured payment per
+booking. Additional captured rows become `refund_pending` (never `failed`),
+preserve their payment/booking/gateway identifiers, and get a durable outbox
+event. The retained settlement also gets a
+`payment.reconciliation_required` event when its real gateway amount is unknown
+or differs from the invoice; the migration never invents a gateway amount.
+Duplicate gateway identifiers may be released to satisfy the unique indexes
+only after a `payment.gateway_id_conflict` event records the original
+identifier and both database references.
+
+Operators can list the queue through
+`GET /api/v1/admin/payments/reconciliation` (admin only), or with the
+equivalent database queries. The primary query starts from the outbox so a
+refund instruction is never hidden just because the payment row is still
+`captured` (for example a cash-settled booking that later receives an extra
+gateway charge):
+
+```sql
+-- One row per durable financial instruction, regardless of payment status.
+SELECT o.id AS outbox_id,
+       o.topic,
+       o.dedupe_key,
+       o.payload,
+       o.created_at AS instruction_created_at,
+       o.published_at,
+       p.id AS payment_id,
+       p.booking_id,
+       p.status,
+       p.gateway_payment_id,
+       p.gateway_amount_paise,
+       p.gateway_currency,
+       p.manual_reconciliation_required
+FROM outbox_events o
+LEFT JOIN payments p
+  ON p.id::text = o.payload->>'payment_id'
+WHERE o.topic IN (
+        'payment.refund_required',
+        'payment.reconciliation_required',
+        'payment.manual_settlement_conflict'
+      )
+ORDER BY o.created_at DESC;
+```
+
+That query returns one row per outbox event: the `payments` join is on the
+primary key, so it never multiplies instructions, and a payment may legitimately
+have more than one distinct instruction (one per real gateway charge or manual
+conflict).
+
+Some legacy or manually flagged payments have no outbox instruction at all.
+List those separately so they are not lost by the outbox-first query:
+
+```sql
+-- Flagged/refund-pending payments with no refund or reconciliation instruction.
+SELECT p.id, p.booking_id, p.status, p.gateway_payment_id,
+       p.gateway_amount_paise, p.gateway_currency,
+       p.manual_reconciliation_required, p.failure_reason, p.created_at
+FROM payments p
+WHERE (p.manual_reconciliation_required
+       OR p.status IN ('refund_pending', 'refunded'))
+  AND NOT EXISTS (
+      SELECT 1
+      FROM outbox_events o
+      WHERE o.payload->>'payment_id' = p.id::text
+        AND o.topic IN (
+              'payment.refund_required',
+              'payment.reconciliation_required'
+            )
+  )
+ORDER BY p.created_at DESC;
+```
+
+The endpoint and queries are read-only; none of them performs a refund.
+
+**Refund limitation:** the application records that a refund is required and
+persists the gateway identifiers and actual collected amount. It does not call
+the refund API, does not set `refunded_at`, and must never be described as
+having refunded money. Refund execution is a documented next phase.
 
 ---
 
@@ -152,7 +267,20 @@ Beyond primary/foreign-key indexes:
   `geography(ST_SetSRID(ST_MakePoint(location_lon, location_lat), 4326))`.
 - Partial/plain indexes on `providers.kind/status/verified/available`,
   `bookings.status`, `booking_offers.status/expires_at` (expiry queries),
-  `auth_sessions.expires_at/family_id`, `payments.gateway_order_id`.
+  `auth_sessions.expires_at/family_id`, `payment_webhook_events.event_id/status`.
+- Partial unique indexes on `payments`: one active/settled row per booking, and
+  non-null `gateway_order_id`/`gateway_payment_id` uniqueness. They replaced the
+  non-unique gateway lookups from `0001_initial`.
+- Partial unique index `uq_outbox_events_dedupe_key` over non-null
+  `outbox_events.dedupe_key`, making refund/reconciliation instructions
+  idempotent per gateway charge at the database level.
+- CHECK constraints enforce the payment lifecycle values
+  (`created/pending/captured/failed/cancelled/refund_pending/refunded`), the
+  payment methods (`razorpay/cash/qr`) and webhook event statuses
+  (`pending/processed/ignored`). Their exact names are
+  `ck_payments_status_valid`, `ck_payments_method_valid` and
+  `ck_payment_webhook_events_status_valid`; the migration uses `op.f(...)` so
+  the naming convention cannot double the prefix.
 - Functional indexes are created only when the dialect is PostgreSQL; SQLite
   tests skip them, so no `geoalchemy2` types are imported by models.
 
@@ -169,8 +297,14 @@ to haversine in `domain/geo.py`; the pure Python path is what unit tests cover.
    the same transaction as accept.
 3. A review requires a completed booking owned by the caller; duplicate reviews
    are blocked by the unique constraint and return 409.
-4. A payment's amount must equal the booking total at intent creation; capture
-   re-checks the gateway amount.
+4. A payment's amount must equal the booking total at intent creation and again
+   at capture, together with the currency. Capture locks the booking and payment
+   rows (booking first), allows only `created`/`pending` to settle, and refuses
+   a second payment for a booking that already has a captured one. A gateway
+   charge that arrives late or duplicates is stored as `refund_pending` and
+   queued for refund/reconciliation; it is never counted as settled. The
+   gateway-reported amount/currency/ids are persisted even on mismatch, and a
+   stale active intent is cancelled and re-minted when the invoice changes.
 5. Role assignments are additive and unique per `(user, role)`.
 6. Provider KYC documents never store raw bytes or complete document numbers.
 7. Deleting a user cascades sessions/roles/vehicles/tokens but is restricted by
