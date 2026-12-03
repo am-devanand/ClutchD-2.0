@@ -51,6 +51,8 @@ export interface Taxonomy {
   provider_kinds: EnumDefinition[];
   provider_statuses: EnumDefinition[];
   booking_statuses: EnumDefinition[];
+  fuel_types: EnumDefinition[];
+  transmissions: EnumDefinition[];
   expertise: ExpertiseDefinition[];
   issue_tags: IssueTagDefinition[];
   service_categories: ServiceCategoryDefinition[];

@@ -24,7 +24,7 @@ export function LocaleToggle({ compact = false }: { compact?: boolean }) {
     <div
       className="inline-flex items-center rounded-full border border-line bg-[#fbf8f1] p-0.5"
       role="group"
-      aria-label="Language"
+      aria-label={t("locale.label")}
     >
       {options.map((option) => (
         <button
@@ -51,11 +51,16 @@ export function SiteHeader() {
 
   const isAdmin = Boolean(user?.roles?.includes("admin"));
   const links: Array<{ href: string; label: string }> = [
-    { href: "/garage", label: t("nav.garage") },
+    { href: "/garages", label: t("nav.garages") },
     { href: "/book", label: t("nav.book") },
-    { href: "/bookings", label: t("nav.bookings") },
   ];
-  if (user) links.push({ href: "/provider", label: t("nav.provider") });
+  if (user) {
+    links.push(
+      { href: "/garage", label: t("nav.garage") },
+      { href: "/bookings", label: t("nav.bookings") },
+      { href: "/provider", label: t("nav.provider") },
+    );
+  }
   if (isAdmin) links.push({ href: "/admin", label: t("nav.admin") });
 
   async function handleLogout() {
@@ -146,9 +151,10 @@ export function SiteFooter() {
         </div>
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.14em] text-ink-faint">
-            {t("nav.garage")}
+            {t("footer.explore")}
           </p>
           <ul className="mt-3 space-y-2 text-sm text-ink-soft">
+            <li><Link className="hover:text-ink" href="/garages">{t("nav.garages")}</Link></li>
             <li><Link className="hover:text-ink" href="/garage">{t("nav.garage")}</Link></li>
             <li><Link className="hover:text-ink" href="/book">{t("nav.book")}</Link></li>
             <li><Link className="hover:text-ink" href="/bookings">{t("nav.bookings")}</Link></li>
@@ -161,7 +167,7 @@ export function SiteFooter() {
           <ul className="mt-3 space-y-2 text-sm text-ink-soft">
             <li><Link className="hover:text-ink" href="/provider">{t("nav.provider")}</Link></li>
             <li><Link className="hover:text-ink" href="/dashboard">{t("nav.dashboard")}</Link></li>
-            <li><a className="hover:text-ink" href="/api-docs">API</a></li>
+            <li><Link className="hover:text-ink" href="/login">{t("nav.login")}</Link></li>
           </ul>
         </div>
       </div>

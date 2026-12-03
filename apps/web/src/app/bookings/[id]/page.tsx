@@ -9,17 +9,35 @@ import type {
   PaymentIntent,
   Provider,
   Review,
+  Vehicle,
 } from "@clutchd/contracts";
 import {
   bookingStatusLabel,
   getIssueTag,
   getService,
   labelFor,
+  providerKindLabel,
   rupeesToPaise,
 } from "@clutchd/domain";
 import { api, errorMessage, isApiError } from "@/lib/api";
 import { useSession } from "@/lib/session";
 import { useI18n } from "@/lib/i18n";
+import {
+  bookingAmountPaise,
+  canCustomerCancel as customerMayCancel,
+  canProviderCancel as providerMayCancel,
+  cancellationNotice,
+  isActiveBooking,
+  providerBookingRole,
+  vehicleLabel,
+} from "@/lib/booking";
+import {
+  canOpenRazorpay,
+  canSimulateCapture,
+  loadRazorpayScript,
+  razorpayCheckoutOptions,
+  type RazorpayOptions,
+} from "@/lib/payments";
 import { formatDateTime, formatDistance, formatKm, formatMoney, humanise } from "@/lib/format";
 import { AuthGuard } from "@/components/auth-guard";
 import {
@@ -81,7 +99,9 @@ function BookingDetail() {
   const [events, setEvents] = useState<BookingEvent[]>([]);
   const [payments, setPayments] = useState<Payment[]>([]);
   const [myProviders, setMyProviders] = useState<Provider[]>([]);
+  const [providerBookings, setProviderBookings] = useState<Booking[]>([]);
   const [provider, setProvider] = useState<Provider | null>(null);
+  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -100,20 +120,26 @@ function BookingDetail() {
     if (new URLSearchParams(window.location.search).get("created") === "1") setCreated(true);
   }, []);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (silent = false) => {
     if (!id) return;
-    setError(null);
+    if (!silent) setError(null);
     try {
       const current = await api.get<Booking>(`/api/v1/bookings/${id}`);
       setBooking(current);
-      const [eventList, providerList, paymentList] = await Promise.all([
+      const [eventList, providerList, paymentList, vehicleList, providerJobList] = await Promise.all([
         api.get<BookingEvent[]>(`/api/v1/bookings/${id}/events`),
         api.get<Provider[]>("/api/v1/providers/me").catch(() => [] as Provider[]),
         api.get<Payment[]>(`/api/v1/payments/bookings/${id}`).catch(() => [] as Payment[]),
+        api.get<Vehicle[]>("/api/v1/vehicles").catch(() => [] as Vehicle[]),
+        // Membership-aware: the API includes jobs this account can act on as a
+        // provider team member, not only jobs owned by one of its profiles.
+        api.get<Booking[]>("/api/v1/bookings?as_role=provider&limit=100").catch(() => [] as Booking[]),
       ]);
       setEvents(eventList);
       setMyProviders(providerList);
       setPayments(paymentList);
+      setVehicles(vehicleList);
+      setProviderBookings(providerJobList);
       if (current.provider_id) {
         const detail = await api
           .get<Provider>(`/api/v1/providers/${current.provider_id}`)
@@ -123,7 +149,8 @@ function BookingDetail() {
         setProvider(null);
       }
     } catch (caught) {
-      setError(errorMessage(caught));
+      // A background poll must never replace a usable page with an error.
+      if (!silent) setError(errorMessage(caught, t));
     }
   }, [id]);
 
@@ -131,12 +158,34 @@ function BookingDetail() {
     void load();
   }, [load]);
 
+  // Poll while the booking is live. The WebSocket endpoint exists, but a
+  // short poll keeps this screen correct without a second auth path.
+  useEffect(() => {
+    if (!booking || !isActiveBooking(booking.status)) return;
+    const timer = window.setInterval(() => {
+      void load(true);
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [booking, load]);
+
   const isCustomer = Boolean(booking && user && booking.customer_id === user.id);
   const myProvider = useMemo(
     () => (booking?.provider_id ? myProviders.find((item) => item.id === booking.provider_id) ?? null : null),
     [booking, myProviders],
   );
-  const isProvider = Boolean(myProvider);
+  const providerRole = useMemo(
+    () =>
+      providerBookingRole(
+        booking?.id,
+        booking?.provider_id,
+        myProviders,
+        providerBookings,
+      ),
+    [booking?.id, booking?.provider_id, myProviders, providerBookings],
+  );
+  const isProvider = providerRole === "owner";
+  const isProviderParty = providerRole !== null;
+  const isProviderMember = providerRole === "member";
   const isAdmin = Boolean(user?.roles?.includes("admin"));
 
   const activePayment = useMemo(
@@ -155,7 +204,7 @@ function BookingDetail() {
     try {
       await action();
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(errorMessage(caught, t));
     } finally {
       setBusy(null);
     }
@@ -172,28 +221,52 @@ function BookingDetail() {
     return run("cancel", async () => {
       await api.post<Booking>(`/api/v1/bookings/${id}/cancel`, { reason: cancelReason });
       setShowCancel(false);
-      setNotice(isProvider ? "The job was cancelled." : "Your booking was cancelled.");
-      await load();
+      setNotice(
+        isProviderParty ? t("booking.cancel.providerSent") : t("booking.cancel.customerSent"),
+      );
+      await load(true);
     });
   }
 
   function finalize() {
     return run("finalize", async () => {
       const rupees = Number(invoiceRupees);
-      if (!Number.isFinite(rupees) || rupees <= 0) throw new Error("Enter the labour and parts amount.");
+      if (!Number.isFinite(rupees) || rupees <= 0) {
+        throw new Error(t("booking.error.invoiceAmount"));
+      }
       await api.post(`/api/v1/bookings/${id}/finalize`, { service_paise: rupeesToPaise(rupees) });
       setInvoiceRupees("");
-      setNotice("Invoice sent to the customer.");
-      await load();
+      setNotice(t("booking.invoice.sent"));
+      await load(true);
     });
   }
 
   function redispatch() {
     return run("redispatch", async () => {
       await api.post(`/api/v1/bookings/${id}/redispatch`);
-      setNotice("Request sent to nearby providers again.");
-      await load();
+      setNotice(t("booking.redispatch.sent"));
+      await load(true);
     });
+  }
+
+  function openRazorpayCheckout(current: PaymentIntent): boolean {
+    const options = razorpayCheckoutOptions(current, {
+      name: "ClutchD",
+      description: t("booking.pay"),
+      onSuccess: () => {
+        setNotice(t("booking.pay.submitted"));
+        void load(true);
+      },
+    });
+    if (!options) return false;
+    const gateway = (
+      window as unknown as {
+        Razorpay?: new (options: RazorpayOptions) => { open: () => void };
+      }
+    ).Razorpay;
+    if (!gateway) return false;
+    new gateway(options).open();
+    return true;
   }
 
   function startPayment(method: "razorpay" | "cash" | "qr") {
@@ -210,17 +283,27 @@ function BookingDetail() {
         { "Idempotency-Key": idempotencyKey },
       );
       setIntent(result);
-      await load();
+      if (canOpenRazorpay(result)) {
+        const loaded = await loadRazorpayScript();
+        if (!loaded || !openRazorpayCheckout(result)) {
+          setNotice(t("booking.pay.failed"));
+        }
+      } else if (result.method === "razorpay" && !canSimulateCapture(result)) {
+        // Fake gateway without the explicit test flag: never pretend a payment
+        // succeeded, and tell the customer which methods are real.
+        setNotice(t("booking.pay.notConfigured"));
+      }
+      await load(true);
     });
   }
 
   function captureTestPayment() {
-    if (!intent) return;
+    if (!intent || !canSimulateCapture(intent)) return;
     return run("capture", async () => {
       await api.post(`/api/v1/payments/${intent.payment_id}/capture`);
       setIntent(null);
-      setNotice("Payment captured in test mode.");
-      await load();
+      setNotice(t("booking.pay.capturedTest"));
+      await load(true);
     });
   }
 
@@ -228,8 +311,8 @@ function BookingDetail() {
     if (!pendingCash) return;
     return run("cash", async () => {
       await api.post(`/api/v1/payments/${pendingCash.id}/cash`, { collected: true });
-      setNotice("Cash collection recorded.");
-      await load();
+      setNotice(t("booking.pay.submitted"));
+      await load(true);
     });
   }
 
@@ -242,11 +325,11 @@ function BookingDetail() {
           comment: reviewComment.trim() || null,
         });
         setReviewed(true);
-        setNotice("Thanks — your review is saved.");
+        setNotice(t("booking.review.saved"));
       } catch (caught) {
         if (isApiError(caught) && caught.status === 409) {
           setReviewed(true);
-          setNotice("This booking has already been reviewed.");
+          setNotice(t("booking.review.duplicate"));
           return;
         }
         throw caught;
@@ -276,9 +359,12 @@ function BookingDetail() {
   const issueTag = getIssueTag(booking.issue_tag);
   const service = getService(booking.service_id);
   const title = issueTag ? labelFor(issueTag, locale) : service ? labelFor(service, locale) : t("booking.issue");
-  const canCustomerCancel = isCustomer && ["searching", "assigned", "en_route"].includes(booking.status);
-  const canProviderCancel = isProvider && ["assigned", "en_route", "in_progress"].includes(booking.status);
+  const canCustomerCancel = isCustomer && customerMayCancel(booking.status);
+  const canProviderCancel = isProviderParty && providerMayCancel(booking.status);
   const awaitingPayment = booking.status === "payment_pending";
+  const amountPaise = bookingAmountPaise(booking);
+  const vehicle = vehicleLabel(vehicles, booking.vehicle_id);
+  const cancelHint = cancellationNotice(booking.status);
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6 sm:py-14">
@@ -291,12 +377,20 @@ function BookingDetail() {
           <CheckIcon className="mt-0.5 size-4 shrink-0" />
           <div>
             <p className="font-semibold">{t("book.created")}</p>
-            <p className="mt-0.5 text-teal/80">We will update this page as providers respond.</p>
+            <p className="mt-0.5 text-teal/80">{t("booking.createdNotice")}</p>
           </div>
         </div>
       )}
       {error && <div className="mt-5"><ErrorNotice message={error} onRetry={() => void load()} retryLabel={t("common.retry")} /></div>}
-      {notice && <div className="mt-5 rounded-2xl border border-moss/30 bg-[#e6ecd8] px-4 py-3 text-sm text-[#41501f]">{notice}</div>}
+      {notice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="mt-5 rounded-2xl border border-moss/30 bg-[#e6ecd8] px-4 py-3 text-sm text-[#41501f]"
+        >
+          {notice}
+        </div>
+      )}
 
       <header className="mt-6 flex flex-wrap items-start justify-between gap-5 border-b border-line pb-7">
         <div>
@@ -314,8 +408,14 @@ function BookingDetail() {
         </div>
         <div className="text-right">
           <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-ink-faint">{t("booking.total")}</p>
-          <p className="font-display text-3xl">{formatMoney(booking.total_paise)}</p>
-          <p className="text-xs text-ink-faint">{booking.currency} · GST included</p>
+          {amountPaise === null ? (
+            <p className="max-w-40 font-display text-lg leading-tight">{t("booking.estimatePending")}</p>
+          ) : (
+            <>
+              <p className="font-display text-3xl">{formatMoney(amountPaise)}</p>
+              <p className="text-xs text-ink-faint">{booking.currency} · {t("booking.gstIncluded")}</p>
+            </>
+          )}
         </div>
       </header>
 
@@ -329,12 +429,12 @@ function BookingDetail() {
                 <dd className="mt-0.5 font-semibold">{title}</dd>
               </div>
               <div>
-                <dt className="text-xs text-ink-faint">Service</dt>
+                <dt className="text-xs text-ink-faint">{t("booking.service")}</dt>
                 <dd className="mt-0.5 font-semibold">{service ? labelFor(service, locale) : "—"}</dd>
               </div>
               <div>
                 <dt className="text-xs text-ink-faint">{t("booking.vehicle")}</dt>
-                <dd className="mt-0.5 font-mono text-xs">{booking.vehicle_id.slice(0, 8)}…</dd>
+                <dd className="mt-0.5 font-semibold">{vehicle ?? t("booking.vehicleUnknown")}</dd>
               </div>
               <div>
                 <dt className="text-xs text-ink-faint">{t("booking.distance")}</dt>
@@ -377,26 +477,34 @@ function BookingDetail() {
             </ol>
           </Card>
 
-          <Card className="p-5 sm:p-6">
-            <h2 className="flex items-center gap-2 text-xl"><ShieldIcon className="size-5 text-ink" /> {t("booking.invoice")}</h2>
-            <dl className="mt-4 space-y-2 text-sm">
-              <Row label={t("booking.service")} value={formatMoney(booking.service_paise)} />
-              <Row label={`${t("booking.distance")} (${formatKm(booking.distance_km)} @ ${formatMoney(booking.distance_rate_paise_per_km)}/km)`} value={formatMoney(booking.distance_fee_paise)} />
-              <Row label={t("booking.convenience")} value={formatMoney(booking.convenience_fee_paise)} />
-              {booking.cancellation_fee_paise > 0 && (
-                <Row label={t("booking.cancellationFee")} value={formatMoney(booking.cancellation_fee_paise)} />
-              )}
-              <div className="!mt-4 border-t border-line pt-3">
-                <Row label={t("booking.subtotal")} value={formatMoney(booking.subtotal_paise)} />
-                <Row label={`GST (${(booking.gst_rate_bp / 100).toFixed(0)}%)`} value={formatMoney(booking.gst_paise)} />
-              </div>
-              <div className="!mt-3 flex items-center justify-between border-t border-ink/20 pt-3 text-base font-semibold">
-                <span>{t("booking.total")}</span>
-                <span className="font-display text-2xl">{formatMoney(booking.total_paise)}</span>
-              </div>
-            </dl>
-            <p className="mt-3 text-xs text-ink-faint">{t("booking.payNote")}</p>
-          </Card>
+          {amountPaise === null ? (
+            <Card className="p-5 sm:p-6">
+              <h2 className="flex items-center gap-2 text-xl"><ShieldIcon className="size-5 text-ink" /> {t("booking.invoice")}</h2>
+              <p className="mt-3 font-display text-2xl">{t("booking.estimatePending")}</p>
+              <p className="mt-2 text-sm leading-relaxed text-ink-soft">{t("booking.estimateNote")}</p>
+            </Card>
+          ) : (
+            <Card className="p-5 sm:p-6">
+              <h2 className="flex items-center gap-2 text-xl"><ShieldIcon className="size-5 text-ink" /> {t("booking.invoice")}</h2>
+              <dl className="mt-4 space-y-2 text-sm">
+                <Row label={t("booking.service")} value={formatMoney(booking.service_paise)} />
+                <Row label={`${t("booking.distance")} (${formatKm(booking.distance_km)} @ ${formatMoney(booking.distance_rate_paise_per_km)}/km)`} value={formatMoney(booking.distance_fee_paise)} />
+                <Row label={t("booking.convenience")} value={formatMoney(booking.convenience_fee_paise)} />
+                {booking.cancellation_fee_paise > 0 && (
+                  <Row label={t("booking.cancellationFee")} value={formatMoney(booking.cancellation_fee_paise)} />
+                )}
+                <div className="!mt-4 border-t border-line pt-3">
+                  <Row label={t("booking.subtotal")} value={formatMoney(booking.subtotal_paise)} />
+                  <Row label={`GST (${(booking.gst_rate_bp / 100).toFixed(0)}%)`} value={formatMoney(booking.gst_paise)} />
+                </div>
+                <div className="!mt-3 flex items-center justify-between border-t border-ink/20 pt-3 text-base font-semibold">
+                  <span>{t("booking.total")}</span>
+                  <span className="font-display text-2xl">{formatMoney(booking.total_paise)}</span>
+                </div>
+              </dl>
+              <p className="mt-3 text-xs text-ink-faint">{t("booking.payNote")}</p>
+            </Card>
+          )}
         </div>
 
         <aside className="space-y-5 lg:sticky lg:top-24 lg:self-start">
@@ -405,9 +513,9 @@ function BookingDetail() {
               <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-ink-faint">{t("booking.provider")}</p>
               <div className="mt-2 flex items-start justify-between gap-3">
                 <div>
-                  <p className="font-semibold">{provider?.display_name ?? "Assigned provider"}</p>
+                  <p className="font-semibold">{provider?.display_name ?? t("booking.assignedProvider")}</p>
                   <p className="mt-0.5 text-xs text-ink-faint">
-                    {provider ? humanise(provider.kind) : ""}
+                    {provider ? providerKindLabel(provider.kind, locale) : ""}
                     {provider ? ` · ${provider.city}` : ""}
                   </p>
                 </div>
@@ -418,7 +526,7 @@ function BookingDetail() {
               {provider && (
                 <p className="mt-2 flex items-center gap-1 text-xs text-ink-faint">
                   <StarIcon className="size-3.5 fill-terracotta text-terracotta" />
-                  {provider.rating.toFixed(1)} · {provider.rating_count} reviews
+                  {provider.rating.toFixed(1)} · {t("booking.reviews", { count: provider.rating_count })}
                 </p>
               )}
             </Card>
@@ -432,7 +540,7 @@ function BookingDetail() {
                 <div className="mt-3 space-y-2 text-sm">
                   <Badge tone="success"><CheckIcon className="size-3" /> {t("booking.paid")}</Badge>
                   <p className="text-ink-soft">
-                    {formatMoney(activePayment.amount_paise)} · {activePayment.method}
+                    {formatMoney(activePayment.amount_paise)} · {humanise(activePayment.method)}
                   </p>
                   {activePayment.gateway_payment_id && (
                     <p className="break-all text-xs text-ink-faint">Ref: {activePayment.gateway_payment_id}</p>
@@ -443,29 +551,44 @@ function BookingDetail() {
                   {intent ? (
                     <div className="space-y-3 rounded-xl border border-line bg-paper px-4 py-3 text-sm">
                       <div className="flex items-center justify-between">
-                        <span className="capitalize">{intent.method}</span>
+                        <span className="capitalize">{humanise(intent.method)}</span>
                         <span className="font-semibold">{formatMoney(intent.amount_paise)}</span>
                       </div>
                       {intent.method === "razorpay" && intent.razorpay_key_id && (
-                        <p className="text-xs text-ink-soft">
-                          Complete the payment in Razorpay. The booking updates when the gateway webhook arrives.
-                        </p>
+                        <>
+                          <p className="text-xs text-ink-soft">{t("booking.pay.razorpayHint")}</p>
+                          <Button
+                            variant="teal"
+                            className="w-full"
+                            onClick={() => {
+                              if (!openRazorpayCheckout(intent)) setNotice(t("booking.pay.failed"));
+                            }}
+                          >
+                            {t("booking.pay.razorpay")}
+                          </Button>
+                        </>
                       )}
-                      {intent.method === "razorpay" && !intent.razorpay_key_id && (
-                        <Button onClick={captureTestPayment} loading={busy === "capture"} className="w-full">
-                          Simulate successful payment
-                        </Button>
+                      {intent.method === "razorpay" && !intent.razorpay_key_id && canSimulateCapture(intent) && (
+                        <>
+                          <Badge tone="warning">{t("booking.pay.testMode")}</Badge>
+                          <Button onClick={captureTestPayment} loading={busy === "capture"} className="w-full">
+                            {t("booking.pay.simulate")}
+                          </Button>
+                        </>
+                      )}
+                      {intent.method === "razorpay" && !intent.razorpay_key_id && !canSimulateCapture(intent) && (
+                        <p className="text-xs text-ink-soft">{t("booking.pay.notConfigured")}</p>
                       )}
                       {intent.method === "qr" && intent.upi_uri && (
                         <>
                           <a href={intent.upi_uri} className="block break-all rounded-lg bg-teal-soft px-3 py-2 text-xs text-teal underline">
                             {intent.upi_uri}
                           </a>
-                          <p className="text-xs text-ink-soft">An admin confirms QR settlement after the bank message.</p>
+                          <p className="text-xs text-ink-soft">{t("booking.pay.qrHint")}</p>
                         </>
                       )}
                       {intent.method === "cash" && (
-                        <p className="text-xs text-ink-soft">The assigned provider confirms cash collection from their console.</p>
+                        <p className="text-xs text-ink-soft">{t("booking.pay.cashHint")}</p>
                       )}
                     </div>
                   ) : (
@@ -473,13 +596,13 @@ function BookingDetail() {
                       <p className="text-xs text-ink-soft">{t("booking.payNote")}</p>
                       <div className="grid gap-2">
                         <Button variant="teal" onClick={() => startPayment("razorpay")} loading={busy === "pay:razorpay"}>
-                          UPI / card via Razorpay
+                          {t("booking.pay.razorpay")}
                         </Button>
                         <Button variant="secondary" onClick={() => startPayment("cash")} loading={busy === "pay:cash"}>
-                          Cash on completion
+                          {t("booking.pay.cash")}
                         </Button>
                         <Button variant="secondary" onClick={() => startPayment("qr")} loading={busy === "pay:qr"}>
-                          UPI QR to provider
+                          {t("booking.pay.qr")}
                         </Button>
                       </div>
                     </>
@@ -498,7 +621,7 @@ function BookingDetail() {
               <div className="mt-3 space-y-2">
                 {booking.status === "searching" && (
                   <Button variant="secondary" className="w-full" onClick={redispatch} loading={busy === "redispatch"}>
-                    Send request again
+                    {t("booking.redispatch")}
                   </Button>
                 )}
                 {canCustomerCancel && (
@@ -520,9 +643,9 @@ function BookingDetail() {
                       </Select>
                     </Field>
                     <p className="text-xs leading-relaxed text-ink-soft">
-                      {booking.status === "assigned"
-                        ? "A cancellation fee applies when a provider has already committed and you cancel with less than two hours' notice."
-                        : "No cancellation fee applies while the request is still searching."}
+                      {cancelHint === "assigned"
+                        ? t("booking.cancel.assignedNote")
+                        : t("booking.cancel.searchingNote")}
                     </p>
                     <div className="flex gap-2">
                       <Button variant="danger" onClick={cancel} loading={busy === "cancel"} className="flex-1">
@@ -542,8 +665,17 @@ function BookingDetail() {
                           type="button"
                           role="radio"
                           aria-checked={rating === value}
-                          aria-label={`${value} star${value === 1 ? "" : "s"}`}
+                          aria-label={t("booking.stars", { count: value })}
                           onClick={() => setRating(value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "ArrowRight" || event.key === "ArrowUp") {
+                              event.preventDefault();
+                              setRating((current) => Math.min(5, current + 1));
+                            } else if (event.key === "ArrowLeft" || event.key === "ArrowDown") {
+                              event.preventDefault();
+                              setRating((current) => Math.max(1, current - 1));
+                            }
+                          }}
                           className="p-0.5"
                         >
                           <StarIcon className={`size-6 ${value <= rating ? "fill-terracotta text-terracotta" : "text-line"}`} />
@@ -562,21 +694,24 @@ function BookingDetail() {
                     <p className="text-xs text-ink-faint">{t("booking.rateProvider")}</p>
                   </form>
                 )}
-                {reviewed && <Badge tone="success"><CheckIcon className="size-3" /> Review saved</Badge>}
+                {reviewed && <Badge tone="success"><CheckIcon className="size-3" /> {t("booking.review.savedShort")}</Badge>}
                 {!canCustomerCancel && booking.status !== "completed" && booking.status !== "searching" && (
-                  <p className="text-xs text-ink-faint">
-                    Waiting for the provider. You can still contact support if something looks wrong.
-                  </p>
+                  <p className="text-xs text-ink-faint">{t("booking.waitingProvider")}</p>
                 )}
               </div>
             </Card>
           )}
 
-          {/* Provider actions */}
-          {isProvider && (
+          {/* Provider actions — owners and authorised team members */}
+          {isProviderParty && (
             <Card className="p-5">
               <h2 className="text-lg">{t("provider.jobs")}</h2>
-              <p className="mt-1 text-xs text-ink-faint">{myProvider?.display_name}</p>
+              <p className="mt-1 text-xs text-ink-faint">{provider?.display_name ?? myProvider?.display_name}</p>
+              {isProviderMember && (
+                <p className="mt-2 rounded-lg border border-teal/25 bg-teal-soft px-3 py-2 text-xs leading-relaxed text-teal">
+                  {t("booking.provider.member")}
+                </p>
+              )}
               <div className="mt-3 space-y-2">
                 {booking.status === "assigned" && (
                   <Button variant="teal" className="w-full" onClick={() => transition("en_route")} loading={busy === "status:en_route"}>
@@ -588,22 +723,25 @@ function BookingDetail() {
                     {t("provider.beginWork")}
                   </Button>
                 )}
-                {booking.status === "in_progress" && (
+                {booking.status === "in_progress" && isProvider && (
                   <div className="space-y-3 rounded-xl border border-line bg-paper px-4 py-3">
                     <Field label={t("provider.invoiceAmount")} htmlFor="invoice">
                       <Input id="invoice" type="number" min={1} step="1" value={invoiceRupees} onChange={(event) => setInvoiceRupees(event.target.value)} placeholder="2500" />
                     </Field>
-                    <p className="text-xs text-ink-faint">
-                      ClutchD adds the convenience fee, distance and 18% GST. You never enter the total.
-                    </p>
+                    <p className="text-xs text-ink-faint">{t("provider.invoiceNote")}</p>
                     <Button className="w-full" onClick={finalize} loading={busy === "finalize"}>
                       {t("provider.invoiceSubmit")}
                     </Button>
                   </div>
                 )}
+                {booking.status === "in_progress" && isProviderMember && (
+                  <p className="rounded-xl border border-line bg-paper px-4 py-3 text-xs leading-relaxed text-ink-soft">
+                    {t("booking.invoice.ownerOnly")}
+                  </p>
+                )}
                 {awaitingPayment && pendingCash && (
                   <Button variant="secondary" className="w-full" onClick={confirmCash} loading={busy === "cash"}>
-                    Record cash collected ({formatMoney(pendingCash.amount_paise)})
+                    {t("booking.pay.cashConfirm", { amount: formatMoney(pendingCash.amount_paise) })}
                   </Button>
                 )}
                 {canProviderCancel && (
@@ -611,27 +749,25 @@ function BookingDetail() {
                     {t("booking.cancel")}
                   </Button>
                 )}
-                {showCancel && isProvider && (
+                {showCancel && isProviderParty && (
                   <div className="space-y-2 rounded-xl border border-line bg-paper px-4 py-3">
-                    <p className="text-xs text-ink-soft">Cancelling as the provider never charges the customer.</p>
+                    <p className="text-xs text-ink-soft">{t("booking.provider.cancelNote")}</p>
                     <Button variant="danger" className="w-full" onClick={cancel} loading={busy === "cancel"}>
                       {t("booking.cancelConfirm")}
                     </Button>
                   </div>
                 )}
                 {["completed", "cancelled", "expired"].includes(booking.status) && !awaitingPayment && (
-                  <p className="text-xs text-ink-faint">This job is closed. Its record stays in your history.</p>
+                  <p className="text-xs text-ink-faint">{t("booking.provider.closed")}</p>
                 )}
               </div>
             </Card>
           )}
 
-          {isAdmin && !isCustomer && !isProvider && (
+          {isAdmin && !isCustomer && !isProviderParty && (
             <Card className="p-5">
-              <Badge tone="warning">Admin view</Badge>
-              <p className="mt-2 text-xs text-ink-soft">
-                Admin overrides are audited. Use the admin console for verification and disputes.
-              </p>
+              <Badge tone="warning">{t("booking.adminView")}</Badge>
+              <p className="mt-2 text-xs text-ink-soft">{t("booking.adminNote")}</p>
               <Link href="/admin" className="mt-3 inline-flex items-center gap-2 text-sm font-semibold text-terracotta hover:underline">
                 {t("nav.admin")} <ArrowIcon className="size-4" />
               </Link>

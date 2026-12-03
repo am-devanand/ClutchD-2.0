@@ -24,6 +24,17 @@
     { "id": "cancelled", "label": { "en": "Cancelled", "ta": "ரத்து செய்யப்பட்டது" } },
     { "id": "expired", "label": { "en": "Expired", "ta": "காலாவதியானது" } }
   ],
+  "fuel_types": [
+    { "id": "petrol", "label": { "en": "Petrol", "ta": "பெட்ரோல்" } },
+    { "id": "diesel", "label": { "en": "Diesel", "ta": "டீசல்" } },
+    { "id": "cng", "label": { "en": "CNG", "ta": "சிஎன்ஜி" } },
+    { "id": "electric", "label": { "en": "Electric", "ta": "மின்சாரம்" } },
+    { "id": "hybrid", "label": { "en": "Hybrid", "ta": "ஹைப்ரிட்" } }
+  ],
+  "transmissions": [
+    { "id": "manual", "label": { "en": "Manual", "ta": "கையேடு" } },
+    { "id": "automatic", "label": { "en": "Automatic", "ta": "தானியங்கி" } }
+  ],
   "expertise": [
     { "id": "engine", "label": { "en": "Engine repair", "ta": "எஞ்சின் பழுது" } },
     { "id": "electrical", "label": { "en": "Electrical systems", "ta": "மின்சார அமைப்புகள்" } },

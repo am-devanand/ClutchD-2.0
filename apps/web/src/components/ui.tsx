@@ -46,6 +46,7 @@ export function Button({
     <button
       className={buttonClass(variant, size, className)}
       disabled={disabled || loading}
+      aria-busy={loading || undefined}
       {...props}
     >
       {loading && <Spinner className="size-3.5" />}
@@ -190,9 +191,25 @@ export function Spinner({ className = "size-5" }: { className?: string }) {
 
 export function LoadingBlock({ label = "Loading…" }: { label?: string }) {
   return (
-    <div className="flex items-center gap-3 rounded-2xl border border-line bg-[#fbf8f1] px-5 py-8 text-sm text-ink-soft">
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex items-center gap-3 rounded-2xl border border-line bg-[#fbf8f1] px-5 py-8 text-sm text-ink-soft"
+    >
       <Spinner className="size-4 text-teal" />
       {label}
+    </div>
+  );
+}
+
+export function SuccessNotice({ message }: { message: string }) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="rounded-2xl border border-moss/30 bg-[#e6ecd8] px-4 py-3 text-sm text-[#41501f]"
+    >
+      {message}
     </div>
   );
 }

@@ -5,11 +5,14 @@ import {
   allServices,
   bookingStatusLabel,
   estimateForIssue,
+  fuelTypeLabel,
   getService,
   issueTags,
   issueTagToExpertise,
   providerKindLabel,
   taxonomy,
+  transmissionLabel,
+  urgencyLabel,
 } from "../src/taxonomy.ts";
 
 /** The V1 issue→expertise contract, preserved verbatim in V2. */
@@ -99,5 +102,20 @@ describe("taxonomy integrity", () => {
     assert.equal(bookingStatusLabel("assigned", "ta"), "சேவை வழங்குநர் ஒதுக்கப்பட்டார்");
     assert.equal(providerKindLabel("virtual_garage", "en"), "Virtual Garage");
     assert.equal(providerKindLabel("virtual_garage", "ta"), "மெய்நிகர் கேரேஜ்");
+  });
+
+  it("localises vehicle fuel and transmission values", () => {
+    assert.equal(fuelTypeLabel("petrol", "en"), "Petrol");
+    assert.equal(fuelTypeLabel("petrol", "ta"), "பெட்ரோல்");
+    assert.equal(fuelTypeLabel(null, "en"), "");
+    assert.equal(transmissionLabel("automatic", "en"), "Automatic");
+    assert.equal(transmissionLabel("automatic", "ta"), "தானியங்கி");
+    assert.equal(transmissionLabel(undefined, "en"), "");
+  });
+
+  it("localises urgency labels used on issue cards", () => {
+    assert.equal(urgencyLabel("high", "en"), "High urgency");
+    assert.equal(urgencyLabel("high", "ta"), "அதிக அவசரம்");
+    assert.equal(urgencyLabel("unknown", "en"), "unknown");
   });
 });

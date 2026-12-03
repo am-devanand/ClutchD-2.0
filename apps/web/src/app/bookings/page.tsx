@@ -2,10 +2,11 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import type { Booking } from "@clutchd/contracts";
+import type { Booking, Vehicle } from "@clutchd/contracts";
 import { bookingStatusLabel, getIssueTag, getService, labelFor } from "@clutchd/domain";
 import { api, errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import { bookingAmountPaise, isActiveBooking, vehicleLabel } from "@/lib/booking";
 import { formatDate, formatMoney } from "@/lib/format";
 import { AuthGuard } from "@/components/auth-guard";
 import { Card, EmptyState, ErrorNotice, LoadingBlock, PageHeader, StatusBadge } from "@/components/ui";
@@ -14,7 +15,13 @@ import { ArrowIcon, WrenchIcon } from "@/components/icons";
 type Role = "customer" | "provider";
 type Filter = "all" | "active" | "closed";
 
-const ACTIVE = new Set(["searching", "assigned", "en_route", "in_progress", "payment_pending"]);
+const FILTERS: ReadonlyArray<{ id: Filter; key: "bookings.filter.all" | "bookings.filter.active" | "bookings.filter.closed" }> = [
+  { id: "all", key: "bookings.filter.all" },
+  { id: "active", key: "bookings.filter.active" },
+  { id: "closed", key: "bookings.filter.closed" },
+];
+
+const POLL_MS = 15_000;
 
 export default function BookingsPage() {
   return (
@@ -29,17 +36,21 @@ function Bookings() {
   const [role, setRole] = useState<Role>("customer");
   const [filter, setFilter] = useState<Filter>("all");
   const [bookings, setBookings] = useState<Booking[] | null>(null);
+  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [error, setError] = useState<string | null>(null);
 
-  async function load(currentRole: Role) {
-    setBookings(null);
+  async function load(currentRole: Role, options: { silent?: boolean } = {}) {
+    if (!options.silent) setBookings(null);
     setError(null);
     try {
-      const list = await api.get<Booking[]>(`/api/v1/bookings?as_role=${currentRole}&limit=50`);
+      const [list, vehicleList] = await Promise.all([
+        api.get<Booking[]>(`/api/v1/bookings?as_role=${currentRole}&limit=50`),
+        api.get<Vehicle[]>("/api/v1/vehicles").catch(() => [] as Vehicle[]),
+      ]);
       setBookings(list);
+      setVehicles(vehicleList);
     } catch (caught) {
-      setError(errorMessage(caught));
-      setBookings([]);
+      setError(errorMessage(caught, t));
     }
   }
 
@@ -47,11 +58,21 @@ function Bookings() {
     void load(role);
   }, [role]);
 
+  useEffect(() => {
+    if (!bookings?.some((booking) => isActiveBooking(booking.status))) return;
+    const timer = window.setInterval(() => {
+      void load(role, { silent: true });
+    }, POLL_MS);
+    return () => window.clearInterval(timer);
+    // Re-arm only when the active set or role changes, not on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bookings, role]);
+
   const visible = useMemo(() => {
     if (!bookings) return [];
     if (filter === "all") return bookings;
-    if (filter === "active") return bookings.filter((booking) => ACTIVE.has(booking.status));
-    return bookings.filter((booking) => !ACTIVE.has(booking.status));
+    if (filter === "active") return bookings.filter((booking) => isActiveBooking(booking.status));
+    return bookings.filter((booking) => !isActiveBooking(booking.status));
   }, [bookings, filter]);
 
   function issueLabel(booking: Booking): string {
@@ -92,16 +113,17 @@ function Bookings() {
           ))}
         </div>
         <div className="flex items-center gap-1 text-xs">
-          {(["all", "active", "closed"] as const).map((value) => (
+          {FILTERS.map((item) => (
             <button
-              key={value}
+              key={item.id}
               type="button"
-              onClick={() => setFilter(value)}
-              className={`rounded-full px-3 py-1.5 font-semibold capitalize transition-colors ${
-                filter === value ? "bg-ink/10 text-ink" : "text-ink-faint hover:text-ink"
+              onClick={() => setFilter(item.id)}
+              aria-pressed={filter === item.id}
+              className={`rounded-full px-3 py-1.5 font-semibold transition-colors ${
+                filter === item.id ? "bg-ink/10 text-ink" : "text-ink-faint hover:text-ink"
               }`}
             >
-              {value}
+              {t(item.key)}
             </button>
           ))}
         </div>
@@ -111,7 +133,7 @@ function Bookings() {
 
       <div className="mt-5 space-y-3">
         {bookings === null ? (
-          <LoadingBlock label={t("common.loading")} />
+          error ? null : <LoadingBlock label={t("common.loading")} />
         ) : visible.length === 0 ? (
           <EmptyState
             title={t("bookings.empty")}
@@ -129,32 +151,40 @@ function Bookings() {
             }
           />
         ) : (
-          visible.map((booking) => (
-            <Link key={booking.id} href={`/bookings/${booking.id}`} className="group block">
-              <Card className="px-5 py-4 transition-colors group-hover:border-ink/35">
-                <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-lg leading-tight">{issueLabel(booking)}</h2>
-                      <StatusBadge status={booking.status} label={bookingStatusLabel(booking.status, locale)} />
+          visible.map((booking) => {
+            const amount = bookingAmountPaise(booking);
+            const vehicle = vehicleLabel(vehicles, booking.vehicle_id);
+            return (
+              <Link key={booking.id} href={`/bookings/${booking.id}`} className="group block">
+                <Card className="px-5 py-4 transition-colors group-hover:border-ink/35">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-lg leading-tight">{issueLabel(booking)}</h2>
+                        <StatusBadge status={booking.status} label={bookingStatusLabel(booking.status, locale)} />
+                      </div>
+                      <p className="mt-1 text-xs text-ink-faint">
+                        #{booking.id.slice(0, 8)} · {formatDate(booking.created_at, locale === "ta" ? "ta-IN" : "en-IN")}
+                        {vehicle ? ` · ${vehicle}` : booking.address ? ` · ${booking.address}` : ""}
+                      </p>
+                      {booking.description && <p className="mt-2 line-clamp-1 text-sm text-ink-soft">{booking.description}</p>}
                     </div>
-                    <p className="mt-1 text-xs text-ink-faint">
-                      #{booking.id.slice(0, 8)} · {formatDate(booking.created_at, locale === "ta" ? "ta-IN" : "en-IN")}
-                      {booking.address ? ` · ${booking.address}` : ""}
-                    </p>
-                    {booking.description && <p className="mt-2 line-clamp-1 text-sm text-ink-soft">{booking.description}</p>}
-                  </div>
-                  <div className="flex items-center gap-5">
-                    <div className="text-right">
-                      <p className="font-display text-xl">{formatMoney(booking.total_paise)}</p>
-                      <p className="text-[11px] text-ink-faint">{booking.currency}</p>
+                    <div className="flex items-center gap-5">
+                      <div className="text-right">
+                        {amount === null ? (
+                          <p className="text-xs font-semibold text-ink-faint">{t("bookings.estimate")}</p>
+                        ) : (
+                          <p className="font-display text-xl">{formatMoney(amount)}</p>
+                        )}
+                        <p className="text-[11px] text-ink-faint">{booking.currency}</p>
+                      </div>
+                      <ArrowIcon className="size-4 text-ink-faint transition-transform group-hover:translate-x-1" />
                     </div>
-                    <ArrowIcon className="size-4 text-ink-faint transition-transform group-hover:translate-x-1" />
                   </div>
-                </div>
-              </Card>
-            </Link>
-          ))
+                </Card>
+              </Link>
+            );
+          })
         )}
       </div>
     </div>

@@ -87,3 +87,23 @@ export function providerKindLabel(id: string, locale: Locale = "en"): string {
 export function providerStatusLabel(id: string, locale: Locale = "en"): string {
   return enumLabel(taxonomy.provider_statuses, id, locale);
 }
+
+export function fuelTypeLabel(id: string | null | undefined, locale: Locale = "en"): string {
+  if (!id) return "";
+  return enumLabel(taxonomy.fuel_types, id, locale);
+}
+
+export function transmissionLabel(id: string | null | undefined, locale: Locale = "en"): string {
+  if (!id) return "";
+  return enumLabel(taxonomy.transmissions, id, locale);
+}
+
+export function urgencyLabel(id: string, locale: Locale = "en"): string {
+  const labels: Record<string, LocalizedLabel> = {
+    low: { en: "Low urgency", ta: "குறைந்த அவசரம்" },
+    medium: { en: "Medium urgency", ta: "நடுத்தர அவசரம்" },
+    high: { en: "High urgency", ta: "அதிக அவசரம்" },
+    critical: { en: "Critical urgency", ta: "மிக அவசரம்" },
+  };
+  return labelFor(labels[id] ? { label: labels[id] } : null, locale) || id;
+}

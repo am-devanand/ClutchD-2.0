@@ -3,9 +3,10 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { Vehicle } from "@clutchd/contracts";
-import { formatPlateLive, isValidIndianPlate } from "@clutchd/domain";
+import { formatPlateLive, fuelTypeLabel, isValidIndianPlate, transmissionLabel } from "@clutchd/domain";
 import { api, errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import { parseOdometer, parseVehicleYear } from "@/lib/validation";
 import { formatOdometer } from "@/lib/format";
 import { AuthGuard } from "@/components/auth-guard";
 import {
@@ -18,8 +19,9 @@ import {
   LoadingBlock,
   PageHeader,
   Select,
+  SuccessNotice,
 } from "@/components/ui";
-import { ArrowIcon, CarIcon, DocIcon, GarageIcon, PlusIcon, WrenchIcon } from "@/components/icons";
+import { ArrowIcon, CarIcon, DocIcon, GarageIcon, PinIcon, PlusIcon, WrenchIcon } from "@/components/icons";
 
 const FUELS = ["petrol", "diesel", "cng", "electric", "hybrid"] as const;
 const TRANSMISSIONS = ["manual", "automatic"] as const;
@@ -55,7 +57,7 @@ const emptyDraft: VehicleDraft = {
 };
 
 function Garage() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [vehicles, setVehicles] = useState<Vehicle[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
@@ -63,6 +65,7 @@ function Garage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   async function load() {
     setError(null);
@@ -71,7 +74,7 @@ function Garage() {
       setVehicles(list);
       if (list.length === 0) setShowForm(true);
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(errorMessage(caught, t));
     }
   }
 
@@ -87,11 +90,21 @@ function Garage() {
     event.preventDefault();
     setFormError(null);
     if (!draft.make.trim() || !draft.model.trim()) {
-      setFormError("Make and model are required.");
+      setFormError(t("garage.error.makeModel"));
       return;
     }
     if (!isValidIndianPlate(draft.plate)) {
-      setFormError("Enter a valid Indian registration number, for example TN-38-AB-1234.");
+      setFormError(t("garage.error.plate"));
+      return;
+    }
+    const year = parseVehicleYear(draft.year);
+    if (!year.ok) {
+      setFormError(t("garage.error.year"));
+      return;
+    }
+    const odometer = parseOdometer(draft.odometer_km);
+    if (!odometer.ok) {
+      setFormError(t("garage.error.odometer"));
       return;
     }
     setSaving(true);
@@ -99,18 +112,19 @@ function Garage() {
       const created = await api.post<Vehicle>("/api/v1/vehicles", {
         make: draft.make.trim(),
         model: draft.model.trim(),
-        year: draft.year ? Number(draft.year) : null,
+        year: year.value,
         plate: draft.plate.trim(),
         fuel_type: draft.fuel_type || null,
         transmission: draft.transmission || null,
         nickname: draft.nickname.trim() || null,
-        odometer_km: draft.odometer_km ? Number(draft.odometer_km) : null,
+        odometer_km: odometer.value,
       });
       setVehicles((current) => [...(current ?? []), created]);
       setDraft(emptyDraft);
       setShowForm(false);
+      setNotice(t("garage.added"));
     } catch (caught) {
-      setFormError(errorMessage(caught));
+      setFormError(errorMessage(caught, t));
     } finally {
       setSaving(false);
     }
@@ -123,7 +137,7 @@ function Garage() {
       await api.del(`/api/v1/vehicles/${vehicle.id}`);
       setVehicles((current) => (current ?? []).filter((item) => item.id !== vehicle.id));
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(errorMessage(caught, t));
     } finally {
       setRemoving(null);
     }
@@ -142,6 +156,24 @@ function Garage() {
         }
       />
 
+      {notice && <div className="mt-4"><SuccessNotice message={notice} /></div>}
+
+      <div className="mt-6 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-line bg-[#fbf8f1] px-5 py-4">
+        <div className="flex items-start gap-3">
+          <PinIcon className="mt-0.5 size-5 shrink-0 text-teal" />
+          <div>
+            <p className="text-sm font-semibold text-ink">{t("garage.physical.title")}</p>
+            <p className="mt-0.5 text-xs leading-relaxed text-ink-soft">{t("garage.physical.body")}</p>
+          </div>
+        </div>
+        <Link
+          href="/garages"
+          className="inline-flex items-center gap-2 text-sm font-semibold text-terracotta hover:underline"
+        >
+          {t("garage.physical.cta")} <ArrowIcon className="size-4" />
+        </Link>
+      </div>
+
       {error && <div className="mt-6"><ErrorNotice message={error} onRetry={() => void load()} retryLabel={t("common.retry")} /></div>}
 
       {showForm && (
@@ -152,10 +184,10 @@ function Garage() {
           </div>
           <form onSubmit={addVehicle} className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3" noValidate>
             <Field label={t("garage.make")} htmlFor="make">
-              <Input id="make" required value={draft.make} onChange={(event) => update("make", event.target.value)} placeholder="Maruti Suzuki" />
+              <Input id="make" required value={draft.make} onChange={(event) => update("make", event.target.value)} placeholder={t("garage.placeholder.make")} />
             </Field>
             <Field label={t("garage.model")} htmlFor="model">
-              <Input id="model" required value={draft.model} onChange={(event) => update("model", event.target.value)} placeholder="Swift" />
+              <Input id="model" required value={draft.model} onChange={(event) => update("model", event.target.value)} placeholder={t("garage.placeholder.model")} />
             </Field>
             <Field label={t("garage.plate")} htmlFor="plate">
               <Input
@@ -163,19 +195,19 @@ function Garage() {
                 required
                 value={draft.plate}
                 onChange={(event) => update("plate", formatPlateLive(event.target.value).slice(0, 13))}
-                placeholder="TN-38-AB-1234"
+                placeholder={t("garage.placeholder.plate")}
                 autoCapitalize="characters"
                 spellCheck={false}
               />
             </Field>
             <Field label={t("garage.year")} htmlFor="year" hint={t("common.optional")}>
-              <Input id="year" type="number" min={1950} max={2100} value={draft.year} onChange={(event) => update("year", event.target.value)} placeholder="2021" />
+              <Input id="year" type="number" min={1950} max={2100} value={draft.year} onChange={(event) => update("year", event.target.value)} placeholder={t("garage.placeholder.year")} />
             </Field>
             <Field label={t("garage.fuel")} htmlFor="fuel" hint={t("common.optional")}>
               <Select id="fuel" value={draft.fuel_type} onChange={(event) => update("fuel_type", event.target.value)}>
                 <option value="">—</option>
                 {FUELS.map((fuel) => (
-                  <option key={fuel} value={fuel}>{fuel}</option>
+                  <option key={fuel} value={fuel}>{fuelTypeLabel(fuel, locale)}</option>
                 ))}
               </Select>
             </Field>
@@ -183,15 +215,15 @@ function Garage() {
               <Select id="transmission" value={draft.transmission} onChange={(event) => update("transmission", event.target.value)}>
                 <option value="">—</option>
                 {TRANSMISSIONS.map((value) => (
-                  <option key={value} value={value}>{value}</option>
+                  <option key={value} value={value}>{transmissionLabel(value, locale)}</option>
                 ))}
               </Select>
             </Field>
             <Field label={t("garage.nickname")} htmlFor="nickname" hint={t("common.optional")}>
-              <Input id="nickname" value={draft.nickname} onChange={(event) => update("nickname", event.target.value)} placeholder="The blue one" />
+              <Input id="nickname" value={draft.nickname} onChange={(event) => update("nickname", event.target.value)} placeholder={t("garage.placeholder.nickname")} />
             </Field>
             <Field label={t("garage.odometer")} htmlFor="odometer" hint={t("common.optional")}>
-              <Input id="odometer" type="number" min={0} value={draft.odometer_km} onChange={(event) => update("odometer_km", event.target.value)} placeholder="41250" />
+              <Input id="odometer" type="number" min={0} value={draft.odometer_km} onChange={(event) => update("odometer_km", event.target.value)} placeholder={t("garage.placeholder.odometer")} />
             </Field>
             <div className="flex items-end gap-2">
               <Button type="submit" loading={saving} className="flex-1">
@@ -212,7 +244,7 @@ function Garage() {
 
       <div className="mt-8">
         {vehicles === null ? (
-          <LoadingBlock label={t("common.loading")} />
+          error ? null : <LoadingBlock label={t("common.loading")} />
         ) : vehicles.length === 0 ? (
           !showForm && (
             <EmptyState
@@ -247,11 +279,11 @@ function Garage() {
                 <dl className="mt-5 grid grid-cols-3 gap-2 border-t border-line pt-4 text-xs">
                   <div>
                     <dt className="text-ink-faint">{t("garage.fuel")}</dt>
-                    <dd className="mt-0.5 font-semibold capitalize">{vehicle.fuel_type ?? "—"}</dd>
+                    <dd className="mt-0.5 font-semibold">{fuelTypeLabel(vehicle.fuel_type, locale) || "—"}</dd>
                   </div>
                   <div>
                     <dt className="text-ink-faint">{t("garage.transmission")}</dt>
-                    <dd className="mt-0.5 font-semibold capitalize">{vehicle.transmission ?? "—"}</dd>
+                    <dd className="mt-0.5 font-semibold">{transmissionLabel(vehicle.transmission, locale) || "—"}</dd>
                   </div>
                   <div>
                     <dt className="text-ink-faint">{t("garage.odometer")}</dt>
