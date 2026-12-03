@@ -67,15 +67,20 @@ export function isPastDateTime(raw: string, now = Date.now()): boolean {
   return time < now;
 }
 
-export type PasswordProblem = "length" | "lower" | "upper" | "digit";
+export type PasswordProblem = "length" | "tooLong" | "lower" | "upper" | "digit";
 
 /**
- * Mirror the API password policy (`app/security/passwords.py`) so the client
- * can show a specific, localised message before the request is sent. Returns
- * the first unmet rule, or `null` when the password looks acceptable.
+ * Mirror the API password policy (`app/core/security.py`) so the client can
+ * show a specific, localised message before the request is sent. Returns the
+ * first unmet rule, or `null` when the password looks acceptable.
+ *
+ * Length is checked before composition, exactly like the server. The input is
+ * never truncated: a 129th character produces `tooLong` instead of being
+ * silently dropped.
  */
 export function passwordProblem(password: string): PasswordProblem | null {
   if (password.length < 10) return "length";
+  if (password.length > 128) return "tooLong";
   if (!/[a-z]/.test(password)) return "lower";
   if (!/[A-Z]/.test(password)) return "upper";
   if (!/\d/.test(password)) return "digit";

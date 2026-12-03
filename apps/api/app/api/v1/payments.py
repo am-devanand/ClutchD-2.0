@@ -10,7 +10,13 @@ from app.core.config import get_settings
 from app.core.errors import ApiError
 from app.core.limiter import limiter
 from app.models import Booking, Payment
-from app.schemas import CashConfirmIn, PaymentIntentIn, PaymentIntentOut, PaymentOut
+from app.schemas import (
+    CashConfirmIn,
+    PaymentIntentIn,
+    PaymentIntentOut,
+    PaymentOut,
+    QrConfirmIn,
+)
 from app.services import payments as payment_service
 
 router = APIRouter(prefix="/payments", tags=["payments"])
@@ -138,9 +144,33 @@ async def confirm_cash(
     )
 
 
+@router.post("/{payment_id}/cancel", response_model=PaymentOut)
+async def cancel_payment(
+    payment_id: UUID, auth: AuthDep, db: SessionDep
+) -> Payment:
+    """Cancel an unpaid intent so another method can be selected.
+
+    Customer-only, idempotent for an already-closed attempt, and never allowed
+    on captured/refund rows. Capture and cancellation share the booking lock,
+    so a concurrent capture cannot be silently cancelled.
+    """
+    payment = await db.get(Payment, payment_id)
+    if payment is None:
+        raise ApiError("not_found", "Payment not found", status_code=404)
+    payment = await payment_service.cancel_intent(
+        db, payment, customer_user_id=auth.user_id
+    )
+    await db.commit()
+    await db.refresh(payment)
+    return payment
+
+
 @router.post("/{payment_id}/confirm-qr", response_model=PaymentOut)
 async def confirm_qr(
-    payment_id: UUID, auth: AuthDep, db: SessionDep
+    payment_id: UUID,
+    payload: QrConfirmIn,
+    auth: AuthDep,
+    db: SessionDep,
 ) -> Payment:
     if "admin" not in auth.roles:
         raise ApiError("forbidden", "Admin only", status_code=403)
@@ -150,7 +180,11 @@ async def confirm_qr(
     return await _settle(
         db,
         payment_service.confirm_qr_admin(
-            db, payment, admin_user_id=auth.user_id
+            db,
+            payment,
+            admin_user_id=auth.user_id,
+            amount_paise=payload.amount_paise,
+            upi_reference=payload.upi_reference,
         ),
     )
 

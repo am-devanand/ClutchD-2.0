@@ -87,6 +87,50 @@ export function providerBookingRole(
   return null;
 }
 
+export type InvoiceAccess = "owner" | "member" | "unknown";
+
+/**
+ * Invoice rights come from the server-derived `can_invoice` field, never from
+ * a local role name and never from `/providers/me`. Missing or malformed
+ * capabilities fail closed: anything other than the literal `true` is no
+ * invoice access.
+ */
+export function invoiceAccess(
+  booking: Pick<Booking, "can_invoice"> | null | undefined,
+  providerRole: ProviderBookingRole,
+): InvoiceAccess {
+  if (providerRole === null) return "unknown";
+  if (booking?.can_invoice === true) return "owner";
+  return providerRole === "member" ? "member" : "unknown";
+}
+
+/** The safe boolean gate for rendering invoice/finalize controls. */
+export function canInvoiceBooking(
+  booking: Pick<Booking, "can_invoice"> | null | undefined,
+): boolean {
+  return booking?.can_invoice === true;
+}
+
+/** Only a trusted string owner id is displayed; anything else is unknown. */
+export function providerOwnerUserId(
+  booking: Pick<Booking, "provider_owner_user_id"> | null | undefined,
+): string | null {
+  const value = booking?.provider_owner_user_id;
+  return typeof value === "string" && value.trim().length > 0 ? value : null;
+}
+
+/**
+ * A provider party without the server capability must acknowledge the
+ * owner-only invoice rule before starting work. Owners whose capability is
+ * missing also fail closed, but they see the generic restricted message.
+ */
+export function requiresInvoiceAcknowledgement(
+  booking: Pick<Booking, "can_invoice"> | null | undefined,
+  providerRole: ProviderBookingRole,
+): boolean {
+  return providerRole !== null && booking?.can_invoice !== true;
+}
+
 export function canCustomerCancel(status: string | null | undefined): boolean {
   return status === "searching" || status === "assigned" || status === "en_route";
 }

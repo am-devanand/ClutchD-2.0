@@ -472,6 +472,67 @@ idempotent duplicate.
 
 ---
 
+## 2026-12-03 — Manual QR settlement reference (0003)
+
+### Changed
+
+- Added forward migration `0003_manual_qr_reference` after
+  `0002_payment_integrity`. It adds one nullable column,
+  `payments.manual_reference VARCHAR(120)`. It does not backfill, index,
+  constrain, rename or otherwise alter any existing column.
+- `services/payments.py`: an admin QR confirmation passes the verified bank/UPI
+  reference into `capture(..., manual_reference=...)`, which persists it only
+  for a non-gateway (manual) settlement. The settlement keeps
+  `confirmed_by="admin_qr"` and audit action `payment.qr_confirmed`.
+- A repeated QR confirmation with the same reference remains idempotent. A
+  different reference against an already-settled payment is recorded as a
+  `payment.manual_settlement_conflict` outbox event with reason
+  `duplicate_manual_settlement` and rejected with `409`; the original
+  reference is never overwritten.
+- The admin reconciliation payload exposes `manual_reference` next to the
+  gateway identifiers and reconciliation flags.
+- `manual_reference` is deliberately separate from `gateway_payment_id`.
+  Gateway refunds and reconciliation continue to use only the Razorpay
+  identifiers, so a bank/UPI reference can never be mistaken for, or used to
+  trigger, a gateway refund.
+
+### Why
+
+QR/UPI intents are settled by an admin after checking the transfer outside the
+application. Before `0003`, the verified reference had no durable field, so the
+only persisted settlement evidence was the generic status and audit row. Storing
+it separately from the gateway id keeps manual evidence available for review
+without weakening the rule that only a real gateway charge may drive a gateway
+refund.
+
+### Verified
+
+| Command | Result |
+| --- | --- |
+| `.venv/bin/ruff check app tests` | All checks passed |
+| `TEST_POSTGRES_URL=… REQUIRE_POSTGRES=1 .venv/bin/pytest -q tests/test_migrations_postgres.py tests/test_payments_postgres_concurrency.py` | 34 passed (8 migration, 26 concurrency) |
+| `TEST_POSTGRES_URL=… .venv/bin/pytest -q` | 157 passed, 0 skipped, 3 warnings |
+| `TEST_POSTGRES_URL=… make test` | API 157, domain 31, web 94 passed; 0 failed, 0 skipped |
+| `alembic upgrade head` on a fresh disposable PostgreSQL 16.4 + PostGIS 3.4.3 database | exit 0; stamp `0003_manual_qr_reference`; column is `character varying(120)` and nullable |
+| `alembic downgrade 0002_payment_integrity`, then `upgrade head` and `alembic check` | exit 0; only `manual_reference` removed, then restored; no drift |
+| `make lint`, `make secret-scan`, `make typecheck`, `make build` | exit 0 |
+| `git diff --check` | clean |
+
+The disposable PostgreSQL server used for these runs was created for this
+verification and has since been destroyed; it is not available to future
+sessions. Playwright checks run against mocked API responses, and no real
+Razorpay capture or refund was exercised.
+
+### Open
+
+- There is intentionally no uniqueness constraint on `manual_reference`.
+  Same-payment repeats are handled by the service; detecting the same UTR
+  across different payments still requires operator review.
+- Refunds are still not executed. This column is evidence only and must never
+  be used to issue a gateway refund.
+
+---
+
 ## Template for future entries
 
 ```

@@ -92,16 +92,29 @@ async def create_booking(
     return booking
 
 
+def _booking_out(
+    booking: Booking,
+    *,
+    can_invoice: bool,
+    provider_owner_user_id: UUID | None,
+) -> BookingOut:
+    payload = BookingOut.model_validate(booking)
+    payload.can_invoice = can_invoice
+    payload.provider_owner_user_id = provider_owner_user_id
+    return payload
+
+
 @router.get("/bookings", response_model=list[BookingOut])
 async def list_bookings(
     auth: AuthDep,
     db: SessionDep,
     as_role: str = Query(default="customer", pattern="^(customer|provider)$"),
     limit: int = Query(default=50, ge=1, le=100),
-) -> list[Booking]:
+) -> list[BookingOut]:
     query = select(Booking).order_by(Booking.created_at.desc()).limit(limit)
     if "admin" in auth.roles:
         result = await db.execute(query)
+        providers_by_id: dict[str, Provider] = {}
     elif as_role == "provider":
         provider_ids = await _my_provider_ids(db, auth.user_id)
         if not provider_ids:
@@ -109,18 +122,52 @@ async def list_bookings(
         result = await db.execute(
             query.where(Booking.provider_id.in_([UUID(item) for item in provider_ids]))
         )
+        provider_rows = await db.execute(
+            select(Provider).where(Provider.id.in_([UUID(item) for item in provider_ids]))
+        )
+        providers_by_id = {str(item.id): item for item in provider_rows.scalars()}
     else:
         result = await db.execute(query.where(Booking.customer_id == auth.user_id))
-    return list(result.scalars())
+        providers_by_id = {}
+
+    payloads: list[BookingOut] = []
+    for booking in result.scalars():
+        provider = (
+            providers_by_id.get(str(booking.provider_id))
+            if booking.provider_id is not None
+            else None
+        )
+        owner_user_id = provider.owner_user_id if provider is not None else None
+        payloads.append(
+            _booking_out(
+                booking,
+                can_invoice=(
+                    owner_user_id is not None
+                    and str(owner_user_id) == str(auth.user_id)
+                ),
+                provider_owner_user_id=owner_user_id,
+            )
+        )
+    return payloads
 
 
 @router.get("/bookings/{booking_id}", response_model=BookingOut)
 async def get_booking(
     booking_id: UUID, auth: AuthDep, db: SessionDep
-) -> Booking:
+) -> BookingOut:
     booking = await _load_booking(db, booking_id)
-    await _authorize_party(db, booking, auth)
-    return booking
+    provider = await _authorize_party(db, booking, auth)
+    can_invoice = (
+        provider is not None
+        and str(provider.owner_user_id) == str(auth.user_id)
+    )
+    return _booking_out(
+        booking,
+        can_invoice=can_invoice,
+        provider_owner_user_id=(
+            provider.owner_user_id if provider is not None else None
+        ),
+    )
 
 
 @router.get("/bookings/{booking_id}/events")

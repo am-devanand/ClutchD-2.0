@@ -39,6 +39,7 @@ export default function ResetPasswordPage() {
 
   function problemMessage(problem: ReturnType<typeof passwordProblem>): string | null {
     if (problem === "length") return t("auth.error.passwordLength");
+    if (problem === "tooLong") return t("auth.error.passwordMax");
     if (problem === "lower") return t("auth.error.lower");
     if (problem === "upper") return t("auth.error.upper");
     if (problem === "digit") return t("auth.error.digit");

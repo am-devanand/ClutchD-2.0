@@ -6,11 +6,15 @@ import {
   bookingAmountPaise,
   canCustomerCancel,
   canProviderCancel,
+  canInvoiceBooking,
   cancellationNotice,
+  invoiceAccess,
   isActiveBooking,
   isClosedBooking,
   isOfferExpired,
   providerBookingRole,
+  providerOwnerUserId,
+  requiresInvoiceAcknowledgement,
   vehicleLabel,
 } from "../src/lib/booking.ts";
 
@@ -102,4 +106,70 @@ test("cancellation rules mirror the server-side policy", () => {
   assert.equal(cancellationNotice("searching"), "searching");
   assert.equal(cancellationNotice("assigned"), "assigned");
   assert.equal(cancellationNotice("completed"), "none");
+});
+
+// ── M3: server-derived invoice capability ─────────────────────────────────
+
+test("invoice rights come only from the literal can_invoice true", () => {
+  assert.equal(canInvoiceBooking({ can_invoice: true }), true);
+  assert.equal(canInvoiceBooking({ can_invoice: false }), false);
+  assert.equal(canInvoiceBooking({}), false);
+  assert.equal(canInvoiceBooking(null), false);
+  // Malformed wire values fail closed rather than being coerced.
+  assert.equal(
+    canInvoiceBooking({ can_invoice: "true" as unknown as boolean }),
+    false,
+  );
+  assert.equal(
+    canInvoiceBooking({ can_invoice: 1 as unknown as boolean }),
+    false,
+  );
+});
+
+test("invoiceAccess distinguishes owner, member and unknown capability", () => {
+  assert.equal(invoiceAccess({ can_invoice: true }, "owner"), "owner");
+  assert.equal(invoiceAccess({ can_invoice: false }, "owner"), "unknown");
+  assert.equal(invoiceAccess({ can_invoice: false }, "member"), "member");
+  assert.equal(invoiceAccess({}, "member"), "member");
+  assert.equal(invoiceAccess({ can_invoice: true }, "member"), "owner");
+  assert.equal(invoiceAccess({ can_invoice: true }, null), "unknown");
+  assert.equal(invoiceAccess({ can_invoice: false }, null), "unknown");
+});
+
+test("a missing or malformed capability fails closed for owners", () => {
+  assert.equal(requiresInvoiceAcknowledgement({}, "owner"), true);
+  assert.equal(requiresInvoiceAcknowledgement({ can_invoice: false }, "owner"), true);
+  assert.equal(
+    requiresInvoiceAcknowledgement(
+      { can_invoice: "yes" as unknown as boolean },
+      "owner",
+    ),
+    true,
+  );
+  assert.equal(requiresInvoiceAcknowledgement({ can_invoice: true }, "owner"), false);
+  assert.equal(requiresInvoiceAcknowledgement({}, null), false);
+});
+
+test("members must acknowledge the owner-only rule before starting", () => {
+  assert.equal(requiresInvoiceAcknowledgement({ can_invoice: false }, "member"), true);
+  assert.equal(requiresInvoiceAcknowledgement({}, "member"), true);
+  assert.equal(
+    requiresInvoiceAcknowledgement({ can_invoice: true }, "member"),
+    false,
+  );
+});
+
+test("providerOwnerUserId accepts only a non-empty string", () => {
+  assert.equal(providerOwnerUserId({ provider_owner_user_id: "u1" }), "u1");
+  assert.equal(providerOwnerUserId({ provider_owner_user_id: "" }), null);
+  assert.equal(providerOwnerUserId({ provider_owner_user_id: "   " }), null);
+  assert.equal(providerOwnerUserId({ provider_owner_user_id: null }), null);
+  assert.equal(providerOwnerUserId({}), null);
+  assert.equal(providerOwnerUserId(null), null);
+  assert.equal(
+    providerOwnerUserId({
+      provider_owner_user_id: 42 as unknown as string,
+    }),
+    null,
+  );
 });

@@ -30,7 +30,10 @@ export default function GaragesPage() {
 function Garages() {
   const { t } = useI18n();
   const [items, setItems] = useState<ProviderMatch[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // Keep the raw failure, not a translated string. The message is produced
+  // during render so switching language updates an error that is already on
+  // screen without refetching or reloading the page.
+  const [error, setError] = useState<unknown | null>(null);
   const [coords, setCoords] = useState({ lat: DEFAULT_LAT, lon: DEFAULT_LON });
   const [locating, setLocating] = useState(false);
   const [locationNotice, setLocationNotice] = useState<string | null>(null);
@@ -43,9 +46,11 @@ function Garages() {
       );
       setItems(list);
     } catch (caught) {
-      setError(errorMessage(caught, t));
+      setError(caught);
     }
   }, []);
+
+  const errorText = error ? errorMessage(error, t) : null;
 
   useEffect(() => {
     void load(coords.lat, coords.lon);
@@ -96,10 +101,10 @@ function Garages() {
         </div>
       )}
 
-      {error && (
+      {errorText && (
         <div className="mt-6">
           <ErrorNotice
-            message={error}
+            message={errorText}
             onRetry={() => void load(coords.lat, coords.lon)}
             retryLabel={t("common.retry")}
           />

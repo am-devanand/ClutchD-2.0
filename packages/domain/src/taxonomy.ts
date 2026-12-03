@@ -21,6 +21,26 @@ const expertiseIndex = new Map<string, ExpertiseDefinition>(
   taxonomy.expertise.map((item) => [item.id, item]),
 );
 
+/**
+ * Canonical enum registries. Each helper below reads the same JSON so a new
+ * backend state cannot reach a screen without an English and Tamil label.
+ * Unknown ids deliberately fall back to the raw id rather than a known label,
+ * so an unmapped state is never silently mislabelled as a valid one.
+ */
+export type StatusKind = "booking" | "payment" | "kyc" | "provider";
+
+const enumRegistries = {
+  booking: taxonomy.booking_statuses,
+  payment: taxonomy.payment_statuses,
+  kyc: taxonomy.kyc_statuses,
+  provider: taxonomy.provider_statuses,
+} as const satisfies Record<StatusKind, readonly EnumDefinition[]>;
+
+export const fuelTypes: readonly EnumDefinition[] = taxonomy.fuel_types;
+export const transmissions: readonly EnumDefinition[] = taxonomy.transmissions;
+export const cancellationReasons: readonly EnumDefinition[] = taxonomy.cancellation_reasons;
+export const kycDocumentTypes: readonly EnumDefinition[] = taxonomy.kyc_document_types;
+
 const serviceIndex = new Map<string, ServiceDefinition & { category_id: string }>();
 for (const category of taxonomy.service_categories) {
   for (const service of category.services) {
@@ -99,11 +119,66 @@ export function transmissionLabel(id: string | null | undefined, locale: Locale 
 }
 
 export function urgencyLabel(id: string, locale: Locale = "en"): string {
-  const labels: Record<string, LocalizedLabel> = {
-    low: { en: "Low urgency", ta: "குறைந்த அவசரம்" },
-    medium: { en: "Medium urgency", ta: "நடுத்தர அவசரம்" },
-    high: { en: "High urgency", ta: "அதிக அவசரம்" },
-    critical: { en: "Critical urgency", ta: "மிக அவசரம்" },
-  };
-  return labelFor(labels[id] ? { label: labels[id] } : null, locale) || id;
+  return enumLabel(taxonomy.urgencies, id, locale);
+}
+
+export function kycDocumentTypeLabel(id: string, locale: Locale = "en"): string {
+  return enumLabel(taxonomy.kyc_document_types, id, locale);
+}
+
+export function kycStatusLabel(id: string, locale: Locale = "en"): string {
+  return enumLabel(taxonomy.kyc_statuses, id, locale);
+}
+
+export function paymentMethodLabel(id: string | null | undefined, locale: Locale = "en"): string {
+  if (!id) return "";
+  return enumLabel(taxonomy.payment_methods, id, locale);
+}
+
+export function paymentStatusLabel(id: string, locale: Locale = "en"): string {
+  return enumLabel(taxonomy.payment_statuses, id, locale);
+}
+
+export function paymentFailureReasonLabel(id: string, locale: Locale = "en"): string {
+  return enumLabel(taxonomy.payment_failure_reasons, id, locale);
+}
+
+export function cancellationReasonLabel(id: string, locale: Locale = "en"): string {
+  return enumLabel(taxonomy.cancellation_reasons, id, locale);
+}
+
+export function actorRoleLabel(id: string, locale: Locale = "en"): string {
+  return enumLabel(taxonomy.actor_roles, id, locale);
+}
+
+export function bookingEventTypeLabel(id: string, locale: Locale = "en"): string {
+  return enumLabel(taxonomy.booking_event_types, id, locale);
+}
+
+/**
+ * Known system notes are localised; a free-text note written by a person is
+ * returned unchanged because it is not an enum.
+ */
+export function bookingEventNoteLabel(note: string | null | undefined, locale: Locale = "en"): string {
+  if (!note) return "";
+  const match = taxonomy.booking_event_notes.find((item) => item.id === note);
+  return match ? labelFor(match, locale) : note;
+}
+
+export function outboxTopicLabel(id: string, locale: Locale = "en"): string {
+  return enumLabel(taxonomy.outbox_topics, id, locale);
+}
+
+/**
+ * Resolve a status for a known entity kind. The kind is required because ids
+ * such as ``cancelled`` and ``pending`` exist in more than one registry with
+ * (currently) different wording. An unknown id returns itself.
+ */
+export function statusLabel(
+  kind: StatusKind,
+  id: string | null | undefined,
+  locale: Locale = "en",
+): string {
+  if (!id) return "";
+  return enumLabel(enumRegistries[kind], id, locale);
 }

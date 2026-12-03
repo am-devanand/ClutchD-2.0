@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import {
   isPastDateTime,
@@ -64,4 +66,37 @@ test("passwordProblem mirrors the server policy in order", () => {
   assert.equal(passwordProblem("alllowercase1"), "upper");
   assert.equal(passwordProblem("NoDigitsHere"), "digit");
   assert.equal(passwordProblem("GoodPassw0rd"), null);
+});
+
+test("passwordProblem enforces the 128-character API maximum without truncating", () => {
+  const base = "Aa1";
+  const at = (length: number) => base + "x".repeat(length - base.length);
+  assert.equal(at(127).length, 127);
+  assert.equal(passwordProblem(at(127)), null);
+  assert.equal(at(128).length, 128);
+  assert.equal(passwordProblem(at(128)), null);
+  assert.equal(at(129).length, 129);
+  assert.equal(passwordProblem(at(129)), "tooLong");
+  // Length wins over composition, matching the server's validation order.
+  assert.equal(passwordProblem("a".repeat(129)), "tooLong");
+});
+
+test("registration and reset share the API policy and never truncate input", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const register = readFileSync(`${root}/src/app/register/page.tsx`, "utf8");
+  const reset = readFileSync(`${root}/src/app/reset/page.tsx`, "utf8");
+  assert.match(register, /passwordProblem/);
+  assert.match(reset, /passwordProblem/);
+  for (const [name, source] of [
+    ["register", register],
+    ["reset", reset],
+  ] as const) {
+    // `maxLength` would silently drop pasted characters instead of showing the
+    // "too long" message, so password inputs must rely on validation.
+    assert.doesNotMatch(
+      source,
+      /id="(?:password|reset-password|reset-confirm)"[\s\S]{0,300}?maxLength=/,
+      `${name} password input silently truncates with maxLength`,
+    );
+  }
 });

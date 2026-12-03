@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useVisibilityPolling } from "@/lib/polling";
 import { useParams } from "next/navigation";
 import type {
   Booking,
@@ -12,10 +13,17 @@ import type {
   Vehicle,
 } from "@clutchd/contracts";
 import {
+  actorRoleLabel,
+  bookingEventNoteLabel,
+  bookingEventTypeLabel,
   bookingStatusLabel,
+  cancellationReasons,
   getIssueTag,
   getService,
   labelFor,
+  paymentFailureReasonLabel,
+  paymentMethodLabel,
+  paymentStatusLabel,
   providerKindLabel,
   rupeesToPaise,
 } from "@clutchd/domain";
@@ -25,20 +33,31 @@ import { useI18n } from "@/lib/i18n";
 import {
   bookingAmountPaise,
   canCustomerCancel as customerMayCancel,
+  canInvoiceBooking,
   canProviderCancel as providerMayCancel,
   cancellationNotice,
+  invoiceAccess,
   isActiveBooking,
   providerBookingRole,
+  providerOwnerUserId,
+  requiresInvoiceAcknowledgement,
   vehicleLabel,
 } from "@/lib/booking";
 import {
   canOpenRazorpay,
   canSimulateCapture,
+  classifyPaymentError,
+  isActivePaymentAttempt,
   loadRazorpayScript,
+  paymentPlan,
+  paymentRecovery,
   razorpayCheckoutOptions,
+  shouldRefreshPaymentState,
+  switchPaymentMethod,
+  type PaymentMethod,
   type RazorpayOptions,
 } from "@/lib/payments";
-import { formatDateTime, formatDistance, formatKm, formatMoney, humanise } from "@/lib/format";
+import { formatDateTime, formatDistance, formatKm, formatMoney } from "@/lib/format";
 import { AuthGuard } from "@/components/auth-guard";
 import {
   Badge,
@@ -72,15 +91,6 @@ interface BookingEvent {
   created_at: string;
 }
 
-const CANCEL_REASONS = [
-  "changed_mind",
-  "found_other_provider",
-  "provider_too_late",
-  "price_too_high",
-  "emergency",
-  "other",
-] as const;
-
 export default function BookingDetailPage() {
   return (
     <AuthGuard>
@@ -108,9 +118,13 @@ function BookingDetail() {
   const [created, setCreated] = useState(false);
 
   const [showCancel, setShowCancel] = useState(false);
-  const [cancelReason, setCancelReason] = useState<(typeof CANCEL_REASONS)[number]>("changed_mind");
+  const [cancelReason, setCancelReason] = useState("changed_mind");
   const [invoiceRupees, setInvoiceRupees] = useState("");
   const [intent, setIntent] = useState<PaymentIntent | null>(null);
+  const [switchTarget, setSwitchTarget] = useState<PaymentMethod | null>(null);
+  const [memberAck, setMemberAck] = useState(false);
+  const restoredIntentFor = useRef<string | null>(null);
+  const paymentLock = useRef(false);
   const [rating, setRating] = useState(5);
   const [reviewComment, setReviewComment] = useState("");
   const [reviewed, setReviewed] = useState(false);
@@ -152,21 +166,21 @@ function BookingDetail() {
       // A background poll must never replace a usable page with an error.
       if (!silent) setError(errorMessage(caught, t));
     }
-  }, [id]);
+  }, [id, t]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
   // Poll while the booking is live. The WebSocket endpoint exists, but a
-  // short poll keeps this screen correct without a second auth path.
-  useEffect(() => {
-    if (!booking || !isActiveBooking(booking.status)) return;
-    const timer = window.setInterval(() => {
-      void load(true);
-    }, 10_000);
-    return () => window.clearInterval(timer);
-  }, [booking, load]);
+  // short poll keeps this screen correct without a second auth path. The shared
+  // poller skips hidden tabs, refreshes on re-focus, de-duplicates overlapping
+  // ticks and cleans up its interval/listener on unmount.
+  useVisibilityPolling(
+    () => load(true),
+    10_000,
+    Boolean(booking && isActiveBooking(booking.status)),
+  );
 
   const isCustomer = Boolean(booking && user && booking.customer_id === user.id);
   const myProvider = useMemo(
@@ -183,19 +197,86 @@ function BookingDetail() {
       ),
     [booking?.id, booking?.provider_id, myProviders, providerBookings],
   );
-  const isProvider = providerRole === "owner";
   const isProviderParty = providerRole !== null;
-  const isProviderMember = providerRole === "member";
   const isAdmin = Boolean(user?.roles?.includes("admin"));
+  // Invoice rights are server-derived. A missing/malformed capability fails
+  // closed regardless of any local role or `/providers/me` lookup.
+  const invoiceRight = invoiceAccess(booking, providerRole);
+  const canInvoice = canInvoiceBooking(booking);
+  const ownerUserId = providerOwnerUserId(booking);
+  const needsInvoiceAck = requiresInvoiceAcknowledgement(booking, providerRole);
 
-  const activePayment = useMemo(
-    () => payments.find((payment) => payment.status === "captured") ?? payments[0] ?? null,
-    [payments],
-  );
+  const recovery = useMemo(() => paymentRecovery(payments), [payments]);
+  const captured = recovery.kind === "paid" ? recovery.payment : null;
+  const reconciliation = recovery.kind === "reconciliation" ? recovery.payment : null;
+  const activeAttempt = recovery.kind === "active" ? recovery.payment : null;
   const pendingCash = useMemo(
-    () => payments.find((payment) => payment.method === "cash" && payment.status !== "captured") ?? null,
+    () =>
+      payments.find(
+        (payment) => payment.method === "cash" && isActivePaymentAttempt(payment),
+      ) ?? null,
     [payments],
   );
+
+  // A page reload must not look like "nothing has been paid yet". When the
+  // server reports an active attempt, reopen that same intent through the
+  // documented create endpoint: while it is active the API returns the stored
+  // order/key instead of minting a second Razorpay order.
+  useEffect(() => {
+    if (!isCustomer || !booking || booking.status !== "payment_pending") return;
+    if (!activeAttempt) return;
+    const key = `${activeAttempt.id}:${activeAttempt.method}:${activeAttempt.amount_paise}`;
+    if (restoredIntentFor.current === key) return;
+    restoredIntentFor.current = key;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const resumed = await api.post<PaymentIntent>(
+          `/api/v1/payments/bookings/${id}`,
+          { method: activeAttempt.method },
+        );
+        if (!cancelled) setIntent(resumed);
+      } catch (caught) {
+        if (cancelled) return;
+        const kind = classifyPaymentError(isApiError(caught) ? caught : null);
+        setNotice(
+          shouldRefreshPaymentState(kind)
+            ? t("booking.pay.resumeFailed")
+            : errorMessage(caught, t),
+        );
+        if (shouldRefreshPaymentState(kind)) await load(true);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isCustomer,
+    booking?.id,
+    booking?.status,
+    activeAttempt?.id,
+    activeAttempt?.method,
+    activeAttempt?.amount_paise,
+    id,
+    load,
+    t,
+  ]);
+
+  // Once the authoritative state leaves the active attempt, drop stale local
+  // panels so a captured/cancelled row is never shown with payment controls.
+  useEffect(() => {
+    if (!activeAttempt) {
+      setIntent(null);
+      setSwitchTarget(null);
+    }
+  }, [activeAttempt]);
+
+  // The acknowledgement is per job, not per session.
+  useEffect(() => {
+    setMemberAck(false);
+  }, [booking?.id]);
 
   async function run(key: string, action: () => Promise<void>) {
     setBusy(key);
@@ -230,6 +311,10 @@ function BookingDetail() {
 
   function finalize() {
     return run("finalize", async () => {
+      // The server is authoritative; this guard only avoids a pointless call.
+      if (!canInvoice) {
+        throw new Error(t("booking.invoice.ownerOnly"));
+      }
       const rupees = Number(invoiceRupees);
       if (!Number.isFinite(rupees) || rupees <= 0) {
         throw new Error(t("booking.error.invoiceAmount"));
@@ -249,14 +334,20 @@ function BookingDetail() {
     });
   }
 
-  function openRazorpayCheckout(current: PaymentIntent): boolean {
+  function openRazorpayCheckout(
+    current: PaymentIntent,
+    onDismiss?: () => void,
+  ): boolean {
     const options = razorpayCheckoutOptions(current, {
       name: "ClutchD",
       description: t("booking.pay"),
       onSuccess: () => {
+        // The gateway callback is only a hint. The server/webhook remains the
+        // authority, so re-read the booking and payment state.
         setNotice(t("booking.pay.submitted"));
         void load(true);
       },
+      onDismiss,
     });
     if (!options) return false;
     const gateway = (
@@ -269,32 +360,186 @@ function BookingDetail() {
     return true;
   }
 
-  function startPayment(method: "razorpay" | "cash" | "qr") {
-    return run(`pay:${method}`, async () => {
-      // A fresh key per attempt. The server still collapses repeated clicks
-      // onto the single active intent and rejects a key reused differently.
-      const idempotencyKey =
-        typeof crypto !== "undefined" && "randomUUID" in crypto
-          ? crypto.randomUUID()
-          : `web-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-      const result = await api.post<PaymentIntent>(
-        `/api/v1/payments/bookings/${id}`,
-        { method },
-        { "Idempotency-Key": idempotencyKey },
-      );
-      setIntent(result);
-      if (canOpenRazorpay(result)) {
-        const loaded = await loadRazorpayScript();
-        if (!loaded || !openRazorpayCheckout(result)) {
-          setNotice(t("booking.pay.failed"));
-        }
-      } else if (result.method === "razorpay" && !canSimulateCapture(result)) {
-        // Fake gateway without the explicit test flag: never pretend a payment
-        // succeeded, and tell the customer which methods are real.
-        setNotice(t("booking.pay.notConfigured"));
-      }
-      await load(true);
+  function openResumedCheckout(current: PaymentIntent) {
+    if (!canOpenRazorpay(current)) return false;
+    const opened = openRazorpayCheckout(current, () => {
+      // Dismissing leaves the server-side intent active; it is resumable.
+      setNotice(t("booking.pay.dismissed"));
+      void load(true);
     });
+    if (!opened) setNotice(t("booking.pay.failed"));
+    return opened;
+  }
+
+  function idempotencyKey(): string {
+    return typeof crypto !== "undefined" && "randomUUID" in crypto
+      ? crypto.randomUUID()
+      : `web-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  }
+
+  async function createIntent(method: PaymentMethod): Promise<PaymentIntent> {
+    const result = await api.post<PaymentIntent>(
+      `/api/v1/payments/bookings/${id}`,
+      { method },
+      { "Idempotency-Key": idempotencyKey() },
+    );
+    restoredIntentFor.current = `${result.payment_id}:${result.method}:${result.amount_paise}`;
+    setIntent(result);
+    setSwitchTarget(null);
+
+    if (canOpenRazorpay(result)) {
+      const loaded = await loadRazorpayScript();
+      if (!loaded) {
+        setNotice(t("booking.pay.failed"));
+      } else {
+        openResumedCheckout(result);
+      }
+    } else if (result.method === "razorpay" && !canSimulateCapture(result)) {
+      // Fake gateway without the explicit test flag: never pretend a payment
+      // succeeded, and tell the customer which methods are real.
+      setNotice(t("booking.pay.notConfigured"));
+    }
+    await load(true);
+    return result;
+  }
+
+  /**
+   * Reopen the existing intent through the documented create route. While an
+   * attempt is active the API returns the stored order/key (verified by
+   * `test_pending_intent_is_reused_after_reload`), so this never mints a
+   * duplicate Razorpay order.
+   */
+  async function resumeActiveAttempt(payment: Payment) {
+    const resumed = await api.post<PaymentIntent>(
+      `/api/v1/payments/bookings/${id}`,
+      { method: payment.method },
+    );
+    restoredIntentFor.current = `${resumed.payment_id}:${resumed.method}:${resumed.amount_paise}`;
+    setIntent(resumed);
+    if (resumed.method === "razorpay" && canOpenRazorpay(resumed)) {
+      const loaded = await loadRazorpayScript();
+      if (!loaded) setNotice(t("booking.pay.failed"));
+      else openResumedCheckout(resumed);
+    }
+    await load(true);
+  }
+
+  function withPaymentLock(action: () => Promise<void>) {
+    return async () => {
+      if (paymentLock.current) return;
+      paymentLock.current = true;
+      try {
+        await action();
+      } finally {
+        paymentLock.current = false;
+      }
+    };
+  }
+
+  function startPayment(method: PaymentMethod) {
+    if (paymentLock.current) return;
+    const plan = paymentPlan(payments, method);
+    if (plan.kind === "paid") {
+      setNotice(t("booking.pay.alreadyPaidFocus"));
+      void load(true);
+      return;
+    }
+    if (plan.kind === "reconciliation") {
+      setNotice(t("booking.pay.reconciliationBody"));
+      void load(true);
+      return;
+    }
+    if (plan.kind === "switch") {
+      // Never create the replacement before the existing attempt is closed.
+      setSwitchTarget(method);
+      return;
+    }
+    const action: () => Promise<void> =
+      plan.kind === "resume"
+        ? () => resumeActiveAttempt(plan.payment)
+        : () => createIntent(method).then(() => undefined);
+    return run(`pay:${method}`, withPaymentLock(action));
+  }
+
+  function continueExisting() {
+    if (paymentLock.current) return;
+    if (!activeAttempt) {
+      if (intent) {
+        if (intent.method === "razorpay") openResumedCheckout(intent);
+        return;
+      }
+      void load(true);
+      return;
+    }
+    return run("pay:resume", withPaymentLock(() => resumeActiveAttempt(activeAttempt)));
+  }
+
+  function confirmSwitch() {
+    if (!switchTarget || paymentLock.current) return;
+    const target = switchTarget;
+    const paymentId = activeAttempt?.id ?? intent?.payment_id ?? null;
+    if (!paymentId) {
+      setSwitchTarget(null);
+      void load(true);
+      return;
+    }
+
+    return run(
+      "pay:switch",
+      withPaymentLock(async () => {
+        const outcome = await switchPaymentMethod({
+          method: target,
+          cancel: () => api.post<Payment>(`/api/v1/payments/${paymentId}/cancel`),
+          refresh: async () => {
+            const fresh = await api.get<Payment[]>(`/api/v1/payments/bookings/${id}`);
+            setPayments(fresh);
+            return fresh;
+          },
+          create: createIntent,
+        });
+
+        if (outcome.kind === "cancel_failed") {
+          setSwitchTarget(null);
+          setIntent(null);
+          if (
+            outcome.errorKind === "already_paid" ||
+            outcome.errorKind === "closed" ||
+            outcome.errorKind === "not_found"
+          ) {
+            // Captured or already closed: never create the replacement.
+            setNotice(
+              outcome.errorKind === "already_paid"
+                ? t("booking.pay.reconciliationBody")
+                : t("booking.pay.switchFailed"),
+            );
+            await load(true);
+            return;
+          }
+          throw outcome.error;
+        }
+
+        setIntent(null);
+        setSwitchTarget(null);
+        restoredIntentFor.current = null;
+
+        if (outcome.kind === "blocked") {
+          setNotice(
+            outcome.reason === "captured"
+              ? t("booking.pay.alreadyPaidFocus")
+              : t("booking.pay.reconciliationBody"),
+          );
+          await load(true);
+          return;
+        }
+
+        await load(true);
+        setNotice(
+          t("booking.pay.switchDone", {
+            method: paymentMethodLabel(target, locale),
+          }),
+        );
+      }),
+    );
   }
 
   function captureTestPayment() {
@@ -365,6 +610,8 @@ function BookingDetail() {
   const amountPaise = bookingAmountPaise(booking);
   const vehicle = vehicleLabel(vehicles, booking.vehicle_id);
   const cancelHint = cancellationNotice(booking.status);
+  const currentMethod = intent?.method ?? activeAttempt?.method ?? null;
+  const currentAttempt = intent ?? null;
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6 sm:py-14">
@@ -465,11 +712,14 @@ function BookingDetail() {
                   <span className="absolute left-[4.5px] top-3 h-full w-px bg-line last:hidden" aria-hidden />
                   <div className="min-w-0">
                     <p className="text-sm font-semibold">
-                      {event.to_status ? bookingStatusLabel(event.to_status, locale) : humanise(event.event_type)}
+                      {event.to_status
+                        ? bookingStatusLabel(event.to_status, locale)
+                        : bookingEventTypeLabel(event.event_type, locale)}
                     </p>
                     <p className="text-xs text-ink-faint">
-                      {formatDateTime(event.created_at, locale === "ta" ? "ta-IN" : "en-IN")} · {event.actor_role}
-                      {event.note ? ` · ${event.note}` : ""}
+                      {formatDateTime(event.created_at, locale === "ta" ? "ta-IN" : "en-IN")} ·{" "}
+                      {actorRoleLabel(event.actor_role, locale)}
+                      {event.note ? ` · ${bookingEventNoteLabel(event.note, locale)}` : ""}
                     </p>
                   </div>
                 </li>
@@ -533,42 +783,126 @@ function BookingDetail() {
           )}
 
           {/* Payment */}
-          {(awaitingPayment || activePayment) && (
+          {(awaitingPayment || captured || reconciliation) && (
             <Card className="p-5">
               <h2 className="text-lg">{t("booking.pay")}</h2>
-              {activePayment?.status === "captured" ? (
+              {captured ? (
                 <div className="mt-3 space-y-2 text-sm">
                   <Badge tone="success"><CheckIcon className="size-3" /> {t("booking.paid")}</Badge>
                   <p className="text-ink-soft">
-                    {formatMoney(activePayment.amount_paise)} · {humanise(activePayment.method)}
+                    {formatMoney(captured.amount_paise)} · {paymentMethodLabel(captured.method, locale)}
                   </p>
-                  {activePayment.gateway_payment_id && (
-                    <p className="break-all text-xs text-ink-faint">Ref: {activePayment.gateway_payment_id}</p>
+                  <p className="text-xs text-ink-faint">
+                    {paymentStatusLabel(captured.status, locale)}
+                  </p>
+                  {captured.gateway_payment_id && (
+                    <p className="break-all text-xs text-ink-faint">
+                      {t("booking.pay.gatewayRef")}: {captured.gateway_payment_id}
+                    </p>
                   )}
+                  {captured.manual_reference && (
+                    <p className="break-all text-xs text-ink-faint">
+                      {t("admin.reconciliation.manualReference")}: {captured.manual_reference}
+                    </p>
+                  )}
+                </div>
+              ) : reconciliation ? (
+                <div className="mt-3 space-y-3 text-sm">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusBadge
+                      status={reconciliation.status}
+                      label={paymentStatusLabel(reconciliation.status, locale)}
+                    />
+                    {reconciliation.manual_reconciliation_required && (
+                      <Badge tone="warning">{t("booking.pay.manualReview")}</Badge>
+                    )}
+                  </div>
+                  <p className="text-base font-semibold">
+                    {recovery.kind === "reconciliation" && recovery.lateCapture
+                      ? t("booking.pay.lateCaptureTitle")
+                      : t("booking.pay.reconciliationTitle")}
+                  </p>
+                  <p className="rounded-xl border border-[#c9973c]/35 bg-[#f6e9cd] px-3 py-2 text-xs leading-relaxed text-[#7a5410]">
+                    {recovery.kind === "reconciliation" && recovery.lateCapture
+                      ? t("booking.pay.lateCaptureBody")
+                      : reconciliation.status === "refunded"
+                        ? t("booking.pay.refundedBody")
+                        : t("booking.pay.refundPendingBody")}
+                  </p>
+                  <dl className="grid gap-x-4 gap-y-2 text-xs sm:grid-cols-2">
+                    <div>
+                      <dt className="text-ink-faint">{t("booking.pay.attemptRef")}</dt>
+                      <dd className="mt-0.5 break-all font-mono">{reconciliation.id}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-ink-faint">{t("booking.pay.status")}</dt>
+                      <dd className="mt-0.5">{paymentMethodLabel(reconciliation.method, locale)} · {formatMoney(reconciliation.amount_paise)}</dd>
+                    </div>
+                    {reconciliation.gateway_payment_id && (
+                      <div>
+                        <dt className="text-ink-faint">{t("booking.pay.gatewayRef")}</dt>
+                        <dd className="mt-0.5 break-all font-mono">{reconciliation.gateway_payment_id}</dd>
+                      </div>
+                    )}
+                    {reconciliation.failure_reason && (
+                      <div>
+                        <dt className="text-ink-faint">{t("admin.table.reason")}</dt>
+                        <dd className="mt-0.5">{paymentFailureReasonLabel(reconciliation.failure_reason, locale)}</dd>
+                      </div>
+                    )}
+                    {reconciliation.manual_reference && (
+                      <div>
+                        <dt className="text-ink-faint">{t("admin.reconciliation.manualReference")}</dt>
+                        <dd className="mt-0.5 break-all font-mono">{reconciliation.manual_reference}</dd>
+                      </div>
+                    )}
+                  </dl>
+                  <Button
+                    variant="secondary"
+                    className="w-full"
+                    onClick={() => void run("refresh-payment", () => load(true))}
+                    loading={busy === "refresh-payment"}
+                  >
+                    {t("booking.pay.reconciliationRefresh")}
+                  </Button>
                 </div>
               ) : awaitingPayment && isCustomer ? (
                 <div className="mt-3 space-y-3">
-                  {intent ? (
+                  {currentMethod ? (
                     <div className="space-y-3 rounded-xl border border-line bg-paper px-4 py-3 text-sm">
-                      <div className="flex items-center justify-between">
-                        <span className="capitalize">{humanise(intent.method)}</span>
-                        <span className="font-semibold">{formatMoney(intent.amount_paise)}</span>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold">{paymentMethodLabel(currentMethod, locale)}</span>
+                        <span className="font-semibold">
+                          {formatMoney(currentAttempt?.amount_paise ?? activeAttempt?.amount_paise ?? booking.total_paise)}
+                        </span>
                       </div>
-                      {intent.method === "razorpay" && intent.razorpay_key_id && (
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-ink-faint">
+                        <StatusBadge
+                          status={currentAttempt?.status ?? activeAttempt?.status ?? "created"}
+                          label={paymentStatusLabel(currentAttempt?.status ?? activeAttempt?.status ?? "created", locale)}
+                        />
+                        <span>{t("booking.pay.existing")}</span>
+                      </div>
+                      <p className="text-xs leading-relaxed text-ink-soft">
+                        {t("booking.pay.restoredBody", {
+                          method: paymentMethodLabel(currentMethod, locale),
+                        })}
+                      </p>
+
+                      {currentMethod === "razorpay" && currentAttempt?.razorpay_key_id && (
                         <>
                           <p className="text-xs text-ink-soft">{t("booking.pay.razorpayHint")}</p>
                           <Button
                             variant="teal"
                             className="w-full"
-                            onClick={() => {
-                              if (!openRazorpayCheckout(intent)) setNotice(t("booking.pay.failed"));
-                            }}
+                            onClick={() => openResumedCheckout(currentAttempt)}
+                            disabled={busy !== null}
                           >
-                            {t("booking.pay.razorpay")}
+                            {t("booking.pay.continueRazorpay")}
                           </Button>
                         </>
                       )}
-                      {intent.method === "razorpay" && !intent.razorpay_key_id && canSimulateCapture(intent) && (
+                      {currentMethod === "razorpay" && currentAttempt && !currentAttempt.razorpay_key_id && canSimulateCapture(currentAttempt) && (
                         <>
                           <Badge tone="warning">{t("booking.pay.testMode")}</Badge>
                           <Button onClick={captureTestPayment} loading={busy === "capture"} className="w-full">
@@ -576,32 +910,125 @@ function BookingDetail() {
                           </Button>
                         </>
                       )}
-                      {intent.method === "razorpay" && !intent.razorpay_key_id && !canSimulateCapture(intent) && (
-                        <p className="text-xs text-ink-soft">{t("booking.pay.notConfigured")}</p>
-                      )}
-                      {intent.method === "qr" && intent.upi_uri && (
+                      {currentMethod === "razorpay" && (!currentAttempt || (!currentAttempt.razorpay_key_id && !canSimulateCapture(currentAttempt))) && (
                         <>
-                          <a href={intent.upi_uri} className="block break-all rounded-lg bg-teal-soft px-3 py-2 text-xs text-teal underline">
-                            {intent.upi_uri}
-                          </a>
+                          {currentAttempt && (
+                            <p className="text-xs text-ink-soft">{t("booking.pay.notConfigured")}</p>
+                          )}
+                          <Button
+                            variant="teal"
+                            className="w-full"
+                            onClick={continueExisting}
+                            loading={busy === "pay:resume"}
+                            disabled={busy !== null}
+                          >
+                            {t("booking.pay.continue")}
+                          </Button>
+                        </>
+                      )}
+                      {currentMethod === "qr" && (
+                        <>
+                          {currentAttempt?.upi_uri ? (
+                            <a href={currentAttempt.upi_uri} className="block break-all rounded-lg bg-teal-soft px-3 py-2 text-xs text-teal underline">
+                              {currentAttempt.upi_uri}
+                            </a>
+                          ) : (
+                            <Button
+                              variant="teal"
+                              className="w-full"
+                              onClick={continueExisting}
+                              loading={busy === "pay:resume"}
+                              disabled={busy !== null}
+                            >
+                              {t("booking.pay.continue")}
+                            </Button>
+                          )}
                           <p className="text-xs text-ink-soft">{t("booking.pay.qrHint")}</p>
                         </>
                       )}
-                      {intent.method === "cash" && (
-                        <p className="text-xs text-ink-soft">{t("booking.pay.cashHint")}</p>
+                      {currentMethod === "cash" && (
+                        <p className="text-xs text-ink-soft">{t("booking.pay.awaitingProviderCash")}</p>
+                      )}
+
+                      {switchTarget ? (
+                        <div className="rounded-xl border border-terracotta/30 bg-[#f9e6dc] px-3 py-3 text-xs text-terracotta-dark">
+                          <p className="font-semibold">{t("booking.pay.switchTitle")}</p>
+                          <p className="mt-1 leading-relaxed">
+                            {t("booking.pay.switchBody", {
+                              method: paymentMethodLabel(currentMethod, locale),
+                              target: paymentMethodLabel(switchTarget, locale),
+                            })}
+                          </p>
+                          <div className="mt-3 flex flex-wrap gap-2">
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              onClick={confirmSwitch}
+                              loading={busy === "pay:switch"}
+                              disabled={busy !== null}
+                            >
+                              {t("booking.pay.switchConfirm", {
+                                method: paymentMethodLabel(switchTarget, locale),
+                              })}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => setSwitchTarget(null)}
+                              disabled={busy !== null}
+                            >
+                              {t("common.cancel")}
+                            </Button>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <p className="text-xs font-semibold text-ink-soft">{t("booking.pay.changeMethod")}</p>
+                          <div className="grid gap-2">
+                            {(["razorpay", "cash", "qr"] as const)
+                              .filter((method) => method !== currentMethod)
+                              .map((method) => (
+                                <Button
+                                  key={method}
+                                  variant="secondary"
+                                  size="sm"
+                                  onClick={() => startPayment(method)}
+                                  loading={busy === `pay:${method}`}
+                                  disabled={busy !== null}
+                                >
+                                  {paymentMethodLabel(method, locale)}
+                                </Button>
+                              ))}
+                          </div>
+                        </>
                       )}
                     </div>
                   ) : (
                     <>
                       <p className="text-xs text-ink-soft">{t("booking.payNote")}</p>
                       <div className="grid gap-2">
-                        <Button variant="teal" onClick={() => startPayment("razorpay")} loading={busy === "pay:razorpay"}>
+                        <Button
+                          variant="teal"
+                          onClick={() => startPayment("razorpay")}
+                          loading={busy === "pay:razorpay"}
+                          disabled={busy !== null}
+                        >
                           {t("booking.pay.razorpay")}
                         </Button>
-                        <Button variant="secondary" onClick={() => startPayment("cash")} loading={busy === "pay:cash"}>
+                        <Button
+                          variant="secondary"
+                          onClick={() => startPayment("cash")}
+                          loading={busy === "pay:cash"}
+                          disabled={busy !== null}
+                        >
                           {t("booking.pay.cash")}
                         </Button>
-                        <Button variant="secondary" onClick={() => startPayment("qr")} loading={busy === "pay:qr"}>
+                        <Button
+                          variant="secondary"
+                          onClick={() => startPayment("qr")}
+                          loading={busy === "pay:qr"}
+                          disabled={busy !== null}
+                        >
                           {t("booking.pay.qr")}
                         </Button>
                       </div>
@@ -635,10 +1062,10 @@ function BookingDetail() {
                       <Select
                         id="cancel_reason"
                         value={cancelReason}
-                        onChange={(event) => setCancelReason(event.target.value as typeof cancelReason)}
+                        onChange={(event) => setCancelReason(event.target.value)}
                       >
-                        {CANCEL_REASONS.map((reason) => (
-                          <option key={reason} value={reason}>{humanise(reason)}</option>
+                        {cancellationReasons.map((reason) => (
+                          <option key={reason.id} value={reason.id}>{labelFor(reason, locale)}</option>
                         ))}
                       </Select>
                     </Field>
@@ -707,23 +1134,70 @@ function BookingDetail() {
             <Card className="p-5">
               <h2 className="text-lg">{t("provider.jobs")}</h2>
               <p className="mt-1 text-xs text-ink-faint">{provider?.display_name ?? myProvider?.display_name}</p>
-              {isProviderMember && (
-                <p className="mt-2 rounded-lg border border-teal/25 bg-teal-soft px-3 py-2 text-xs leading-relaxed text-teal">
-                  {t("booking.provider.member")}
-                </p>
+
+              {needsInvoiceAck && ["assigned", "en_route"].includes(booking.status) && (
+                <div
+                  role="alert"
+                  className="mt-2 rounded-xl border border-[#c9973c]/40 bg-[#f6e9cd] px-3 py-3 text-xs leading-relaxed text-[#7a5410]"
+                >
+                  <p className="text-sm font-semibold">
+                    {invoiceRight === "member"
+                      ? t("provider.member.invoiceTitle")
+                      : t("provider.member.restrictedTitle")}
+                  </p>
+                  <p className="mt-1">
+                    {invoiceRight === "member"
+                      ? t("provider.member.invoiceBody")
+                      : t("provider.member.restrictedBody")}
+                  </p>
+                  {invoiceRight === "member" && (
+                    <p className="mt-2 font-medium">
+                      {ownerUserId
+                        ? t("provider.member.ownerLabel", { owner: ownerUserId })
+                        : t("provider.member.unknownOwner")}
+                    </p>
+                  )}
+                  <label className="mt-2 flex items-start gap-2 font-medium">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 size-4 accent-[#7a5410]"
+                      checked={memberAck}
+                      onChange={(event) => setMemberAck(event.target.checked)}
+                    />
+                    <span>{t("provider.member.invoiceAcknowledge")}</span>
+                  </label>
+                  {!memberAck && (
+                    <p className="mt-1 text-[#9a3f22]">
+                      {t("provider.member.invoiceAckRequired")}
+                    </p>
+                  )}
+                </div>
               )}
+
               <div className="mt-3 space-y-2">
                 {booking.status === "assigned" && (
-                  <Button variant="teal" className="w-full" onClick={() => transition("en_route")} loading={busy === "status:en_route"}>
+                  <Button
+                    variant="teal"
+                    className="w-full"
+                    onClick={() => transition("en_route")}
+                    loading={busy === "status:en_route"}
+                    disabled={needsInvoiceAck && !memberAck}
+                  >
                     {t("provider.start")}
                   </Button>
                 )}
                 {booking.status === "en_route" && (
-                  <Button variant="teal" className="w-full" onClick={() => transition("in_progress")} loading={busy === "status:in_progress"}>
+                  <Button
+                    variant="teal"
+                    className="w-full"
+                    onClick={() => transition("in_progress")}
+                    loading={busy === "status:in_progress"}
+                    disabled={needsInvoiceAck && !memberAck}
+                  >
                     {t("provider.beginWork")}
                   </Button>
                 )}
-                {booking.status === "in_progress" && isProvider && (
+                {booking.status === "in_progress" && canInvoice && (
                   <div className="space-y-3 rounded-xl border border-line bg-paper px-4 py-3">
                     <Field label={t("provider.invoiceAmount")} htmlFor="invoice">
                       <Input id="invoice" type="number" min={1} step="1" value={invoiceRupees} onChange={(event) => setInvoiceRupees(event.target.value)} placeholder="2500" />
@@ -734,9 +1208,11 @@ function BookingDetail() {
                     </Button>
                   </div>
                 )}
-                {booking.status === "in_progress" && isProviderMember && (
+                {booking.status === "in_progress" && !canInvoice && (
                   <p className="rounded-xl border border-line bg-paper px-4 py-3 text-xs leading-relaxed text-ink-soft">
-                    {t("booking.invoice.ownerOnly")}
+                    {invoiceRight === "member"
+                      ? t("booking.invoice.ownerOnly")
+                      : t("provider.member.restrictedBody")}
                   </p>
                 )}
                 {awaitingPayment && pendingCash && (

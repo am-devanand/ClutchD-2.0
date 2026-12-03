@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useSession } from "@/lib/session";
 import { useI18n } from "@/lib/i18n";
 import { errorMessage } from "@/lib/api";
+import { passwordProblem } from "@/lib/validation";
 import { Button, Field, Input } from "@/components/ui";
 import { ArrowIcon, CheckIcon, GarageIcon } from "@/components/icons";
 
@@ -28,10 +29,12 @@ export default function RegisterPage() {
   function validate(): string | null {
     if (fullName.trim().length < 2) return t("auth.error.name");
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) return t("auth.error.email");
-    if (password.length < 10) return t("auth.error.passwordLength");
-    if (!/[a-z]/.test(password)) return t("auth.error.lower");
-    if (!/[A-Z]/.test(password)) return t("auth.error.upper");
-    if (!/\d/.test(password)) return t("auth.error.digit");
+    const policyProblem = passwordProblem(password);
+    if (policyProblem === "length") return t("auth.error.passwordLength");
+    if (policyProblem === "tooLong") return t("auth.error.passwordMax");
+    if (policyProblem === "lower") return t("auth.error.lower");
+    if (policyProblem === "upper") return t("auth.error.upper");
+    if (policyProblem === "digit") return t("auth.error.digit");
     return null;
   }
 

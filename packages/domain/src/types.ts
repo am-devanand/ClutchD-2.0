@@ -53,6 +53,17 @@ export interface Taxonomy {
   booking_statuses: EnumDefinition[];
   fuel_types: EnumDefinition[];
   transmissions: EnumDefinition[];
+  urgencies: EnumDefinition[];
+  kyc_document_types: EnumDefinition[];
+  kyc_statuses: EnumDefinition[];
+  payment_methods: EnumDefinition[];
+  payment_statuses: EnumDefinition[];
+  payment_failure_reasons: EnumDefinition[];
+  cancellation_reasons: EnumDefinition[];
+  actor_roles: EnumDefinition[];
+  booking_event_types: EnumDefinition[];
+  booking_event_notes: EnumDefinition[];
+  outbox_topics: EnumDefinition[];
   expertise: ExpertiseDefinition[];
   issue_tags: IssueTagDefinition[];
   service_categories: ServiceCategoryDefinition[];

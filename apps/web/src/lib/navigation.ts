@@ -17,3 +17,12 @@ export function canAccessAdmin(user: Pick<User, "roles"> | null | undefined): bo
 export function canOpenProviderConsole(user: Pick<User, "roles"> | null | undefined): boolean {
   return Boolean(user);
 }
+
+/**
+ * A nav item stays active for its own page and any nested route, but not for a
+ * sibling whose href merely shares a prefix (for example `/garage` must not
+ * highlight while `/garages` is open).
+ */
+export function isActiveNav(pathname: string, href: string): boolean {
+  return pathname === href || pathname.startsWith(`${href}/`);
+}

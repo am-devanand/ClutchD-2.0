@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
 import { humanise, statusTone, type Tone } from "@/lib/format";
+import { statusLabel, type Locale, type StatusKind } from "@clutchd/domain";
 
 const buttonBase =
   "inline-flex items-center justify-center gap-2 rounded-full font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-55";
@@ -168,14 +169,25 @@ export function Badge({
 export function StatusBadge({
   status,
   label,
+  kind,
+  locale = "en",
 }: {
   status: string | null | undefined;
+  /** Already-localised label. Takes precedence over ``kind``. */
   label?: string;
+  /** Registry to resolve ``status`` from when no explicit label is supplied. */
+  kind?: StatusKind;
+  locale?: Locale;
 }) {
+  const text =
+    label ??
+    (kind
+      ? statusLabel(kind, status, locale)
+      : humanise(status));
   return (
     <Badge tone={statusTone(status)}>
       <span className="size-1.5 rounded-full bg-current" aria-hidden />
-      {label ?? humanise(status)}
+      {text || "—"}
     </Badge>
   );
 }

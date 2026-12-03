@@ -74,6 +74,8 @@ async def payment_ready_booking(app_client, db_session, prefix: str = "pay") -> 
         "customer_token": customer_token,
         "provider_token": provider["token"],
         "admin_token": provider["admin_token"],
+        "provider_id": provider["id"],
+        "provider_owner_user_id": provider["owner_user_id"],
         "booking_id": booking_id,
         "total_paise": quote.json()["total_paise"],
     }
@@ -574,9 +576,14 @@ async def test_admin_qr_confirmation_is_attributed_to_the_admin(
 
     confirmed = await app_client.post(
         f"/api/v1/payments/{payment_id}/confirm-qr",
+        json={
+            "amount_paise": ctx["total_paise"],
+            "upi_reference": "UTR-123456789",
+        },
         headers=auth_header(ctx["admin_token"]),
     )
     assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["manual_reference"] == "UTR-123456789"
 
     await db_session.rollback()
     admin = await db_session.scalar(
@@ -665,6 +672,10 @@ async def test_qr_confirmation_after_cancellation_is_rejected(
 
     qr = await app_client.post(
         f"/api/v1/payments/{payment_id}/confirm-qr",
+        json={
+            "amount_paise": ctx["total_paise"],
+            "upi_reference": "UTR-123456789",
+        },
         headers=auth_header(ctx["admin_token"]),
     )
     assert qr.status_code == 409, qr.text
@@ -1342,6 +1353,10 @@ async def test_admin_qr_against_refund_status_is_rejected_with_evidence(
 
     response = await app_client.post(
         f"/api/v1/payments/{payment_id}/confirm-qr",
+        json={
+            "amount_paise": ctx["total_paise"],
+            "upi_reference": "UTR-123456789",
+        },
         headers=auth_header(ctx["admin_token"]),
     )
     assert response.status_code == 409, response.text

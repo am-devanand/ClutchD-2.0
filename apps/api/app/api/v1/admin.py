@@ -147,6 +147,7 @@ async def payment_reconciliation_queue(
                 "gateway_amount_paise": item.gateway_amount_paise,
                 "gateway_currency": item.gateway_currency,
                 "gateway_captured_at": item.gateway_captured_at,
+                "manual_reference": item.manual_reference,
                 "manual_reconciliation_required": (
                     item.manual_reconciliation_required
                 ),
@@ -169,6 +170,46 @@ async def payment_reconciliation_queue(
             for item in outbox_rows
         ],
     }
+
+
+@router.get("/payments/qr-pending")
+async def qr_pending_settlements(
+    db: SessionDep,
+    limit: int = Query(default=100, ge=1, le=500),
+) -> list[dict]:
+    """QR intents that await an admin-verified settlement.
+
+    Only the server-owned invoice amount is returned. Confirmation requires the
+    admin to supply that exact amount plus the UPI/bank reference, and the
+    payment service records durable audit evidence. This endpoint never moves
+    money.
+    """
+    rows = (
+        await db.execute(
+            select(Payment, Booking)
+            .join(Booking, Booking.id == Payment.booking_id)
+            .where(
+                Payment.method == "qr",
+                Payment.status.in_(("created", "pending")),
+            )
+            .order_by(Payment.created_at.asc())
+            .limit(limit)
+        )
+    ).all()
+    return [
+        {
+            "id": payment.id,
+            "booking_id": payment.booking_id,
+            "status": payment.status,
+            "amount_paise": payment.amount_paise,
+            "currency": payment.currency,
+            "booking_total_paise": booking.total_paise,
+            "booking_currency": booking.currency,
+            "booking_status": booking.status,
+            "created_at": payment.created_at,
+        }
+        for payment, booking in rows
+    ]
 
 
 @router.get("/providers")
@@ -246,7 +287,8 @@ async def pending_kyc(
             "provider_id": doc.provider_id,
             "document_type": doc.document_type,
             "identifier_masked": doc.identifier_masked,
-            "file_key": doc.file_key,
+            # Legacy rows may still carry a client-supplied key, but it is not
+            # evidence of an uploaded document and is never shown as proof.
             "status": doc.status,
             "created_at": doc.created_at,
         }

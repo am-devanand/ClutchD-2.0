@@ -43,7 +43,9 @@ from app.services.bookings import cancel_booking
 from app.services.payments import (
     CaptureConflict,
     _add_outbox_once,
+    cancel_intent,
     capture,
+    confirm_qr_admin,
     create_intent,
     handle_razorpay_webhook,
 )
@@ -1129,3 +1131,210 @@ async def test_documented_reconciliation_queries_cover_all_instructions(
         # Payments already represented by a durable instruction are not repeated.
         assert str(captured_payment_id) not in legacy_ids
         assert str(other_payment_id) not in legacy_ids
+
+
+# ── customer-initiated intent cancellation races ──────────────────────────
+
+
+async def test_customer_cancel_races_gateway_capture(factory) -> None:
+    """Cancelling an intent must never discard a charge the gateway accepted.
+
+    Whichever path takes the booking lock first, the outcome is consistent:
+    either the capture settled the booking and the cancel is refused, or the
+    cancel won and the later charge is preserved as ``refund_pending``.
+    """
+    user_id, booking_id = await _seed_booking(factory)
+    payment_id = await _seed_payment(
+        factory,
+        booking_id,
+        status="created",
+        method="razorpay",
+        gateway_order_id="order_cancel_capture",
+    )
+
+    async def do_cancel():
+        async with factory() as session, session.begin():
+            payment = await session.get(Payment, payment_id)
+            try:
+                await cancel_intent(
+                    session, payment, customer_user_id=user_id
+                )
+                return "cancelled"
+            except ApiError as exc:
+                return exc.code
+
+    async def do_capture():
+        async with factory() as session, session.begin():
+            return await _capture_with_gateway(
+                session, payment_id, "pay_cancel_capture"
+            )
+
+    cancel_outcome, capture_outcome = await asyncio.gather(
+        do_cancel(), do_capture(), return_exceptions=True
+    )
+    assert not isinstance(cancel_outcome, Exception), cancel_outcome
+    assert not isinstance(capture_outcome, Exception), capture_outcome
+
+    if capture_outcome == "captured":
+        assert cancel_outcome == "already_paid", cancel_outcome
+        assert await _payment_status(factory, payment_id) == "captured"
+        assert await _booking_status(factory, booking_id) == "completed"
+        assert await _count(factory, OutboxEvent, topic="payment.refund_required") == 0
+    else:
+        assert cancel_outcome == "cancelled", (cancel_outcome, capture_outcome)
+        assert capture_outcome == "refund_required", capture_outcome
+        assert await _payment_status(factory, payment_id) == "refund_pending"
+        assert await _booking_status(factory, booking_id) == "payment_pending"
+        assert await _count(factory, OutboxEvent, topic="booking.completed") == 0
+        assert await _count(factory, OutboxEvent, topic="payment.refund_required") == 1
+
+
+async def test_concurrent_customer_cancellation_is_idempotent(factory) -> None:
+    user_id, booking_id = await _seed_booking(factory)
+    payment_id = await _seed_payment(factory, booking_id, status="created")
+
+    async def do_cancel():
+        async with factory() as session, session.begin():
+            payment = await session.get(Payment, payment_id)
+            result = await cancel_intent(
+                session, payment, customer_user_id=user_id
+            )
+            return result.status
+
+    outcomes = await asyncio.gather(
+        do_cancel(), do_cancel(), return_exceptions=True
+    )
+    failures = [item for item in outcomes if isinstance(item, Exception)]
+    assert not failures, failures
+    assert outcomes == ["cancelled", "cancelled"], outcomes
+
+    assert await _payment_status(factory, payment_id) == "cancelled"
+    assert (
+        await _count(
+            factory, AuditLog, action="payment.cancelled_by_customer"
+        )
+        == 1
+    )
+
+
+# ── manual QR settlement races ─────────────────────────────────────────────
+
+
+async def _confirm_qr(session, payment_id, *, actor, reference: str):
+    payment = await session.get(Payment, payment_id)
+    try:
+        result = await confirm_qr_admin(
+            session,
+            payment,
+            admin_user_id=actor,
+            amount_paise=TOTAL,
+            upi_reference=reference,
+        )
+        return result.status
+    except CaptureConflict as exc:
+        if not exc.recorded:
+            raise
+        return exc.outcome
+
+
+async def test_concurrent_identical_qr_confirmations_settle_once(factory) -> None:
+    user_id, booking_id = await _seed_booking(factory)
+    payment_id = await _seed_payment(
+        factory, booking_id, status="created", method="qr"
+    )
+
+    async def attempt():
+        async with factory() as session, session.begin():
+            return await _confirm_qr(
+                session, payment_id, actor=user_id, reference="UTR-RACE-SAME"
+            )
+
+    outcomes = await asyncio.gather(
+        attempt(), attempt(), return_exceptions=True
+    )
+    failures = [item for item in outcomes if isinstance(item, Exception)]
+    assert not failures, failures
+    assert outcomes == ["captured", "captured"], outcomes
+
+    payment = await _payment(factory, payment_id)
+    assert payment.status == "captured"
+    assert payment.manual_reference == "UTR-RACE-SAME"
+    assert await _booking_status(factory, booking_id) == "completed"
+    assert await _count(factory, OutboxEvent, topic="booking.completed") == 1
+    assert (
+        await _count(factory, OutboxEvent, topic="payment.manual_settlement_conflict")
+        == 0
+    )
+
+
+async def test_concurrent_different_qr_references_settle_once(factory) -> None:
+    """Two admins submitting different references must not double-settle.
+
+    Exactly one reference becomes the settlement evidence; the other is
+    refused and recorded once for review.
+    """
+    user_id, booking_id = await _seed_booking(factory)
+    payment_id = await _seed_payment(
+        factory, booking_id, status="created", method="qr"
+    )
+
+    async def attempt(reference: str):
+        async with factory() as session, session.begin():
+            return await _confirm_qr(
+                session, payment_id, actor=user_id, reference=reference
+            )
+
+    outcomes = await asyncio.gather(
+        attempt("UTR-RACE-A"), attempt("UTR-RACE-B"), return_exceptions=True
+    )
+    failures = [item for item in outcomes if isinstance(item, Exception)]
+    assert not failures, failures
+    assert outcomes.count("captured") == 1, outcomes
+    assert outcomes.count("manual_settlement_conflict") == 1, outcomes
+
+    payment = await _payment(factory, payment_id)
+    assert payment.status == "captured"
+    assert payment.manual_reference in {"UTR-RACE-A", "UTR-RACE-B"}
+    assert await _booking_status(factory, booking_id) == "completed"
+    assert await _count(factory, Payment, booking_id=booking_id, status="captured") == 1
+    conflicts = await _outbox_payloads(
+        factory, "payment.manual_settlement_conflict"
+    )
+    assert len(conflicts) == 1, conflicts
+    assert conflicts[0]["reason"] == "duplicate_manual_settlement"
+
+
+async def test_late_gateway_charge_after_qr_settlement_is_refunded(factory) -> None:
+    """A real gateway charge for an already QR-settled booking is preserved."""
+    user_id, booking_id = await _seed_booking(factory)
+    payment_id = await _seed_payment(
+        factory,
+        booking_id,
+        status="created",
+        method="qr",
+        gateway_order_id="order_qr_then_gateway",
+    )
+
+    async with factory() as session, session.begin():
+        await _confirm_qr(
+            session, payment_id, actor=user_id, reference="UTR-QR-FIRST"
+        )
+    assert await _payment_status(factory, payment_id) == "captured"
+
+    payload = _webhook_payload(
+        "order_qr_then_gateway", "pay_after_qr", TOTAL
+    )
+    async with factory() as session, session.begin():
+        result = await handle_razorpay_webhook(
+            session, event_id="evt_after_qr", payload=payload
+        )
+    assert result.outcome == "processed"
+
+    payment = await _payment(factory, payment_id)
+    assert payment.status == "captured"
+    assert payment.manual_reference == "UTR-QR-FIRST"
+    assert await _booking_status(factory, booking_id) == "completed"
+    refunds = await _outbox_payloads(factory, "payment.refund_required")
+    assert len(refunds) == 1, refunds
+    assert refunds[0]["gateway_payment_id"] == "pay_after_qr"
+    assert refunds[0]["reason"] == "extra_charge_after_settlement"

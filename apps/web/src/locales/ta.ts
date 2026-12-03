@@ -13,6 +13,7 @@ export const ta: Record<TranslationKey, string> = {
   "nav.login": "உள்நுழை",
   "nav.register": "கணக்கு உருவாக்கு",
   "nav.logout": "வெளியேறு",
+  "nav.primaryLabel": "முதன்மை",
   "common.loading": "ஏற்றுகிறது…",
   "common.save": "சேமி",
   "common.cancel": "ரத்து",
@@ -63,11 +64,12 @@ export const ta: Record<TranslationKey, string> = {
   "home.provider.physical": "பே மற்றும் லிஃப்ட் கொண்ட சரிபார்க்கப்பட்ட பணிமனை.",
   "home.trust.title": "நம்பிக்கையை மையமாக வைத்து.",
   "home.trust.body":
-    "சரிபார்ப்புக்கு முன் KYC, சேவையகத்தில் கணக்கிடப்படும் விலை, முன்பே தெளிவான ரத்து விதிகள், தணிக்கை செய்யப்படும் நிர்வாகச் செயல்கள்.",
+    "சரிபார்ப்புக்கு முன் KYC அடையாள மதிப்பாய்வு, சேவையகத்தில் கணக்கிடப்படும் விலை, முன்பே தெளிவான ரத்து விதிகள், தணிக்கை செய்யப்படும் நிர்வாகச் செயல்கள்.",
   "home.trust.pricing.title": "சேவையக விலை",
   "home.trust.pricing.body": "ஒவ்வொரு ரூபாயும் பதிவின் அடிப்படையில் API-ல் கணக்கிடப்படும், உலாவியில் அல்ல.",
-  "home.trust.kyc.title": "பேட்ஜுக்கு முன் KYC",
-  "home.trust.kyc.body": "மனித நிர்வாகி ஆவணங்களைப் பரிசீலித்த பிறகே வழங்குநர் சரிபார்க்கப்பட்டதாகக் குறிக்கப்படும்.",
+  "home.trust.kyc.title": "பேட்ஜுக்கு முன் KYC அடையாளம்",
+  "home.trust.kyc.body":
+    "அவர் சமர்ப்பிக்கும் அடையாளத்தை மனித நிர்வாகி பரிசீலித்த பிறகே வழங்குநர் சரிபார்க்கப்பட்டதாகக் குறிக்கப்படும். இந்தப் பதிப்பில் ஆவணக் கோப்புகள் எதுவும் சேமிக்கப்படுவதில்லை.",
   "home.trust.payment.title": "நேர்மையான பண நிலை",
   "home.trust.payment.body": "பணம் பெறப்பட்டதாகப் பதிவாகும் வரை QR செலுத்தியதாகக் காட்டப்படாது.",
   "home.trust.roles.title": "ஒரே கணக்கு, பல பங்குகள்",
@@ -76,8 +78,8 @@ export const ta: Record<TranslationKey, string> = {
   "home.issues.body": "மதிப்பீடுகள் தோராயமானவை; வேலை தொடங்கும் முன் வழங்குநர் உறுதிப்படுத்துவார்.",
   "home.exampleLabel": "எடுத்துக்காட்டு",
   "home.providerCard.name": "சரிபார்க்கப்பட்ட மெக்கானிக்",
-  "home.providerCard.meta": "KYC சரிபார்ப்பு · அருகில்",
-  "home.providerCount": "கோயம்புத்தூரில் KYC-சரிபார்க்கப்பட்ட வழங்குநர்கள்",
+  "home.providerCard.meta": "KYC அடையாளம் பரிசீலிக்கப்பட்டது · அருகில்",
+  "home.providerCount": "கோயம்புத்தூரில் KYC அடையாளம் பரிசீலிக்கப்பட்ட வழங்குநர்கள்",
   "home.garage.history": "சேவை வரலாறு",
   "home.garage.bookings": "பதிவுகள்",
   "home.garage.vehicles": "வாகனங்கள்",
@@ -114,12 +116,14 @@ export const ta: Record<TranslationKey, string> = {
   "auth.register.submit": "கணக்கு உருவாக்கு",
   "auth.haveAccount": "ஏற்கனவே கணக்கு உள்ளதா?",
   "auth.noAccount": "ClutchD-க்கு புதியவரா?",
-  "auth.passwordHint": "குறைந்தது 10 எழுத்துகள், பெரிய/சிறிய எழுத்து மற்றும் ஒரு இலக்கம்.",
+  "auth.passwordHint":
+    "10 முதல் 128 எழுத்துகள், பெரிய/சிறிய எழுத்து மற்றும் ஒரு இலக்கம்.",
   "auth.mfaRequired": "உங்கள் அங்கீகார பயன்பாட்டிலிருந்து 6 இலக்கக் குறியீட்டை உள்ளிடுங்கள்.",
   "auth.mfaInvalid": "அந்த அங்கீகாரக் குறியீடு ஏற்கப்படவில்லை. அடுத்ததை முயற்சிக்கவும்.",
   "auth.error.name": "உங்கள் பெயரைச் சொல்லுங்கள்.",
   "auth.error.email": "சரியான மின்னஞ்சல் முகவரியை உள்ளிடுங்கள்.",
   "auth.error.passwordLength": "குறைந்தது 10 எழுத்துகளைப் பயன்படுத்துங்கள்.",
+  "auth.error.passwordMax": "அதிகபட்சம் 128 எழுத்துகளைப் பயன்படுத்துங்கள்.",
   "auth.error.lower": "ஒரு சிறிய எழுத்தைச் சேர்க்கவும்.",
   "auth.error.upper": "ஒரு பெரிய எழுத்தைச் சேர்க்கவும்.",
   "auth.error.digit": "ஒரு இலக்கத்தைச் சேர்க்கவும்.",
@@ -164,7 +168,7 @@ export const ta: Record<TranslationKey, string> = {
   "auth.passwordPlaceholder": "••••••••••",
   "auth.namePlaceholder": "தேவநந்த் ஏ எம்",
   "auth.phonePlaceholder": "+91 98765 43210",
-  "auth.passwordCreatePlaceholder": "குறைந்தது 10 எழுத்துகள்",
+  "auth.passwordCreatePlaceholder": "10 முதல் 128 எழுத்துகள்",
   "dashboard.title": "உங்கள் ClutchD",
   "dashboard.subtitle": "உங்கள் வாகனங்கள் மற்றும் வேலை தொடர்பான அனைத்தும் ஒரே இடத்தில்.",
   "dashboard.card.garage.title": "மெய்நிகர் கேரேஜ்",
@@ -176,7 +180,7 @@ export const ta: Record<TranslationKey, string> = {
   "dashboard.card.provider.title": "சேவை வழங்குநர்",
   "dashboard.card.provider.body": "உங்கள் மெக்கானிக், மெய்நிகர் அல்லது உண்மையான கேரேஜ் சுயவிவரங்களை நிர்வகிக்கவும்.",
   "dashboard.card.admin.title": "நிர்வாகம்",
-  "dashboard.card.admin.body": "KYC பரிசீலனை, வழங்குநர் சரிபார்ப்பு மற்றும் பதிவுகளைக் கண்காணிக்கவும்.",
+  "dashboard.card.admin.body": "KYC அடையாளங்களைப் பரிசீலித்து, வழங்குநர்களைச் சரிபார்த்து, பதிவுகளைக் கண்காணிக்கவும்.",
   "dashboard.recent": "சமீபத்திய பதிவுகள்",
   "dashboard.setUp": "அமைக்கவும்",
   "dashboard.noBookings": "இன்னும் பதிவுகள் இல்லை. முதல் பதிவு மெய்நிகர் கேரேஜில் தொடங்கும்.",
@@ -306,6 +310,47 @@ export const ta: Record<TranslationKey, string> = {
   "booking.pay.capturedTest": "சோதனை முறையில் பணம் பெறப்பட்டது.",
   "booking.pay.submitted": "பணம் சமர்ப்பிக்கப்பட்டது. உறுதிப்படுத்த சிறிது நேரம் ஆகலாம்.",
   "booking.pay.failed": "பணச் சாளரத்தைத் திறக்க முடியவில்லை. மீண்டும் முயற்சிக்கவும் அல்லது வேறு முறையைத் தேர்ந்தெடுக்கவும்.",
+  "booking.pay.restoredTitle": "முடிக்காத பணம் மீட்டெடுக்கப்பட்டது",
+  "booking.pay.restoredBody":
+    "இந்தப் பதிவுக்கு ஏற்கனவே ஒரு {method} முயற்சி உள்ளது. அதைத் தொடரவும் அல்லது வேறு முறையைத் தேர்ந்தெடுக்கும் முன் அதை மூடவும்.",
+  "booking.pay.existing": "ஏற்கனவே உள்ள முயற்சி",
+  "booking.pay.status": "முயற்சி நிலை",
+  "booking.pay.continue": "இந்தப் பணத்தைத் தொடரவும்",
+  "booking.pay.continueRazorpay": "ரேஸர்பேவில் தொடரவும்",
+  "booking.pay.changeMethod": "பண முறையை மாற்று",
+  "booking.pay.switchTitle": "மாற்றும் முன் இந்த முயற்சியை மூடுங்கள்",
+  "booking.pay.switchBody":
+    "{target} மூலம் பணம் செலுத்த, தற்போதைய {method} முயற்சியை முதலில் ரத்து செய்ய வேண்டும். சேவையகம் உறுதிப்படுத்திய பிறகே புதிய முயற்சியை உருவாக்குவோம்.",
+  "booking.pay.switchConfirm": "ரத்து செய்து {method}க்கு மாற்று",
+  "booking.pay.switching": "தற்போதைய முயற்சியை மூடுகிறது…",
+  "booking.pay.creating": "பண முயற்சி உருவாக்கப்படுகிறது…",
+  "booking.pay.switchDone":
+    "முந்தைய முயற்சி மூடப்பட்டு {method} முயற்சி உருவாக்கப்பட்டது. கீழே தொடரவும்.",
+  "booking.pay.cancelledAttempt": "முந்தைய பண முயற்சி ரத்து செய்யப்பட்டது.",
+  "booking.pay.switchFailed":
+    "முந்தைய முயற்சியை மூட முடியவில்லை, எனவே புதிய பணம் உருவாக்கப்படவில்லை.",
+  "booking.pay.resumeFailed":
+    "ஏற்கனவே உள்ள முயற்சியை மீண்டும் திறக்க முடியவில்லை. பக்கத்தைப் புதுப்பித்து மீண்டும் முயற்சிக்கவும்.",
+  "booking.pay.alreadyPaidFocus":
+    "இந்தப் பதிவுக்கு ஏற்கனவே வசூல் செய்யப்பட்ட பணம் உள்ளது. புதுப்பித்த பிறகு உறுதிப்படுத்தப்பட்ட பணம் காட்டப்படும்; மீண்டும் பணம் செலுத்த வேண்டாம்.",
+  "booking.pay.dismissed":
+    "ரேஸர்பே சாளரம் மூடப்பட்டது. உங்கள் முயற்சி சேமிக்கப்பட்டுள்ளது; தொடரலாம்.",
+  "booking.pay.awaitingProviderCash":
+    "பணம் பெற்றதை வழங்குநர் உறுதிப்படுத்த காத்திருக்கிறது.",
+  "booking.pay.reconciliationTitle": "பணத்தை மதிப்பாய்வு செய்ய வேண்டும்",
+  "booking.pay.reconciliationBody":
+    "இந்தப் பதிவில் ஒரு பணம் வழக்கமான நடைமுறைக்கு வெளியே உள்ளது. நிர்வாகி தீர்க்கும் வரை மீண்டும் பணம் செலுத்த வேண்டாம்.",
+  "booking.pay.lateCaptureTitle": "முயற்சி மூடப்பட்ட பிறகு பணம் வந்தது",
+  "booking.pay.lateCaptureBody":
+    "இந்த முயற்சி ரத்து செய்யப்பட்ட பிறகு கேட்வே ஒரு பணத்தை உறுதிப்படுத்தியது. அது பணத்திருப்பம்/சமரசத்திற்காக பதிவு செய்யப்பட்டுள்ளது. தானாக பணத்திருப்பம் இன்னும் செய்யப்படவில்லை; ஆதரவு அதைத் தீர்க்க வேண்டும். இந்தப் பதிவுக்கு மீண்டும் பணம் செலுத்த வேண்டாம்.",
+  "booking.pay.refundPendingBody":
+    "இந்தப் பணம் பணத்திருப்பம் அல்லது சமரசத்திற்காக காத்திருக்கிறது. மீண்டும் பணம் செலுத்த வேண்டாம்; நிர்வாகி முதலில் தீர்க்க வேண்டும்.",
+  "booking.pay.refundedBody":
+    "இந்த முயற்சிக்கு பணத்திருப்பம் பதிவு செய்யப்பட்டது. புதிய பணத்தைத் தொடங்கும் முன் பதிவைப் புதுப்பிக்கவும்.",
+  "booking.pay.manualReview": "கைமுறை மதிப்பாய்வு தேவை",
+  "booking.pay.reconciliationRefresh": "பண நிலையைப் புதுப்பி",
+  "booking.pay.gatewayRef": "கேட்வே குறிப்பு",
+  "booking.pay.attemptRef": "பண முயற்சி",
   "booking.invoice.sent": "விலைப்பட்டியல் வாடிக்கையாளருக்கு அனுப்பப்பட்டது.",
   "booking.redispatch": "கோரிக்கையை மீண்டும் அனுப்பு",
   "booking.redispatch.sent": "அருகிலுள்ள வழங்குநர்களுக்கு கோரிக்கை மீண்டும் அனுப்பப்பட்டது.",
@@ -339,7 +384,7 @@ export const ta: Record<TranslationKey, string> = {
   "provider.services": "வழங்கும் சேவைகள்",
   "provider.upi": "நேரடி பணத்துக்கான UPI ID",
   "provider.create.submit": "சுயவிவரம் உருவாக்கு",
-  "provider.create.created": "வழங்குநர் சுயவிவரம் உருவாக்கப்பட்டது. KYC சமர்ப்பித்து சரிபார்ப்புக்காக காத்திருங்கள்.",
+  "provider.create.created": "வழங்குநர் சுயவிவரம் உருவாக்கப்பட்டது. KYC அடையாளத்தைச் சமர்ப்பித்து மதிப்பாய்வுக்காகக் காத்திருங்கள்.",
   "provider.profileNote": "ஒரே கணக்கில் மெக்கானிக், மெய்நிகர் கேரேஜ், உண்மையான கேரேஜ் இருக்கலாம். ஒவ்வொன்றுக்கும் தனி நற்பெயர்.",
   "provider.empty": "உங்களுக்கு இன்னும் வழங்குநர் சுயவிவரம் இல்லை.",
   "provider.membersNote":
@@ -365,13 +410,14 @@ export const ta: Record<TranslationKey, string> = {
   "provider.invoiceSubmit": "விலைப்பட்டியல் அனுப்பு",
   "provider.invoiceNote":
     "வசதிக் கட்டணம், தூரம் மற்றும் 18% GST-ஐ ClutchD சேர்க்கும். மொத்தத் தொகையை நீங்கள் உள்ளிட வேண்டியதில்லை.",
-  "provider.kyc": "KYC ஆவணங்கள்",
-  "provider.kyc.submit": "ஆவணத்தைச் சமர்ப்பி",
-  "provider.kyc.reviewNote": "ஆவணங்களை மனித நிர்வாகி பரிசீலிப்பார்.",
-  "provider.kyc.none": "இன்னும் ஆவணங்கள் சமர்ப்பிக்கப்படவில்லை.",
-  "provider.kyc.documentType": "ஆவண வகை",
+  "provider.kyc": "KYC அடையாளங்கள்",
+  "provider.kyc.submit": "அடையாளத்தைச் சமர்ப்பி",
+  "provider.kyc.reviewNote":
+    "நீங்கள் சமர்ப்பிக்கும் அடையாளத்தை மனித நிர்வாகி பரிசீலிப்பார். இந்தப் பதிப்பில் ஆவணக் கோப்பு எதுவும் பதிவேற்றப்படவோ சேமிக்கப்படவோ இல்லை.",
+  "provider.kyc.none": "இன்னும் அடையாளங்கள் சமர்ப்பிக்கப்படவில்லை.",
+  "provider.kyc.documentType": "அடையாள வகை",
   "provider.kyc.identifier": "மறைக்கப்பட்ட அடையாளம், எ.கா. XXXX-1234",
-  "provider.kyc.submitted": "ஆவணம் பரிசீலனைக்கு சமர்ப்பிக்கப்பட்டது.",
+  "provider.kyc.submitted": "அடையாளம் பரிசீலனைக்குச் சமர்ப்பிக்கப்பட்டது.",
   "provider.verified": "சரிபார்க்கப்பட்டது",
   "provider.pending": "சரிபார்ப்பு நிலுவையில்",
   "provider.storage": "சேமிப்பு கொள்ளளவு",
@@ -402,7 +448,7 @@ export const ta: Record<TranslationKey, string> = {
   "admin.kyc.title": "நிலுவையில் உள்ள KYC",
   "admin.verify": "வழங்குநரைச் சரிபார்",
   "admin.unverify": "சரிபார்ப்பை நீக்கு",
-  "admin.noKyc": "நிலுவையில் ஆவணங்கள் இல்லை.",
+  "admin.noKyc": "நிலுவையில் KYC அடையாளங்கள் இல்லை.",
   "admin.providers": "வழங்குநர்கள்",
   "admin.noProviders": "இன்னும் வழங்குநர்கள் இல்லை.",
   "admin.noIdentifier": "அடையாளம் இல்லை",
@@ -416,8 +462,8 @@ export const ta: Record<TranslationKey, string> = {
   "admin.audit.empty": "இன்னும் நிர்வாகச் செயல்கள் பதிவாகவில்லை.",
   "admin.pendingCount": "{count} நிலுவையில்",
   "admin.totalCount": "{count} மொத்தம்",
-  "admin.kyc.approved": "ஆவணம் அனுமதிக்கப்பட்டது.",
-  "admin.kyc.rejected": "ஆவணம் நிராகரிக்கப்பட்டது.",
+  "admin.kyc.approved": "KYC அடையாளம் அனுமதிக்கப்பட்டது.",
+  "admin.kyc.rejected": "KYC அடையாளம் நிராகரிக்கப்பட்டது.",
   "admin.provider.verified": "{name} சரிபார்க்கப்பட்டது.",
   "admin.provider.unverified": "{name} சரிபார்ப்பு நீக்கப்பட்டது.",
   "admin.kyc.note":
@@ -450,13 +496,97 @@ export const ta: Record<TranslationKey, string> = {
   "admin.reconciliation.published": "வெளியிடப்பட்டது",
   "admin.reconciliation.pending": "நிலுவையில்",
   "admin.reconciliation.unpublished": "வெளியிடப்படவில்லை",
+  "admin.nav.overview": "மேலோட்டம்",
+  "admin.nav.kyc": "KYC",
+  "admin.nav.providers": "வழங்குநர்கள்",
+  "admin.nav.bookings": "பதிவுகள்",
+  "admin.nav.reconciliation": "பணம் சமரசம்",
+  "admin.nav.qr": "QR தீர்வுகள்",
+  "admin.nav.audit": "தணிக்கை",
+  "admin.section.error": "இந்தப் பகுதியை ஏற்ற முடியவில்லை. மற்ற பகுதிகள் தொடர்ந்து செயல்படும்.",
+  "admin.reconciliation.paymentId": "பணக் குறியீடு",
+  "admin.reconciliation.bookingId": "பதிவு குறியீடு",
+  "admin.reconciliation.method": "பண முறை",
+  "admin.reconciliation.internalAmount": "விலைப்பட்டியல் தொகை",
+  "admin.reconciliation.internalCurrency": "விலைப்பட்டியல் நாணயம்",
+  "admin.reconciliation.gatewayCurrency": "கேட்வே நாணயம்",
+  "admin.reconciliation.gatewayOrderId": "கேட்வே ஆர்டர் குறியீடு",
+  "admin.reconciliation.gatewayPaymentId": "கேட்வே பணக் குறியீடு",
+  "admin.reconciliation.gatewayCapturedAt": "கேட்வே வசூல் நேரம்",
+  "admin.reconciliation.capturedAt": "உள் வசூல் நேரம்",
+  "admin.reconciliation.refundedAt": "பணத்திருப்ப நேரம்",
+  "admin.reconciliation.manualReference": "கைமுறை தீர்வு குறிப்பு",
+  "admin.reconciliation.createdAt": "முயற்சி உருவாக்கப்பட்டது",
+  "admin.reconciliation.mismatch": "பொருந்தாதது",
+  "admin.reconciliation.amountMismatch": "தொகை பொருந்தவில்லை",
+  "admin.reconciliation.currencyMismatch": "நாணயம் பொருந்தவில்லை",
+  "admin.reconciliation.difference": "வித்தியாசம்",
+  "admin.reconciliation.unavailable": "கிடைக்கவில்லை",
+  "admin.reconciliation.queued": "வரிசைப்படுத்தப்பட்ட வழிமுறைகள்",
+  "admin.reconciliation.dedupeKey": "நகல் தடுப்பு விசை",
+  "admin.reconciliation.instructions": "வழிமுறை உள்ளடக்கம்",
+  "admin.reconciliation.noPayload": "வழிமுறை உள்ளடக்கம் இல்லை",
+  "admin.reconciliation.viewBooking": "பதிவைத் திற",
+  "admin.qr.title": "நிலுவையில் உள்ள QR தீர்வுகள்",
+  "admin.qr.subtitle":
+    "பணம் வந்ததை நிர்வாகி சரிபார்க்க வேண்டிய கைமுறை UPI தீர்வுகள்.",
+  "admin.qr.warning":
+    "வாடிக்கையாளர் அனுப்பும் திரைப்பிடிப்பு அல்லது அவர்களே கூறும் பணம் சான்று அல்ல. உறுதிப்படுத்தும் முன் வழங்குநரின் வங்கி அல்லது UPI கணக்கை நீங்களே சரிபார்க்கவும்.",
+  "admin.qr.empty": "உறுதிப்படுத்தலுக்காக QR பணங்கள் எதுவும் காத்திருக்கவில்லை.",
+  "admin.qr.expected": "எதிர்பார்க்கப்படும் விலைப்பட்டியல் தொகை",
+  "admin.qr.intent": "பண முயற்சித் தொகை",
+  "admin.qr.bookingStatus": "பதிவு நிலை",
+  "admin.qr.customer": "வாடிக்கையாளர்",
+  "admin.qr.requested": "கோரப்பட்டது",
+  "admin.qr.amountLabel": "பெறப்பட்ட தொகை (₹)",
+  "admin.qr.amountHint": "வங்கி/UPI கணக்கில் நீங்கள் சரிபார்த்த சரியான தொகையை உள்ளிடுங்கள்.",
+  "admin.qr.referenceLabel": "UPI / வங்கி குறிப்பு",
+  "admin.qr.referenceHint":
+    "வங்கி/UPI செயலியின் பரிவர்த்தனை குறிப்பைப் பயன்படுத்துங்கள். குறைந்தது 4 எழுத்துகள்.",
+  "admin.qr.acknowledge":
+    "இந்தப் பணம் வழங்குநரின் வங்கி/UPI கணக்கில் வந்ததை நான் சுயமாக சரிபார்த்தேன். வாடிக்கையாளர் திரைப்பிடிப்பு அல்லது அவர்களே கூறுவது சான்று அல்ல என்பதை புரிந்துகொள்கிறேன்.",
+  "admin.qr.submit": "தீர்வை உறுதிப்படுத்து",
+  "admin.qr.submitting": "உறுதிப்படுத்துகிறது…",
+  "admin.qr.refresh": "வரிசையைப் புதுப்பி",
+  "admin.qr.confirmed": "{reference} குறிப்புக்கான தீர்வு {time} அன்று பதிவு செய்யப்பட்டது.",
+  "admin.qr.auditNote": "API உங்கள் நிர்வாகக் கணக்கையும் இந்தக் குறிப்பையும் தணிக்கை பதிவில் சேமிக்கும்.",
+  "admin.qr.error.amountRequired": "பெறப்பட்ட தொகையை உள்ளிடுங்கள்.",
+  "admin.qr.error.amountInvalid": "அதிகபட்சம் இரண்டு தசம இடங்களுடன் சரியான ரூபாய் தொகையை உள்ளிடுங்கள்.",
+  "admin.qr.error.amountMismatch":
+    "தொகை தற்போதைய விலைப்பட்டியலுடன் பொருந்தவில்லை. புதுப்பித்து பணப்பரிமாற்றத்தை மீண்டும் சரிபார்க்கவும்.",
+  "admin.qr.error.referenceRequired": "UPI அல்லது வங்கி குறிப்பை உள்ளிடுங்கள்.",
+  "admin.qr.error.referenceTooShort": "குறிப்பு குறைந்தது 4 எழுத்துகள் இருக்க வேண்டும்.",
+  "admin.qr.error.acknowledgement": "நீங்கள் சுயமாக சரிபார்த்ததை உறுதிப்படுத்துங்கள்.",
+  "admin.qr.error.alreadySettled":
+    "இந்தப் பணம் ஏற்கனவே தீர்க்கப்பட்டுவிட்டது, வேறு நிர்வாகியால் இருக்கலாம். வரிசை புதுப்பிக்கப்பட்டது; மீண்டும் வசூலிக்க வேண்டாம்.",
+  "admin.qr.error.duplicate":
+    "இந்தப் பதிவுக்கு ஏற்கனவே வசூல் செய்யப்பட்ட பணம் உள்ளது. வரிசை புதுப்பிக்கப்பட்டது; மீண்டும் வசூலிக்க வேண்டாம்.",
+  "admin.qr.error.currencyMismatch":
+    "பண நாணயம் விலைப்பட்டியலுடன் பொருந்தவில்லை. புதுப்பித்து பணப்பரிமாற்றத்தை மீண்டும் சரிபார்க்கவும்.",
+  "admin.qr.error.validation":
+    "API தொகை அல்லது குறிப்பை நிராகரித்தது. இரண்டையும் சரிபார்த்து மீண்டும் முயற்சிக்கவும்.",
+  "admin.qr.error.forbidden": "தீர்வுகளை உறுதிப்படுத்த உங்களுக்கு அனுமதி இல்லை.",
+  "admin.qr.error.notFound": "இந்தப் பணம் இனி இல்லை. வரிசை புதுப்பிக்கப்பட்டது.",
   "provider.kyc.note":
-    "நீங்கள் உள்ளிட்ட அடையாளங்களை இவை பதிவு செய்கின்றன. இவை பதிவேற்றப்பட்ட ஆவணப் படங்கள் அல்ல; நிர்வாகி அசல் ஆவணத்தை இன்னும் சரிபார்க்கிறார்.",
-  "provider.kyc.identifierNote": "அடையாளம் மட்டும் — இந்தப் பதிப்பில் கோப்பு பதிவேற்றம் இல்லை.",
+    "நீங்கள் உள்ளிட்ட அடையாளங்களை இவை பதிவு செய்கின்றன. இந்தப் பதிப்பில் ஆவணக் கோப்பு எதுவும் பதிவேற்றப்படவோ சேமிக்கப்படவோ இல்லை; எனவே இந்த அடையாளம் ஆவணத்திற்கான சான்று அல்ல, அனுமதியும் ஆவணத்தைச் சரிபார்ப்பதில்லை.",
+  "provider.kyc.identifierNote": "அடையாளம் மட்டும் — இந்தப் பதிப்பில் கோப்பு பதிவேற்றமோ சேமிப்போ இல்லை.",
   "booking.provider.member":
     "இந்த வேலையில் நீங்கள் குழு உறுப்பினர். நிலை புதுப்பிப்புகளும் பணம் வசூலும் அனுமதிக்கப்படுகின்றன; விலைப்பட்டியலை வழங்குநர் உரிமையாளர் உருவாக்குகிறார்.",
   "booking.invoice.ownerOnly":
     "விலைப்பட்டியலை வழங்குநர் உரிமையாளர் மட்டுமே உருவாக்க முடியும். அதை அனுப்ப உரிமையாளரைக் கேளுங்கள்; குழு உறுப்பினர்கள் நிலையைப் புதுப்பித்து பணத்தைப் பதிவு செய்யலாம்.",
+  "provider.member.invoiceTitle": "உரிமையாளர் மட்டும் விலைப்பட்டியல்",
+  "provider.member.invoiceBody":
+    "இந்த வேலையில் நீங்கள் குழு உறுப்பினர். விலைப்பட்டியலை வழங்குநர் உரிமையாளர் மட்டுமே உருவாக்கி அனுப்ப முடியும். சேவையகம் அனுமதிக்கும் இடங்களில் நிலையைப் புதுப்பித்து பணத்தைப் பதிவு செய்யலாம்.",
+  "provider.member.ownerLabel": "வழங்குநர் உரிமையாளர்: {owner}",
+  "provider.member.unknownOwner": "உரிமையாளர் விவரங்கள் கிடைக்கவில்லை",
+  "provider.member.invoiceAcknowledge":
+    "இந்த வேலை முடியும் முன் விலைப்பட்டியலை வழங்குநர் உரிமையாளர் மட்டுமே இறுதி செய்ய வேண்டும் என்பதை புரிந்துகொள்கிறேன்.",
+  "provider.member.invoiceAckRequired":
+    "இந்த வேலையைத் தொடங்கும் முன் உரிமையாளர் மட்டும் விலைப்பட்டியல் விதியை ஏற்றுக்கொள்ளுங்கள்.",
+  "provider.member.restrictedTitle": "விலைப்பட்டியல் கட்டுப்பாடு கிடைக்கவில்லை",
+  "provider.member.restrictedBody":
+    "இந்த வேலைக்கு சேவையகம் விலைப்பட்டியல் அனுமதியை உறுதிப்படுத்தவில்லை, எனவே விலைப்பட்டியல் செயல்கள் மறைக்கப்பட்டுள்ளன. வேலையைத் தொடங்கும் முன் புதுப்பிக்கவும்.",
+  "provider.jobs.ownerInvoice": "உரிமையாளர் விலைப்பட்டியல்",
   "error.invalid_credentials": "மின்னஞ்சல் அல்லது கடவுச்சொல் தவறானது.",
   "error.account_disabled": "இந்தக் கணக்கு முடக்கப்பட்டுள்ளது. ஆதரவைத் தொடர்பு கொள்ளுங்கள்.",
   "error.email_taken": "இந்த மின்னஞ்சலுடன் ஏற்கனவே கணக்கு உள்ளது.",
@@ -472,12 +602,55 @@ export const ta: Record<TranslationKey, string> = {
   "error.offer_expired": "அந்தச் சலுகை காலாவதியானது.",
   "error.offer_closed": "அந்தச் சலுகை இனி கிடைக்காது.",
   "error.invalid_amount": "சரியான தொகையை உள்ளிடுங்கள்.",
+  "error.amount_mismatch": "தொகை விலைப்பட்டியலுடன் பொருந்தவில்லை.",
+  "error.currency_mismatch": "நாணயம் விலைப்பட்டியலுடன் பொருந்தவில்லை.",
+  "error.already_paid": "இந்தப் பணம் ஏற்கனவே தீர்க்கப்பட்டது.",
+  "error.duplicate_capture": "இந்தப் பதிவுக்கு ஏற்கனவே வசூல் செய்யப்பட்ட பணம் உள்ளது.",
+  "error.validation_error": "சில விவரங்கள் தவறானவை. சரிபார்த்து மீண்டும் முயற்சிக்கவும்.",
+  "error.invalid_payment": "இந்தப் பணத்திற்கு அந்தச் செயலைப் பயன்படுத்த முடியாது.",
+  "error.payment_method_conflict":
+    "வேறு முறையில் ஏற்கனவே ஒரு பண முயற்சி உள்ளது. மாற்றும் முன் அதை மூடுங்கள்.",
+  "error.idempotency_closed":
+    "அந்தப் பண முயற்சி ஏற்கனவே மூடப்பட்டது. புதிய முயற்சியைத் தொடங்குங்கள்.",
+  "error.idempotency_conflict":
+    "இந்தப் பணக் கோரிக்கை முந்தைய முயற்சியுடன் முரண்படுகிறது. புதுப்பித்து மீண்டும் முயற்சிக்கவும்.",
+  "error.payment_conflict":
+    "மற்றொரு பண முயற்சி அதே நேரத்தில் மாறியது. புதுப்பித்து மீண்டும் முயற்சிக்கவும்.",
+  "error.provider_upi_missing":
+    "இந்த வழங்குநர் UPI ஐடியை அமைக்கவில்லை, எனவே QR விருப்பம் கிடைக்கவில்லை.",
+  "error.not_collected": "பணம் வசூலிக்கப்பட்டது உறுதிப்படுத்தப்படவில்லை.",
   "error.invalid_status": "இந்தப் பதிவுக்கு அந்தச் செயல் அனுமதிக்கப்படவில்லை.",
   "error.unknown_issue": "அந்தப் பிரச்சனை விருப்பம் கிடைக்கவில்லை.",
   "error.unknown_service": "அந்தச் சேவை விருப்பம் கிடைக்கவில்லை.",
   "error.already_reviewed": "இந்தப் பதிவு ஏற்கனவே மதிப்பிடப்பட்டது.",
   "error.kyc_required":
-    "இந்த வழங்குநரைச் சரிபார்க்கும் முன் ஒரு KYC ஆவணத்தையாவது அனுமதிக்கவும்.",
+    "இந்த வழங்குநரைச் சரிபார்க்கும் முன் ஒரு KYC அடையாளத்தையாவது அனுமதிக்கவும்.",
+  "error.booking_not_payable":
+    "இந்தப் பதிவு இனி பணம் செலுத்தக் காத்திருக்கவில்லை. வசூல் மதிப்பாய்வுக்காகப் பதிவு செய்யப்பட்டது; மீண்டும் பணம் செலுத்த வேண்டாம்.",
+  "error.duplicate_gateway_payment":
+    "இந்த கேட்வே பணம் ஏற்கனவே பதிவு செய்யப்பட்டுள்ளது. மீண்டும் பணம் செலுத்த வேண்டாம்.",
+  "error.duplicate_gateway_payment_id":
+    "இந்த கேட்வே பணக் குறிப்பு ஏற்கனவே பதிவு செய்யப்பட்டுள்ளது. வசூல் மதிப்பாய்வுக்காக வரிசைப்படுத்தப்பட்டது; மீண்டும் பணம் செலுத்த வேண்டாம்.",
+  "error.payment_not_active":
+    "இந்தப் பண முயற்சி மூடப்பட்டது. வசூல் மதிப்பாய்வுக்காகப் பதிவு செய்யப்பட்டது; மீண்டும் பணம் செலுத்த வேண்டாம்.",
+  "error.gateway_error":
+    "பண வழங்குநர் இந்தப் பணத்தைத் தொடங்க முடியவில்லை. சிறிது நேரத்தில் மீண்டும் முயற்சிக்கவும்.",
+  "error.invalid_idempotency_key":
+    "இந்தப் பண முயற்சியைச் சரிபார்க்க முடியவில்லை. பணத்தை மீண்டும் தொடங்குங்கள்.",
+  "error.invalid_signature":
+    "பண அறிவிப்பைச் சரிபார்க்க முடியவில்லை.",
+  "error.missing_event_id":
+    "ஒரு பண அறிவிப்பு முழுமையற்றதாக இருந்ததால் செயலாக்க முடியவில்லை.",
+  "error.provider_exists":
+    "இந்த வகையில் ஏற்கனவே ஒரு வழங்குநர் சுயவிவரம் உங்களிடம் உள்ளது.",
+  "error.unknown_expertise":
+    "தேர்ந்தெடுத்த நிபுணத்துவ விருப்பங்களில் ஒன்று கிடைக்கவில்லை.",
+  "error.use_cancel": "அதற்குப் பதிலாகப் பதிவை ரத்து செய்யும் செயலைப் பயன்படுத்துங்கள்.",
+  "error.self_lockout": "உங்கள் சொந்த நிர்வாக அணுகலை நீக்க முடியாது.",
+  "error.mfa_required": "தொடர உங்கள் அங்கீகாரக் குறியீட்டை உள்ளிடுங்கள்.",
+  "error.mfa_invalid": "அந்த அங்கீகாரக் குறியீடு தவறானது அல்லது காலாவதியானது.",
+  "error.mfa_not_started": "குறியீட்டை உறுதிப்படுத்தும் முன் இரு-காரணி அமைப்பைத் தொடங்குங்கள்.",
+  "error.mfa_already_enabled": "இரு-காரணி அங்கீகாரம் ஏற்கனவே இயக்கப்பட்டுள்ளது.",
   "error.session_revoked": "உங்கள் அமர்வு காலாவதியானது. மீண்டும் உள்நுழையுங்கள்.",
   "error.rate_limited": "அதிக முயற்சிகள். சிறிது நேரம் காத்திருந்து மீண்டும் முயற்சிக்கவும்.",
   "locale.en": "English",

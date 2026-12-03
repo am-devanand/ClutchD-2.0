@@ -15,14 +15,27 @@ dependency, and the contract needed before the UI can go further.
   assigned provider.
 - `POST /bookings/{id}/finalize` is owner-only and returns
   `403 "Only the assigned provider can invoice"` for members.
+- `BookingOut` now carries two server-derived fields (M3):
+  - `can_invoice: bool` — true **only** when the caller is the owner of the
+    assigned provider profile. It is never derived from a client role claim.
+  - `provider_owner_user_id: UUID | null` — the owner of the assigned provider,
+    so a member can be told who must invoice.
 
 **Current UI**
 
 - Membership is inferred from `/bookings?as_role=provider`; no client-side
   bypass is possible.
 - Owners and members can advance status and record cash.
-- Members see an explicit explanation instead of the invoice form. The owner
-  must create the invoice.
+- Invoice/finalize controls render only when `booking.can_invoice === true`.
+  A missing, `false` or malformed capability fails closed, so an owner with a
+  stale payload cannot invoice either.
+- Members see an owner-only invoice notice naming the server-provided owner (or
+  a neutral “owner details unavailable” line) and must tick an acknowledgement
+  before starting work. A provider party whose capability did not resolve sees
+  a restricted notice instead. The provider job list also marks jobs with
+  `can_invoice === false` as “Owner invoices”.
+- The UI never infers invoice rights from `providerBookingRole`, local roles or
+  `/providers/me`; those only decide whether to show the notice.
 
 **Future contract**
 
@@ -30,7 +43,7 @@ dependency, and the contract needed before the UI can go further.
    `/providers/me`) so the UI can name the member's role without guessing.
 2. Decide whether members may invoice. If yes, replace the owner-only check in
    `finalize` with an explicit permission (`provider.invoice`) and return that
-   permission to the client.
+   permission to the client; `can_invoice` would then reflect that permission.
 3. Return `owner_provider_id` and `member_role` on the booking detail payload so
    the invoice limitation can be shown before the user tries.
 
@@ -45,9 +58,11 @@ dependency, and the contract needed before the UI can go further.
 
 **Current UI**
 
-- The provider form says “Identifier only — this build has no file upload”.
-- Admin KYC copy says a masked number is not proof of a document and that no
-  document file is stored.
+- The provider form says “Identifier only — this build has no file upload or
+  storage”.
+- Admin and provider KYC copy says a masked number is not proof of a document,
+  that no document file is uploaded or stored, and that approving the
+  identifier does not verify an unavailable document.
 - No document preview, download or approval capability is fabricated.
 
 **Future contract**
@@ -74,6 +89,9 @@ dependency, and the contract needed before the UI can go further.
 
 - `/forgot` shows a generic success message and never reads `debug_code`.
 - `/reset` maps `invalid_code` to a localised “invalid or expired” message.
+- Registration and reset mirror the API policy of 10–128 characters with
+  upper/lower case and a digit. The 128-character limit is a validation message
+  rather than an HTML `maxLength`, so a long paste is never silently truncated.
 - No email is simulated.
 
 **Dependency**
@@ -85,13 +103,23 @@ the user will not receive an email outside local debug mode.
 
 **Current API**
 
-- `GET /admin/payments/reconciliation` is read-only and returns payments plus
-  outbox topics that need human handling.
+- `GET /admin/payments/reconciliation?limit=` is read-only and returns:
+  - `payments[]`: `id`, `booking_id`, `method`, `status`, `amount_paise`,
+    `currency`, `gateway_order_id`, `gateway_payment_id`,
+    `gateway_amount_paise`, `gateway_currency`, `gateway_captured_at`,
+    `manual_reference`, `manual_reconciliation_required`, `failure_reason`,
+    `captured_at`, `refunded_at`, `created_at`.
+  - `outbox[]`: `id`, `topic`, `dedupe_key`, `payload`, `created_at`,
+    `published_at`.
 
 **Current UI**
 
-- Admin shows payment status, booking, amount, gateway evidence and the
-  reconciliation reason, plus pending outbox topics.
+- Admin renders each payment as an evidence card: internal and gateway
+  amounts/currencies, mismatch and difference, gateway ids, capture/refund
+  times, manual settlement reference, reconciliation reason and booking link.
+- Queued actions show the localised topic, dedupe key, publication state and
+  instruction payload. Absent evidence is shown as “Not available”; the UI
+  never invents a gateway reference.
 - There is no refund button and no fake settlement.
 
 **Future contract**
@@ -107,3 +135,113 @@ it). It defaults to `false` in both `.env.example` files. Only local/dev builds
 against `PAYMENT_GATEWAY=fake` should set it to `true`, and it only reveals the
 “simulate payment” control. The API still refuses `PAYMENT_GATEWAY=fake` in
 production; that server check is the authoritative protection.
+
+## 6. Admin UPI QR settlement (H1, implemented)
+
+**Current API**
+
+- `GET /admin/payments/qr-pending?limit=` (admin only) returns only QR
+  payments in `created` or `pending` status. Each row contains `id`,
+  `booking_id`, `status`, `amount_paise`, `currency`, `booking_total_paise`,
+  `booking_currency`, `booking_status` and `created_at`.
+- `POST /payments/{payment_id}/confirm-qr` (admin only) accepts
+  `{amount_paise, upi_reference}`. The service re-checks the exact server-owned
+  invoice amount and currency, persists the trimmed reference, and writes
+  `payment.qr_confirmed` to the audit log. It never moves money.
+- Repeating the same reference is idempotent. A different reference against an
+  already-settled payment returns `409 already_paid`, records a durable
+  `payment.manual_settlement_conflict`, and leaves the original evidence
+  untouched.
+- Other contract errors: `400 amount_mismatch` / `currency_mismatch`,
+  `403 forbidden`, `404 not_found`, `409 already_paid` /
+  `duplicate_capture`, and `422 validation_error` for an invalid amount or a
+  reference outside 4–120 characters.
+
+**Current UI**
+
+- Admin shows expected invoice amount, intent amount, booking status, payment
+  status and the customer id when the admin bookings list is available.
+- The operator must enter the exact amount and bank/UPI reference and tick an
+  explicit acknowledgement that they independently verified the receipt. The
+  copy states that a customer screenshot or self-report is not proof.
+- Success is shown only after the API confirms; stale/duplicate/amount-mismatch
+  failures refresh the queue so a settled row is not retried.
+- The screen is a manual verification tool. It does not integrate with a bank,
+  verify UPI transaction status or execute refunds.
+
+**Remaining dependency**
+
+`/admin/payments/qr-pending` does not return a customer name or gateway/audit
+evidence. The UI joins the admin bookings list for `customer_id` when that
+section loads; if an operator needs a name or richer audit evidence in the QR
+queue, the endpoint must return it explicitly.
+
+## 7. Customer payment recovery and method switching (H2, implemented)
+
+**Current API**
+
+- `GET /payments/bookings/{booking_id}` (customer, assigned provider party or
+  admin) returns `PaymentOut[]` newest-first. It includes the payment status,
+  amount, method, gateway ids, gateway amount/currency/capture time,
+  `manual_reference`, `manual_reconciliation_required`, `failure_reason`,
+  `captured_at` and `refunded_at`. It deliberately does **not** return
+  `razorpay_key_id` or `upi_uri`.
+- `POST /payments/bookings/{booking_id}` with `{method}` and an optional
+  `Idempotency-Key` creates or resumes an intent. While a matching active intent
+  exists it returns that same payment/order plus `razorpay_key_id`/`upi_uri`
+  instead of minting a second Razorpay order
+  (`test_pending_intent_is_reused_after_reload`). It returns
+  `409 already_paid` for a captured row and `409 payment_method_conflict` for
+  an active intent with another method.
+- `POST /payments/{payment_id}/cancel` is customer-only. It locks the booking
+  then the payment, returns an already-closed row unchanged (idempotent), and
+  returns `409 already_paid` for captured/refund-pending/refunded rows. It never
+  cancels a settled charge.
+- A late gateway success after cancellation moves the row to `refund_pending`
+  with `failure_reason="payment_not_active"` and a durable
+  `payment.refund_required` outbox instruction. No refund worker exists, so this
+  phase does not claim a refund happened.
+
+**Current UI**
+
+- On load, the page derives its state from the payment list, not local state:
+  captured wins, then reconciliation (`refund_pending`/`refunded` or
+  `manual_reconciliation_required`), then the newest active (`created`/`pending`)
+  attempt.
+- An active attempt is restored by re-calling the create route with its stored
+  method; the returned server amount/currency/key/order are reused. No duplicate
+  order is created merely to resume.
+- Choosing another method opens an explicit confirmation. The switch calls
+  cancel → re-reads the authoritative list → stops if a captured or
+  reconciliation row appeared → only then creates the replacement. A cancel
+  failure never creates a new intent.
+- Late capture, refund-pending, refunded and already-paid states show a warning
+  telling the customer not to pay again and that an operator must resolve it.
+  The copy says no automatic refund has been issued.
+- A rapid-click lock prevents concurrent payment actions. Payment error codes
+  (`payment_method_conflict`, `already_paid`, `idempotency_closed`,
+  `idempotency_conflict`, `invalid_status`, …) map to localised English/Tamil
+  messages and trigger a refresh where the server state may have moved.
+- Cash confirmation stays provider-side; the customer sees “waiting for the
+  provider to confirm cash”.
+
+**Remaining dependency**
+
+- Real Razorpay capture/refund cannot be exercised locally. Refund execution
+  still needs an audited worker/endpoint; until then reconciliation is manual.
+- The payment list intentionally omits `razorpay_key_id`/`upi_uri`, so a resume
+  must go through the create route. If the API later adds a dedicated “intent
+  payload” read, the page can switch to it without changing the state rules.
+
+## 8. Error-code localisation (L1, implemented)
+
+`apps/web/src/lib/api.ts` maps every `ApiError`/`CaptureConflict` code emitted
+by the API, plus the framework `validation_error` and `rate_limited` codes, to
+an explicit English/Tamil message. Codes not directly reachable from a browser
+(webhook signature/event ids) still have safe copy so an internal detail is
+never rendered. The API remains the authority; the mapping only explains the
+code and never re-derives state from it.
+
+`apps/web/tests/api-errors.test.ts` reads the API source and fails if a code is
+added without a mapping or if the critical payment/provider codes collapse to
+the same message.

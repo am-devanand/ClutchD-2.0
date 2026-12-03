@@ -35,6 +35,83 @@
     { "id": "manual", "label": { "en": "Manual", "ta": "கையேடு" } },
     { "id": "automatic", "label": { "en": "Automatic", "ta": "தானியங்கி" } }
   ],
+  "urgencies": [
+    { "id": "low", "label": { "en": "Low urgency", "ta": "குறைந்த அவசரம்" } },
+    { "id": "medium", "label": { "en": "Medium urgency", "ta": "நடுத்தர அவசரம்" } },
+    { "id": "high", "label": { "en": "High urgency", "ta": "அதிக அவசரம்" } },
+    { "id": "critical", "label": { "en": "Critical urgency", "ta": "மிக அவசரம்" } }
+  ],
+  "kyc_document_types": [
+    { "id": "aadhaar", "label": { "en": "Aadhaar", "ta": "ஆதார்" } },
+    { "id": "driving_licence", "label": { "en": "Driving licence", "ta": "ஓட்டுநர் உரிமம்" } },
+    { "id": "gst", "label": { "en": "GST registration", "ta": "ஜிஎஸ்டி பதிவு" } },
+    { "id": "shop_licence", "label": { "en": "Shop licence", "ta": "கடை உரிமம்" } },
+    { "id": "other", "label": { "en": "Other document", "ta": "மற்ற ஆவணம்" } }
+  ],
+  "kyc_statuses": [
+    { "id": "pending", "label": { "en": "Pending review", "ta": "சரிபார்ப்பு நிலுவையில்" } },
+    { "id": "approved", "label": { "en": "Approved", "ta": "அங்கீகரிக்கப்பட்டது" } },
+    { "id": "rejected", "label": { "en": "Rejected", "ta": "நிராகரிக்கப்பட்டது" } }
+  ],
+  "payment_methods": [
+    { "id": "razorpay", "label": { "en": "UPI / card via Razorpay", "ta": "ரேஸர்பே வழியாக UPI / கார்டு" } },
+    { "id": "cash", "label": { "en": "Cash on completion", "ta": "முடிந்ததும் பணம்" } },
+    { "id": "qr", "label": { "en": "UPI QR to provider", "ta": "வழங்குநருக்கு UPI QR" } }
+  ],
+  "payment_statuses": [
+    { "id": "created", "label": { "en": "Started", "ta": "தொடங்கப்பட்டது" } },
+    { "id": "pending", "label": { "en": "Awaiting confirmation", "ta": "உறுதிப்படுத்தல் நிலுவையில்" } },
+    { "id": "captured", "label": { "en": "Paid", "ta": "செலுத்தப்பட்டது" } },
+    { "id": "failed", "label": { "en": "Failed", "ta": "தோல்வியடைந்தது" } },
+    { "id": "cancelled", "label": { "en": "Cancelled", "ta": "ரத்து செய்யப்பட்டது" } },
+    { "id": "refund_pending", "label": { "en": "Refund pending", "ta": "பணத்திருப்பம் நிலுவையில்" } },
+    { "id": "refunded", "label": { "en": "Refunded", "ta": "திருப்பிச் செலுத்தப்பட்டது" } }
+  ],
+  "payment_failure_reasons": [
+    { "id": "cancelled_by_customer", "label": { "en": "Cancelled by the customer", "ta": "வாடிக்கையாளரால் ரத்து செய்யப்பட்டது" } },
+    { "id": "invoice_changed", "label": { "en": "Invoice changed before payment", "ta": "பணம் செலுத்தும் முன் விலைப்பட்டியல் மாறியது" } },
+    { "id": "booking_cancelled", "label": { "en": "Booking cancelled", "ta": "பதிவு ரத்து செய்யப்பட்டது" } },
+    { "id": "payment_not_active", "label": { "en": "Payment attempt was no longer active", "ta": "பண முயற்சி இனி செயலில் இல்லை" } },
+    { "id": "booking_not_payable", "label": { "en": "Booking is not payable in its current state", "ta": "தற்போதைய நிலையில் பதிவுக்கு பணம் செலுத்த முடியாது" } },
+    { "id": "amount_mismatch", "label": { "en": "Amount does not match the invoice", "ta": "தொகை விலைப்பட்டியலுடன் பொருந்தவில்லை" } },
+    { "id": "currency_mismatch", "label": { "en": "Currency does not match the invoice", "ta": "நாணயம் விலைப்பட்டியலுடன் பொருந்தவில்லை" } },
+    { "id": "duplicate_capture", "label": { "en": "Duplicate capture", "ta": "நகல் வசூல்" } },
+    { "id": "duplicate_gateway_payment_id", "label": { "en": "Duplicate gateway payment id", "ta": "நகல் கேட்வே பணக் குறியீடு" } },
+    { "id": "duplicate_manual_settlement", "label": { "en": "Second manual settlement attempt", "ta": "இரண்டாவது கைமுறை தீர்வு முயற்சி" } },
+    { "id": "extra_charge_after_refund_pending", "label": { "en": "Extra charge after refund was queued", "ta": "பணத்திருப்பம் வரிசைப்படுத்தப்பட்ட பின் கூடுதல் வசூல்" } },
+    { "id": "already_settled_by_gateway", "label": { "en": "Already settled through the gateway", "ta": "ஏற்கனவே கேட்வே வழியாக தீர்க்கப்பட்டது" } },
+    { "id": "payment_awaiting_refund", "label": { "en": "Payment is awaiting refund", "ta": "பணம் திருப்பிச் செலுத்தப்பட காத்திருக்கிறது" } },
+    { "id": "extra_charge_after_settlement", "label": { "en": "Extra charge after settlement", "ta": "தீர்வுக்குப் பின் கூடுதல் வசூல்" } }
+  ],
+  "cancellation_reasons": [
+    { "id": "changed_mind", "label": { "en": "Changed my mind", "ta": "என் மனதை மாற்றிக்கொண்டேன்" } },
+    { "id": "found_other_provider", "label": { "en": "Found another provider", "ta": "வேறொரு வழங்குநரைக் கண்டேன்" } },
+    { "id": "provider_too_late", "label": { "en": "Provider is taking too long", "ta": "வழங்குநர் அதிக நேரம் எடுக்கிறார்" } },
+    { "id": "price_too_high", "label": { "en": "Price is too high", "ta": "விலை மிக அதிகம்" } },
+    { "id": "emergency", "label": { "en": "Emergency", "ta": "அவசரநிலை" } },
+    { "id": "other", "label": { "en": "Other reason", "ta": "மற்ற காரணம்" } }
+  ],
+  "actor_roles": [
+    { "id": "customer", "label": { "en": "Customer", "ta": "வாடிக்கையாளர்" } },
+    { "id": "provider", "label": { "en": "Provider", "ta": "சேவை வழங்குநர்" } },
+    { "id": "admin", "label": { "en": "Admin", "ta": "நிர்வாகி" } },
+    { "id": "system", "label": { "en": "System", "ta": "கணினி" } }
+  ],
+  "booking_event_types": [
+    { "id": "status_change", "label": { "en": "Status updated", "ta": "நிலை புதுப்பிக்கப்பட்டது" } }
+  ],
+  "booking_event_notes": [
+    { "id": "created", "label": { "en": "Request created", "ta": "கோரிக்கை உருவாக்கப்பட்டது" } },
+    { "id": "offer accepted", "label": { "en": "Offer accepted", "ta": "சலுகை ஏற்கப்பட்டது" } },
+    { "id": "invoice finalized", "label": { "en": "Invoice finalized", "ta": "விலைப்பட்டியல் இறுதி செய்யப்பட்டது" } }
+  ],
+  "outbox_topics": [
+    { "id": "payment.refund_required", "label": { "en": "Refund required", "ta": "பணத்திருப்பம் தேவை" } },
+    { "id": "payment.reconciliation_required", "label": { "en": "Payment reconciliation required", "ta": "பண சமரசம் தேவை" } },
+    { "id": "payment.gateway_id_conflict", "label": { "en": "Gateway id conflict", "ta": "கேட்வே குறியீடு முரண்பாடு" } },
+    { "id": "payment.webhook_malformed", "label": { "en": "Malformed payment webhook", "ta": "தவறான பண வெப்ஹூக்" } },
+    { "id": "payment.manual_settlement_conflict", "label": { "en": "Manual settlement conflict", "ta": "கைமுறை தீர்வு முரண்பாடு" } }
+  ],
   "expertise": [
     { "id": "engine", "label": { "en": "Engine repair", "ta": "எஞ்சின் பழுது" } },
     { "id": "electrical", "label": { "en": "Electrical systems", "ta": "மின்சார அமைப்புகள்" } },

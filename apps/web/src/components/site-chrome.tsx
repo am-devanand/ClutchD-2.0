@@ -1,8 +1,10 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useI18n } from "@/lib/i18n";
+import { isActiveNav } from "@/lib/navigation";
 import type { Locale } from "@clutchd/domain";
 import { useSession } from "@/lib/session";
 
@@ -32,7 +34,7 @@ export function LocaleToggle({ compact = false }: { compact?: boolean }) {
           type="button"
           onClick={() => setLocale(option.id)}
           aria-pressed={locale === option.id}
-          className={`rounded-full px-2.5 py-1 text-xs font-semibold transition-colors ${
+          className={`min-h-8 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/60 ${
             locale === option.id ? "bg-ink text-paper" : "text-ink-soft hover:text-ink"
           }`}
         >
@@ -48,6 +50,16 @@ export function SiteHeader() {
   const { user, loading, logout } = useSession();
   const pathname = usePathname();
   const router = useRouter();
+  const navRef = useRef<HTMLElement | null>(null);
+
+  // On a narrow screen the active tab can sit outside the scrollable strip.
+  // Bring it into view without moving the page itself.
+  useEffect(() => {
+    const nav = navRef.current;
+    const active = nav?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!nav || !active || nav.scrollWidth <= nav.clientWidth) return;
+    active.scrollIntoView({ inline: "center", block: "nearest" });
+  }, [pathname, user?.id]);
 
   const isAdmin = Boolean(user?.roles?.includes("admin"));
   const links: Array<{ href: string; label: string }> = [
@@ -70,30 +82,48 @@ export function SiteHeader() {
 
   return (
     <header className="sticky top-0 z-40 border-b border-line/80 bg-paper/90 backdrop-blur">
-      <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3 sm:px-6">
-        <Link href="/" className="flex items-center gap-2.5">
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3 sm:px-6">
+        <Link
+          href="/"
+          className="flex items-center gap-2.5 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/60"
+        >
           <BrandMark />
           <span className="font-display text-xl tracking-tight">ClutchD</span>
         </Link>
 
-        <nav className="order-3 flex w-full items-center gap-1 overflow-x-auto text-sm sm:order-none sm:w-auto">
-          {links.map((link) => {
-            const active = pathname === link.href || pathname.startsWith(`${link.href}/`);
-            return (
-              <Link
-                key={link.href}
-                href={link.href}
-                className={`whitespace-nowrap rounded-full px-3 py-1.5 transition-colors ${
-                  active ? "bg-ink/8 font-semibold text-ink" : "text-ink-soft hover:bg-ink/5 hover:text-ink"
-                }`}
-              >
-                {link.label}
-              </Link>
-            );
-          })}
-        </nav>
+        {/* The mobile nav scrolls horizontally. The right-edge fade makes the
+            extra items discoverable instead of looking like a dead end. */}
+        <div className="relative order-3 w-full min-w-0 sm:order-none sm:w-auto">
+          <nav
+            ref={navRef}
+            aria-label={t("nav.primaryLabel")}
+            className="-mx-1 flex items-center gap-1 overflow-x-auto overscroll-x-contain px-1 py-0.5 text-sm [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:mx-0 sm:px-0"
+          >
+            {links.map((link) => {
+              const active = isActiveNav(pathname, link.href);
+              return (
+                <Link
+                  key={link.href}
+                  href={link.href}
+                  aria-current={active ? "page" : undefined}
+                  className={`inline-flex min-h-9 shrink-0 items-center whitespace-nowrap rounded-full px-3.5 py-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/60 ${
+                    active
+                      ? "bg-ink font-semibold text-paper"
+                      : "text-ink-soft hover:bg-ink/5 hover:text-ink"
+                  }`}
+                >
+                  {link.label}
+                </Link>
+              );
+            })}
+          </nav>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 right-0 w-7 bg-gradient-to-l from-paper to-transparent sm:hidden"
+          />
+        </div>
 
-        <div className="ml-auto flex items-center gap-2.5">
+        <div className="ms-auto flex shrink-0 items-center gap-2">
           <LocaleToggle compact />
           {loading ? (
             <span className="h-8 w-20 animate-pulse rounded-full bg-line/60" aria-hidden />
@@ -109,7 +139,7 @@ export function SiteHeader() {
               <button
                 type="button"
                 onClick={handleLogout}
-                className="rounded-full px-3 py-1.5 text-xs font-semibold text-ink-soft hover:bg-ink/5 hover:text-ink"
+                className="inline-flex min-h-9 items-center rounded-full px-3 py-2 text-xs font-semibold text-ink-soft hover:bg-ink/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/60"
               >
                 {t("nav.logout")}
               </button>

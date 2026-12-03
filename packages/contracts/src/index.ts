@@ -86,6 +86,10 @@ export interface Booking {
   customer_id: string;
   vehicle_id: string;
   provider_id: string | null;
+  /** Server-derived: true only for the owner of the assigned provider. */
+  can_invoice?: boolean;
+  /** Server-derived owner of the assigned provider profile, when there is one. */
+  provider_owner_user_id?: string | null;
   status: BookingStatus;
   issue_tag: string | null;
   service_id: string | null;
@@ -162,6 +166,14 @@ export interface Payment {
   currency: string;
   gateway_order_id: string | null;
   gateway_payment_id: string | null;
+  gateway_amount_paise?: number | null;
+  gateway_currency?: string | null;
+  gateway_captured_at?: string | null;
+  manual_reference?: string | null;
+  manual_reconciliation_required?: boolean;
+  failure_reason?: string | null;
+  captured_at?: string | null;
+  refunded_at?: string | null;
   created_at: string;
 }
 

@@ -98,6 +98,9 @@ class Payment(UUIDPrimaryKey, Timestamps, Base):
     currency: Mapped[str] = mapped_column(String(3), default="INR")
     gateway_order_id: Mapped[str | None] = mapped_column(String(120))
     gateway_payment_id: Mapped[str | None] = mapped_column(String(120))
+    # Admin-verified bank/UPI reference for a manual QR settlement. It is not a
+    # gateway payment id and must never be used to issue a gateway refund.
+    manual_reference: Mapped[str | None] = mapped_column(String(120))
     # Independent gateway evidence for money actually collected. These stay
     # NULL for cash/QR/manual settlements and for legacy rows whose gateway
     # amount was never recorded.

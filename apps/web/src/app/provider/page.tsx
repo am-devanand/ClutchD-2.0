@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useVisibilityPolling } from "@/lib/polling";
 import { useRouter } from "next/navigation";
 import type { Booking, BookingOffer, Provider } from "@clutchd/contracts";
 import {
@@ -10,13 +11,16 @@ import {
   expertiseOptions,
   getIssueTag,
   getService,
+  kycDocumentTypeLabel,
+  kycDocumentTypes,
+  kycStatusLabel,
   labelFor,
   providerKindLabel,
 } from "@clutchd/domain";
 import { api, errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { DEFAULT_CITY, DEFAULT_LAT, DEFAULT_LON } from "@/lib/config";
-import { formatDateTime, formatDistance, formatMoney, humanise } from "@/lib/format";
+import { formatDateTime, formatDistance, formatMoney } from "@/lib/format";
 import { actionableOffers, bookingAmountPaise, isOfferExpired } from "@/lib/booking";
 import { parseCoordinate, parseIntInRange } from "@/lib/validation";
 import { AuthGuard } from "@/components/auth-guard";
@@ -141,38 +145,29 @@ function ProviderConsole() {
     void load();
   }, []);
 
-  // Poll the offer feed while the tab is visible. Errors are swallowed so a
-  // transient failure never clears offers the provider can still act on.
-  const offerPollInFlight = useRef(false);
-  const pollOffers = useCallback(async () => {
-    if (offerPollInFlight.current) return;
-    offerPollInFlight.current = true;
-    try {
-      const offerList = await api.get<BookingOffer[]>("/api/v1/offers/mine");
+  // Refresh the provider profile, availability, offers and assigned jobs while
+  // the tab is visible. Each request fails independently so one transient error
+  // never clears the lists the provider can still act on. The poller skips
+  // hidden tabs, de-duplicates overlapping ticks and refreshes on re-focus.
+  const pollConsole = useCallback(async () => {
+    const [mine, offerList, jobList] = await Promise.all([
+      api.get<Provider[]>("/api/v1/providers/me").catch(() => null),
+      api.get<BookingOffer[]>("/api/v1/offers/mine").catch(() => null),
+      api
+        .get<Booking[]>("/api/v1/bookings?as_role=provider&limit=25")
+        .catch(() => null),
+    ]);
+    if (mine) setProviders(mine);
+    if (offerList) {
       // Drop anything already expired; an expired offer must never look
       // actionable even if the server response is slightly stale.
       setOffers(actionableOffers(offerList));
-    } catch {
-      // Keep the last good list; the next tick will retry.
-    } finally {
-      offerPollInFlight.current = false;
     }
+    // Jobs also reflect customer cancellations and status changes.
+    if (jobList) setJobs(jobList);
   }, []);
 
-  useEffect(() => {
-    const tick = () => {
-      if (document.visibilityState === "visible") void pollOffers();
-    };
-    const timer = window.setInterval(tick, 15_000);
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") void pollOffers();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [pollOffers]);
+  useVisibilityPolling(pollConsole, 15_000);
 
   async function refresh() {
     setBusy("refresh");
@@ -500,12 +495,12 @@ function ProviderConsole() {
                     <div className="mt-4 flex flex-wrap gap-1.5">
                       {provider.expertise.map((id) => (
                         <span key={id} className="rounded-full bg-paper-deep px-2.5 py-1 text-[11px] text-ink-soft">
-                          {labelFor(expertiseOptions.find((item) => item.id === id), locale) || humanise(id)}
+                          {labelFor(expertiseOptions.find((item) => item.id === id), locale) || id}
                         </span>
                       ))}
                       {provider.services.map((id) => (
                         <span key={id} className="rounded-full border border-line px-2.5 py-1 text-[11px] text-ink-faint">
-                          {labelFor(services.find((item) => item.id === id), locale) || humanise(id)}
+                          {labelFor(services.find((item) => item.id === id), locale) || id}
                         </span>
                       ))}
                     </div>
@@ -519,8 +514,8 @@ function ProviderConsole() {
                       </div>
                       <div className="mt-3 grid gap-3 sm:grid-cols-[0.8fr_1fr_auto]">
                         <Select value={kycType} onChange={(event) => setKycType(event.target.value)} aria-label={t("provider.kyc.documentType")}>
-                          {["aadhaar", "driving_licence", "gst", "shop_licence", "other"].map((type) => (
-                            <option key={type} value={type}>{humanise(type)}</option>
+                          {kycDocumentTypes.map((type) => (
+                            <option key={type.id} value={type.id}>{labelFor(type, locale)}</option>
                           ))}
                         </Select>
                         <Input value={kycIdentifier} onChange={(event) => setKycIdentifier(event.target.value)} placeholder={t("provider.kyc.identifier")} maxLength={40} />
@@ -537,8 +532,8 @@ function ProviderConsole() {
                         ) : (
                           providerDocs.map((doc) => (
                             <li key={doc.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                              <span className="text-ink-soft">{humanise(doc.document_type)} {doc.notes ? `· ${doc.notes}` : ""}</span>
-                              <StatusBadge status={doc.status} />
+                              <span className="text-ink-soft">{kycDocumentTypeLabel(doc.document_type, locale)} {doc.notes ? `· ${doc.notes}` : ""}</span>
+                              <StatusBadge status={doc.status} label={kycStatusLabel(doc.status, locale)} />
                             </li>
                           ))
                         )}
@@ -631,7 +626,10 @@ function ProviderConsole() {
                             {amount === null ? t("bookings.estimate") : formatMoney(amount)}
                           </p>
                         </div>
-                        <div className="flex items-center gap-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {job.can_invoice === false && (
+                            <Badge tone="warning">{t("provider.jobs.ownerInvoice")}</Badge>
+                          )}
                           <StatusBadge status={job.status} label={bookingStatusLabel(job.status, locale)} />
                           <ArrowIcon className="size-4 text-ink-faint transition-transform group-hover:translate-x-1" />
                         </div>

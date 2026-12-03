@@ -741,6 +741,7 @@ async def capture(
     gateway_confirmed: bool = False,
     gateway_order_id: str | None = None,
     gateway_captured_at: datetime | None = None,
+    manual_reference: str | None = None,
     actor_user_id=None,
     actor_role: str = "system",
     audit_action: str = "payment.captured",
@@ -786,6 +787,37 @@ async def capture(
 
     # Idempotent replay of the same successful capture.
     if payment.status in SETTLED_PAYMENT_STATUSES:
+        if not gateway_confirmed and manual_reference:
+            # A repeated admin QR confirmation is idempotent only when it names
+            # the same transfer. A different reference is a second manual
+            # settlement attempt against an already-settled payment: record the
+            # conflict durably and refuse to overwrite the original evidence.
+            if (
+                payment.manual_reference
+                and payment.manual_reference != manual_reference
+            ):
+                await _record_manual_settlement_conflict(
+                    db,
+                    payment,
+                    booking,
+                    reason="duplicate_manual_settlement",
+                    actor_user_id=actor_user_id,
+                    actor_role=actor_role,
+                    confirmed_by=confirmed_by,
+                    gateway_payment_id=payment.gateway_payment_id,
+                )
+                raise CaptureConflict(
+                    "already_paid",
+                    "This payment was already settled with a different reference; "
+                    "the second manual attempt was recorded for review",
+                    status_code=409,
+                    recorded=True,
+                    outcome="manual_settlement_conflict",
+                )
+            if not payment.manual_reference:
+                payment.manual_reference = manual_reference
+                await db.flush()
+            return payment
         if gateway_confirmed:
             if (
                 gateway_payment_id
@@ -1063,6 +1095,8 @@ async def capture(
         "gateway_payment_id": gateway_payment_id or payment.gateway_payment_id,
         "captured_at": now,
     }
+    if manual_reference:
+        values["manual_reference"] = manual_reference
     values.update(evidence)
     result = await db.execute(
         update(Payment)
@@ -1115,6 +1149,7 @@ async def capture(
                 "gateway_payment_id": payment.gateway_payment_id,
                 "gateway_amount_paise": payment.gateway_amount_paise,
                 "gateway_currency": payment.gateway_currency,
+                "manual_reference": payment.manual_reference,
                 "confirmed_by": confirmed_by,
                 "actor_role": actor_role,
             },
@@ -1171,21 +1206,126 @@ async def confirm_cash(
     )
 
 
-async def confirm_qr_admin(
-    db: AsyncSession, payment: Payment, *, admin_user_id
+async def cancel_intent(
+    db: AsyncSession, payment: Payment, *, customer_user_id
 ) -> Payment:
-    """QR/UPI settlement must be evidenced by a gateway webhook or an admin.
-    The customer tapping "I paid" is deliberately not sufficient (V1 flaw P-3)."""
+    """Cancel an unpaid intent so the booking is not locked to one method.
+
+    Only the booking's customer may cancel. The booking row is locked first,
+    then the payment row, matching capture's lock order: a cancellation racing
+    a capture therefore serialises instead of silently discarding money. A
+    captured/refund row is never cancelled. Repeating the cancellation returns
+    the already-closed row unchanged (idempotent).
+    """
+    booking = await db.get(Booking, payment.booking_id)
+    if booking is None:
+        raise ApiError("not_found", "Payment not found", status_code=404)
+    if str(booking.customer_id) != str(customer_user_id):
+        raise ApiError(
+            "forbidden",
+            "Only the customer can cancel a payment attempt",
+            status_code=403,
+        )
+
+    locked_booking = await _lock_booking(db, booking.id)
+    if locked_booking is None:
+        raise ApiError("not_found", "Payment not found", status_code=404)
+    locked = await _lock_payment(db, payment.id)
+    if locked is None:
+        raise ApiError("not_found", "Payment not found", status_code=404)
+    payment = locked
+
+    if payment.status in CLOSED_PAYMENT_STATUSES:
+        return payment
+    if payment.status in RECONCILIATION_STATUSES or payment.status in (
+        SETTLED_PAYMENT_STATUSES
+    ):
+        raise ApiError(
+            "already_paid",
+            "This payment is already settled or awaiting reconciliation and "
+            "cannot be cancelled",
+            status_code=409,
+        )
+    if payment.status not in ACTIVE_PAYMENT_STATUSES:
+        raise ApiError(
+            "invalid_payment", "This payment cannot be cancelled", status_code=409
+        )
+
+    previous_status = payment.status
+    payment.status = "cancelled"
+    payment.failure_reason = "cancelled_by_customer"
+    db.add(
+        AuditLog(
+            actor_user_id=customer_user_id,
+            action="payment.cancelled_by_customer",
+            entity_type="payment",
+            entity_id=str(payment.id),
+            payload={
+                "payment_id": str(payment.id),
+                "booking_id": str(payment.booking_id),
+                "method": payment.method,
+                "previous_status": previous_status,
+                "gateway_order_id": payment.gateway_order_id,
+                "refund_executed": False,
+            },
+        )
+    )
+    await db.flush()
+    return payment
+
+
+async def confirm_qr_admin(
+    db: AsyncSession,
+    payment: Payment,
+    *,
+    admin_user_id,
+    amount_paise: int,
+    upi_reference: str,
+) -> Payment:
+    """Settle a QR/UPI intent with admin-verified evidence.
+
+    The customer tapping "I paid" is deliberately not sufficient (V1 flaw P-3).
+    An admin must first verify the transfer in the provider's bank/UPI account,
+    then submit the exact server-owned invoice amount and the bank/UPI
+    transaction reference. The amount and currency are re-checked here, and the
+    reference is persisted on the payment plus in the audit log. No refund or
+    money movement happens in this function.
+    """
     if payment.method != "qr":
         raise ApiError(
             "invalid_payment", "Only QR payments use this endpoint", status_code=409
         )
+    booking = await db.get(Booking, payment.booking_id)
+    if booking is None:
+        raise ApiError("not_found", "Booking not found", status_code=404)
+    # Only an active attempt needs the amount check up-front. A closed attempt
+    # is rejected by ``capture`` with its own terminal-state error, and a
+    # settled one is an idempotent replay keyed by the reference.
+    if payment.status in ACTIVE_PAYMENT_STATUSES:
+        if (
+            amount_paise != booking.total_paise
+            or payment.amount_paise != booking.total_paise
+        ):
+            raise ApiError(
+                "amount_mismatch",
+                "The confirmed amount does not match the current invoice",
+                status_code=400,
+            )
+        if payment.currency != booking.currency:
+            raise ApiError(
+                "currency_mismatch",
+                "The payment currency does not match the invoice",
+                status_code=400,
+            )
     return await capture(
         db,
         payment,
         gateway_payment_id=None,
         confirmed_by="admin_qr",
         gateway_confirmed=False,
+        amount_paise=amount_paise,
+        currency=booking.currency,
+        manual_reference=upi_reference,
         actor_user_id=admin_user_id,
         actor_role="admin",
         audit_action="payment.qr_confirmed",

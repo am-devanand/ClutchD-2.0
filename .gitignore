@@ -42,6 +42,8 @@ yarn-error.log*
 playwright-report/
 test-results/
 coverage/
+# Browser-automation helpers, logs and mocked screenshots are scratch data.
+.playwright-mcp/
 
 # ── Uploads / runtime data ───────────────────────────────────────────────
 uploads/

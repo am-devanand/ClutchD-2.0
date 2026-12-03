@@ -3,7 +3,15 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { Vehicle } from "@clutchd/contracts";
-import { formatPlateLive, fuelTypeLabel, isValidIndianPlate, transmissionLabel } from "@clutchd/domain";
+import {
+  formatPlateLive,
+  fuelTypeLabel,
+  fuelTypes,
+  isValidIndianPlate,
+  labelFor,
+  transmissionLabel,
+  transmissions,
+} from "@clutchd/domain";
 import { api, errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { parseOdometer, parseVehicleYear } from "@/lib/validation";
@@ -22,9 +30,6 @@ import {
   SuccessNotice,
 } from "@/components/ui";
 import { ArrowIcon, CarIcon, DocIcon, GarageIcon, PinIcon, PlusIcon, WrenchIcon } from "@/components/icons";
-
-const FUELS = ["petrol", "diesel", "cng", "electric", "hybrid"] as const;
-const TRANSMISSIONS = ["manual", "automatic"] as const;
 
 export default function GaragePage() {
   return (
@@ -206,16 +211,16 @@ function Garage() {
             <Field label={t("garage.fuel")} htmlFor="fuel" hint={t("common.optional")}>
               <Select id="fuel" value={draft.fuel_type} onChange={(event) => update("fuel_type", event.target.value)}>
                 <option value="">—</option>
-                {FUELS.map((fuel) => (
-                  <option key={fuel} value={fuel}>{fuelTypeLabel(fuel, locale)}</option>
+                {fuelTypes.map((fuel) => (
+                  <option key={fuel.id} value={fuel.id}>{labelFor(fuel, locale)}</option>
                 ))}
               </Select>
             </Field>
             <Field label={t("garage.transmission")} htmlFor="transmission" hint={t("common.optional")}>
               <Select id="transmission" value={draft.transmission} onChange={(event) => update("transmission", event.target.value)}>
                 <option value="">—</option>
-                {TRANSMISSIONS.map((value) => (
-                  <option key={value} value={value}>{transmissionLabel(value, locale)}</option>
+                {transmissions.map((option) => (
+                  <option key={option.id} value={option.id}>{labelFor(option, locale)}</option>
                 ))}
               </Select>
             </Field>

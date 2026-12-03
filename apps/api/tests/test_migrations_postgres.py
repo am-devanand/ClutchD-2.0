@@ -39,6 +39,10 @@ TEST_POSTGRES_URL = os.environ.get("TEST_POSTGRES_URL", "")
 # Named in every assertion so a failure says which engine produced it.
 ENGINE = "PostgreSQL + PostGIS"
 
+# The current Alembic head. Update this whenever a migration is added, so a
+# forgotten revision is caught here instead of only in a deploy.
+HEAD_REVISION = "0003_manual_qr_reference"
+
 # Every application table the migrations create, apart from PostGIS-owned objects.
 APP_TABLES = {
     "audit_logs",
@@ -158,6 +162,18 @@ def _postgis_installed(database: str) -> bool:
         _fetch(database, "SELECT count(*) AS n FROM pg_extension WHERE extname = 'postgis'")
     )
     return rows[0]["n"] == 1
+
+
+def _payment_columns(database: str) -> dict[str, dict]:
+    rows = asyncio.run(
+        _fetch(
+            database,
+            "SELECT column_name, data_type, is_nullable, character_maximum_length "
+            "FROM information_schema.columns WHERE table_schema = 'public' "
+            "AND table_name = 'payments'",
+        )
+    )
+    return {row["column_name"]: dict(row) for row in rows}
 
 
 def _index_definitions(database: str) -> dict[str, str]:
@@ -378,10 +394,19 @@ def test_upgrade_check_downgrade_roundtrip(fresh_database: str) -> None:
     # 1. Extension + tables + functional indexes, in dependency order.
     _alembic(fresh_database, "upgrade", "head")
 
-    assert _alembic_version(fresh_database) == "0002_payment_integrity", f"stamp on {ENGINE}"
+    assert _alembic_version(fresh_database) == HEAD_REVISION, f"stamp on {ENGINE}"
     tables = _tables(fresh_database)
     assert tables >= APP_TABLES, f"missing tables on {ENGINE}: {sorted(APP_TABLES - tables)}"
     assert "spatial_ref_sys" in tables, f"PostGIS tables missing on {ENGINE}"
+
+    # 1b. 0003 added the durable manual-settlement reference exactly once, as a
+    #     nullable bounded string; cash and gateway rows legitimately leave it NULL.
+    columns = _payment_columns(fresh_database)
+    assert "manual_reference" in columns, f"manual_reference missing on {ENGINE}"
+    manual_reference = columns["manual_reference"]
+    assert manual_reference["data_type"] == "character varying"
+    assert manual_reference["character_maximum_length"] == 120
+    assert manual_reference["is_nullable"] == "YES"
 
     # 2. No model drift. PostGIS-owned objects are filtered in migrations/env.py.
     _alembic(fresh_database, "check")
@@ -477,10 +502,11 @@ def test_upgrade_check_downgrade_roundtrip(fresh_database: str) -> None:
     #    re-check drift.
     _alembic(fresh_database, "upgrade", "head")
 
-    assert _alembic_version(fresh_database) == "0002_payment_integrity"
+    assert _alembic_version(fresh_database) == HEAD_REVISION
     assert _tables(fresh_database) >= APP_TABLES, f"re-upgrade incomplete on {ENGINE}"
     assert _postgis_installed(fresh_database), f"postgis missing after re-upgrade on {ENGINE}"
     assert set(POSTGIS_INDEXES) <= set(_index_definitions(fresh_database))
+    assert "manual_reference" in _payment_columns(fresh_database)
     assert _database_check_constraint_names(fresh_database) == expected_checks
     _alembic(fresh_database, "check")
 
@@ -493,7 +519,32 @@ def test_upgrade_is_idempotent(fresh_database: str) -> None:
     _alembic(fresh_database, "upgrade", "head")
 
     assert _tables(fresh_database) == before, f"second upgrade changed the schema on {ENGINE}"
+    assert _alembic_version(fresh_database) == HEAD_REVISION
+    assert "manual_reference" in _payment_columns(fresh_database)
+
+
+def test_manual_reference_migration_adds_and_removes_only_its_column(
+    fresh_database: str,
+) -> None:
+    """0003 must be reversible without touching settlement evidence."""
+    _alembic(fresh_database, "upgrade", "0002_payment_integrity")
+    assert "manual_reference" not in _payment_columns(fresh_database)
+    columns_at_0002 = set(_payment_columns(fresh_database))
+
+    _alembic(fresh_database, "upgrade", "head")
+    columns_at_head = _payment_columns(fresh_database)
+    assert set(columns_at_head) == columns_at_0002 | {"manual_reference"}
+    assert columns_at_head["manual_reference"]["character_maximum_length"] == 120
+    assert columns_at_head["manual_reference"]["is_nullable"] == "YES"
+
+    _alembic(fresh_database, "downgrade", "0002_payment_integrity")
+    assert set(_payment_columns(fresh_database)) == columns_at_0002
     assert _alembic_version(fresh_database) == "0002_payment_integrity"
+
+    # Re-applying must be a clean upgrade, not a partially stamped database.
+    _alembic(fresh_database, "upgrade", "head")
+    assert _alembic_version(fresh_database) == HEAD_REVISION
+    assert set(_payment_columns(fresh_database)) == set(columns_at_head)
 
 
 def test_payment_integrity_migration_repairs_legacy_rows(fresh_database: str) -> None:
