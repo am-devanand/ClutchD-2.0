@@ -1708,6 +1708,51 @@ async def test_active_intent_is_still_reusable_by_its_key(app_client, db_session
     assert await _payment_status(db_session, first.json()["payment_id"]) == "created"
 
 
+@pytest.mark.asyncio
+async def test_unkeyed_reuse_cannot_resume_a_reconciliation_required_intent(
+    app_client, db_session
+) -> None:
+    """The unkeyed path applies the same rule as a keyed idempotency retry."""
+    ctx = await payment_ready_booking(app_client, db_session, "l1unkeyed")
+    url = f"/api/v1/payments/bookings/{ctx['booking_id']}"
+
+    created = await app_client.post(
+        url, json={"method": "razorpay"}, headers=auth_header(ctx["customer_token"])
+    )
+    assert created.status_code == 201, created.text
+    payment_id = created.json()["payment_id"]
+    original_order = created.json()["gateway_order_id"]
+    assert original_order
+
+    await db_session.rollback()
+    payment = await db_session.get(Payment, uuid.UUID(str(payment_id)))
+    assert payment is not None
+    payment.status = "created"
+    payment.manual_reconciliation_required = True
+    await db_session.commit()
+
+    reused = await app_client.post(
+        url, json={"method": "razorpay"}, headers=auth_header(ctx["customer_token"])
+    )
+    assert reused.status_code == 409, reused.text
+    assert reused.json()["error"]["code"] == "already_paid"
+    assert "razorpay_key_id" not in reused.json()
+    assert "gateway_order_id" not in reused.json()
+
+    await db_session.rollback()
+    count = await db_session.scalar(
+        select(func.count())
+        .select_from(Payment)
+        .where(Payment.booking_id == uuid.UUID(str(ctx["booking_id"])))
+    )
+    assert count == 1, "the unkeyed path minted a second payment intent"
+
+    stored = await _payment(db_session, payment_id)
+    assert stored.status == "created"
+    assert stored.manual_reconciliation_required is True
+    assert stored.gateway_order_id == original_order
+
+
 # ── L-2: bounded unmatched-webhook retry ───────────────────────────────────
 
 

@@ -718,6 +718,75 @@ outbox deduplication and no partial mutations.
 
 ---
 
+## 2026-12-04 — Freebuff F-1/F-2/F-3 operational review
+
+### Changed
+
+- Added the read-only, admin-only `GET /api/v1/admin/payments/investigations`
+  endpoint. It returns paginated, explicitly selected evidence for exactly
+  `payment.webhook_unmatched`, `payment.webhook_unknown_order` and
+  `payment.manual_reference_duplicate`, links only validated payment/booking
+  ids, distinguishes pending from terminal unknown orders, and never echoes
+  raw outbox payloads or unrelated topics.
+- Added `0005_duplicate_reference_reason`, a reversible data-only migration
+  that backfills `payments.failure_reason = "duplicate_manual_reference"` for
+  rows repaired by `0004` that still have durable duplicate-report evidence and
+  `manual_reconciliation_required = true`. `failure_reason` is a nullable
+  `VARCHAR(255)` without a CHECK constraint and the reason already exists in
+  `packages/domain/taxonomy.json`; no schema or enum change was needed.
+- Fixed unkeyed `create_intent` reuse so an active attempt flagged
+  `manual_reconciliation_required` is rejected with `409 already_paid`, matching
+  the keyed idempotency path. Captured, refund and reconciliation states remain
+  blocked without leaking gateway payloads.
+- Added the admin investigations section, helpers, EN/TA copy and domain outbox
+  topic labels. The UI states plainly that no refund or resolution is automatic.
+- Added an isolated GitHub Actions `e2e` job (Node 22, `npm ci`, Chromium plus
+  system dependencies, `npm run test:e2e`, failure-only report upload). Existing
+  jobs are unchanged.
+- Added API regression tests for the investigation queue and unkeyed reuse
+  policy, PostgreSQL assertions for the `0005` backfill, web helper tests, and a
+  Playwright spec for the investigation UI.
+
+### Why
+
+The operational review required operators to see durable evidence for
+unmatched/unknown-order webhooks and legacy duplicate UPI references without
+gaining any automatic money movement, required both intent-reuse paths to apply
+one policy, and required committed browser tests to run on a clean CI runner.
+
+### Verified
+
+| Command | Result |
+| --- | --- |
+| `TEST_POSTGRES_URL=postgresql+asyncpg://clutchd_test@127.0.0.1:55441/clutchd_test REQUIRE_POSTGRES=1 .venv/bin/pytest -q tests/test_migrations_postgres.py tests/test_payments_postgres_concurrency.py` | 39 passed in 162.50s |
+| `TEST_POSTGRES_URL=… REQUIRE_POSTGRES=1 make test` | API 175 passed, 0 skipped in 305.54s; domain 32 passed; web 104 passed |
+| `make test` (SQLite only, earlier in the same run set) | API 136 passed, 39 skipped; domain 32 passed; web 104 passed |
+| `make lint` | All checks passed |
+| `npm run typecheck` | exit 0 |
+| `make secret-scan` | No obvious credentials found |
+| `make build` | Next.js 16.2.3 production build, 14 routes |
+| `npm run test:e2e` | 23 passed in 20.3s (Chromium, 2 workers) |
+| `git diff --check` | clean |
+
+PostgreSQL 16.4 (`x86_64-conda-linux-gnu`) with PostGIS 3.4.3 on a dedicated
+disposable server bound to `127.0.0.1:55441`; unrelated servers on
+`127.0.0.1:55432` and `127.0.0.1:55440` were not touched. The PostgreSQL run
+includes upgrade to head (`0005_duplicate_reference_reason`), the `0005`
+backfill/downgrade/re-upgrade assertions, `alembic check`, legacy duplicate
+repair, concurrency races and evidence preservation.
+
+### Open
+
+- The investigation queue is evidence only. No refund, capture, retry or
+  automatic resolution is implemented; an operator still reconciles real
+  collections manually in the gateway.
+- Playwright remains browser-level UI verification against deterministic API
+  mocks, not live API/Razorpay integration.
+- The commit is local to this review branch; nothing was pushed, merged or
+  deployed.
+
+---
+
 ## Template for future entries
 
 ```

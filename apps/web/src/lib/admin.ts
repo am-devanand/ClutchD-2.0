@@ -214,3 +214,55 @@ export function payloadEntries(
           : JSON.stringify(value),
   }));
 }
+
+export type InvestigationCategory =
+  | "webhook_unmatched"
+  | "webhook_unknown_order"
+  | "manual_reference_duplicate";
+
+export type InvestigationState = "pending" | "terminal" | "manual_review";
+
+/**
+ * Only the three durable review topics are valid. Anything else is rejected
+ * rather than guessed, so the UI cannot accidentally render an arbitrary
+ * outbox row as a payment investigation.
+ */
+export function investigationCategory(
+  topic: string,
+): InvestigationCategory | null {
+  switch (topic) {
+    case "payment.webhook_unmatched":
+      return "webhook_unmatched";
+    case "payment.webhook_unknown_order":
+      return "webhook_unknown_order";
+    case "payment.manual_reference_duplicate":
+      return "manual_reference_duplicate";
+    default:
+      return null;
+  }
+}
+
+/**
+ * A terminal unknown order is exhausted evidence; a manual reference duplicate
+ * is always a human review. Everything else is still pending investigation.
+ */
+export function investigationState(
+  category: InvestigationCategory,
+  terminal: boolean | null,
+): InvestigationState {
+  if (category === "manual_reference_duplicate") return "manual_review";
+  return terminal === true ? "terminal" : "pending";
+}
+
+export function investigationTone(
+  state: InvestigationState,
+): "warning" | "danger" | "progress" {
+  switch (state) {
+    case "terminal":
+      return "danger";
+    case "manual_review":
+      return "warning";
+    default:
+      return "progress";
+  }
+}

@@ -80,6 +80,11 @@ to that specific error. Traces and screenshots for failures are written to
 `test-results/` and the HTML report to `playwright-report/`; both are
 git-ignored.
 
+GitHub Actions runs the same suite in an isolated `e2e` job with Node 22,
+`npx playwright install --with-deps chromium` and `npm run test:e2e`. It needs
+no API process, credentials or Razorpay access, and a failure blocks the check;
+the HTML report and failure traces upload only when the job fails.
+
 ## Money and pricing
 
 - All money crossing the API is integer paise (`₹1 = 100 paise`).

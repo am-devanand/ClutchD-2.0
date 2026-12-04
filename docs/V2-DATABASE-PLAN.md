@@ -346,6 +346,11 @@ to haversine in `domain/geo.py`; the pure Python path is what unit tests cover.
   column and partial unique index, repairs historical duplicates before the
   index is created, and adds webhook retry bookkeeping; its downgrade removes
   only those additions and leaves duplicate-report outbox history intact.
+  `0005_duplicate_reference_reason` is a data-only, reversible backfill: it sets
+  `payments.failure_reason = "duplicate_manual_reference"` on rows that have a
+  durable duplicate report and are still flagged for manual reconciliation. The
+  value already exists in the canonical taxonomy and `failure_reason` has no
+  CHECK constraint, so no new enum or column is introduced.
 - PostgreSQL-only steps run in dependency order: `CREATE EXTENSION postgis`
   first, application tables next, the two functional GiST indexes last. An
   index cannot be created before the table it indexes.

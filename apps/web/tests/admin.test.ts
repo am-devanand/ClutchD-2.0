@@ -7,6 +7,9 @@ import {
   amountInputFromPaise,
   bookingHref,
   classifyQrFailure,
+  investigationCategory,
+  investigationState,
+  investigationTone,
   isPresent,
   loadSection,
   parseAmountToPaise,
@@ -242,6 +245,92 @@ test("outbox payload entries stay readable as evidence", () => {
     payloadEntries({ gateway: { id: "pay_1" } }),
     [{ key: "gateway", value: '{"id":"pay_1"}' }],
   );
+});
+
+test("only the three investigation topics are accepted", () => {
+  assert.equal(
+    investigationCategory("payment.webhook_unmatched"),
+    "webhook_unmatched",
+  );
+  assert.equal(
+    investigationCategory("payment.webhook_unknown_order"),
+    "webhook_unknown_order",
+  );
+  assert.equal(
+    investigationCategory("payment.manual_reference_duplicate"),
+    "manual_reference_duplicate",
+  );
+  assert.equal(investigationCategory("payment.refund_required"), null);
+  assert.equal(investigationCategory("payment.webhook_malformed"), null);
+  assert.equal(investigationCategory("arbitrary.event"), null);
+});
+
+test("terminal unknown orders are distinguished from pending investigations", () => {
+  assert.equal(investigationState("webhook_unmatched", false), "pending");
+  assert.equal(investigationState("webhook_unmatched", null), "pending");
+  assert.equal(investigationState("webhook_unknown_order", false), "pending");
+  assert.equal(investigationState("webhook_unknown_order", true), "terminal");
+  assert.equal(
+    investigationState("manual_reference_duplicate", false),
+    "manual_review",
+  );
+  assert.equal(investigationTone("pending"), "progress");
+  assert.equal(investigationTone("terminal"), "danger");
+  assert.equal(investigationTone("manual_review"), "warning");
+});
+
+test("the investigation section is read-only and never claims automatic resolution", () => {
+  const source = readFileSync(
+    new URL("../src/app/admin/page.tsx", import.meta.url),
+    "utf8",
+  );
+
+  assert.match(source, /\/api\/v1\/admin\/payments\/investigations\?limit=/);
+  assert.match(source, /investigationCategory\(item\.topic\)/);
+  assert.match(source, /investigationState\(category, item\.terminal\)/);
+  assert.match(source, /investigationTone\(state\)/);
+  assert.match(source, /admin\.investigations\.readonly/);
+  assert.match(source, /admin\.investigations\.explain\.unmatched/);
+  assert.match(source, /admin\.investigations\.explain\.unknownOrder/);
+  assert.match(source, /admin\.investigations\.explain\.duplicateReference/);
+  assert.doesNotMatch(source, /automatically refunded/i);
+  assert.doesNotMatch(source, /refund is complete/i);
+});
+
+test("new investigation strings have Tamil translations", () => {
+  const localised: Array<keyof typeof en> = [
+    "admin.nav.investigations",
+    "admin.investigations.title",
+    "admin.investigations.subtitle",
+    "admin.investigations.readonly",
+    "admin.investigations.empty",
+    "admin.investigations.range",
+    "admin.investigations.previous",
+    "admin.investigations.next",
+    "admin.investigations.state.pending",
+    "admin.investigations.state.terminal",
+    "admin.investigations.state.manualReview",
+    "admin.investigations.category.unmatched",
+    "admin.investigations.category.unknownOrder",
+    "admin.investigations.category.duplicateReference",
+    "admin.investigations.explain.unmatched",
+    "admin.investigations.explain.unknownOrder",
+    "admin.investigations.explain.duplicateReference",
+    "admin.investigations.normalizedReference",
+    "admin.investigations.keptReference",
+    "admin.investigations.keptPaymentId",
+    "admin.investigations.refundExecuted",
+  ];
+
+  for (const key of localised) {
+    assert.ok(key in en, `${key} is missing from English`);
+    assert.ok(key in ta, `${key} is missing from Tamil`);
+    assert.match(
+      ta[key],
+      /[\u0B80-\u0BFF]/,
+      `${key} still looks English in Tamil`,
+    );
+  }
 });
 
 test("new admin and QR strings have Tamil translations", () => {

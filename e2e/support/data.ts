@@ -187,6 +187,55 @@ export interface ReconciliationOutbox {
   published_at: string | null;
 }
 
+export type InvestigationCategory =
+  | "webhook_unmatched"
+  | "webhook_unknown_order"
+  | "manual_reference_duplicate";
+
+export interface InvestigationItem {
+  id: string;
+  topic: string;
+  category: InvestigationCategory;
+  state: "pending" | "terminal" | "manual_review";
+  created_at: string;
+  published_at: string | null;
+  payment_id: string | null;
+  booking_id: string | null;
+  payment_status: string | null;
+  booking_status: string | null;
+  event_type: string | null;
+  gateway_order_id: string | null;
+  gateway_payment_id: string | null;
+  attempts: number | null;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+  terminal: boolean | null;
+  webhook: {
+    event_id: string;
+    event_type: string;
+    status: string;
+    outcome: string | null;
+    attempts: number;
+    processed_at: string | null;
+    last_seen_at: string | null;
+  } | null;
+  reason: string | null;
+  manual_reference: string | null;
+  kept_manual_reference: string | null;
+  normalized_reference: string | null;
+  kept_payment_id: string | null;
+  manual_reconciliation_required: boolean | null;
+  refund_executed: boolean | null;
+}
+
+export interface InvestigationPage {
+  items: InvestigationItem[];
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
 export function user(overrides: Partial<User> = {}): User {
   return {
     id: CUSTOMER_ID,
@@ -376,6 +425,61 @@ export function outboxItem(
     },
     created_at: CREATED_AT,
     published_at: null,
+    ...overrides,
+  };
+}
+
+export function investigation(
+  overrides: Partial<InvestigationItem> = {},
+): InvestigationItem {
+  return {
+    id: "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa",
+    topic: "payment.webhook_unknown_order",
+    category: "webhook_unknown_order",
+    state: "terminal",
+    created_at: CAPTURED_AT,
+    published_at: null,
+    payment_id: null,
+    booking_id: null,
+    payment_status: null,
+    booking_status: null,
+    event_type: "order.paid",
+    gateway_order_id: "order_unmatched_1",
+    gateway_payment_id: "pay_unmatched_1",
+    attempts: 8,
+    first_seen_at: "2026-12-01T09:45:00Z",
+    last_seen_at: "2026-12-01T10:00:00Z",
+    terminal: true,
+    webhook: {
+      event_id: "evt_unknown_1",
+      event_type: "order.paid",
+      status: "ignored",
+      outcome: "unknown_order",
+      attempts: 8,
+      processed_at: CAPTURED_AT,
+      last_seen_at: "2026-12-01T10:00:00Z",
+    },
+    reason: "retry_exhausted",
+    manual_reference: null,
+    kept_manual_reference: null,
+    normalized_reference: null,
+    kept_payment_id: null,
+    manual_reconciliation_required: null,
+    refund_executed: null,
+    ...overrides,
+  };
+}
+
+export function investigationPage(
+  items: InvestigationItem[],
+  overrides: Partial<InvestigationPage> = {},
+): InvestigationPage {
+  return {
+    items,
+    total: items.length,
+    limit: 25,
+    offset: 0,
+    has_more: false,
     ...overrides,
   };
 }

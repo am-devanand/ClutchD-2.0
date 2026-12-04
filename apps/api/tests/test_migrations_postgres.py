@@ -41,7 +41,7 @@ ENGINE = "PostgreSQL + PostGIS"
 
 # The current Alembic head. Update this whenever a migration is added, so a
 # forgotten revision is caught here instead of only in a deploy.
-HEAD_REVISION = "0004_manual_reference_retry"
+HEAD_REVISION = "0005_duplicate_reference_reason"
 
 # Every application table the migrations create, apart from PostGIS-owned objects.
 APP_TABLES = {
@@ -945,7 +945,8 @@ def test_manual_reference_normalization_repairs_legacy_duplicates(
         _fetch(
             fresh_database,
             "SELECT id::text AS id, manual_reference, "
-            "manual_reference_normalized, manual_reconciliation_required "
+            "manual_reference_normalized, manual_reconciliation_required, "
+            "failure_reason "
             "FROM payments ORDER BY created_at",
         )
     )
@@ -954,12 +955,15 @@ def test_manual_reference_normalization_repairs_legacy_duplicates(
     assert by_id[str(keeper)]["manual_reference_normalized"] == "upi abc123"
     assert by_id[str(keeper)]["manual_reference"] == "  UPI  ABC123 "
     assert by_id[str(keeper)]["manual_reconciliation_required"] is False
+    assert by_id[str(keeper)]["failure_reason"] is None
 
     assert by_id[str(duplicate)]["manual_reference"] == "upi abc123"
     assert by_id[str(duplicate)]["manual_reference_normalized"] is None
     assert by_id[str(duplicate)]["manual_reconciliation_required"] is True
+    assert by_id[str(duplicate)]["failure_reason"] == "duplicate_manual_reference"
 
     assert by_id[str(unique)]["manual_reference_normalized"] == "upi-zzz-999"
+    assert by_id[str(unique)]["failure_reason"] is None
 
     events = _outbox(fresh_database)
     reports = [
@@ -1023,12 +1027,15 @@ def test_manual_reference_normalization_repairs_legacy_duplicates(
         _fetch(
             fresh_database,
             "SELECT manual_reference, manual_reference_normalized, "
-            "manual_reconciliation_required FROM payments ORDER BY created_at",
+            "manual_reconciliation_required, failure_reason "
+            "FROM payments ORDER BY created_at",
         )
     )
     revived_by_reference = {row["manual_reference"]: row for row in revived_rows}
     revived_keeper = revived_by_reference["  UPI  ABC123 "]
     assert revived_keeper["manual_reference_normalized"] == "upi abc123"
+    assert revived_keeper["failure_reason"] is None
     revived_duplicate = revived_by_reference["upi abc123"]
     assert revived_duplicate["manual_reference_normalized"] is None
     assert revived_duplicate["manual_reconciliation_required"] is True
+    assert revived_duplicate["failure_reason"] == "duplicate_manual_reference"

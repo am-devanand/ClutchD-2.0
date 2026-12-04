@@ -78,6 +78,7 @@ TOPIC_WEBHOOK_MALFORMED = "payment.webhook_malformed"
 TOPIC_WEBHOOK_UNMATCHED = "payment.webhook_unmatched"
 TOPIC_WEBHOOK_UNKNOWN_ORDER = "payment.webhook_unknown_order"
 TOPIC_MANUAL_SETTLEMENT_CONFLICT = "payment.manual_settlement_conflict"
+TOPIC_MANUAL_REFERENCE_DUPLICATE = "payment.manual_reference_duplicate"
 
 
 class CaptureConflict(Exception):
@@ -375,6 +376,17 @@ async def create_intent(
                 "already_paid",
                 "This booking has a payment awaiting refund/reconciliation and "
                 "cannot start another payment",
+                status_code=409,
+            )
+        if blocking.manual_reconciliation_required:
+            # The keyed path already rejects this row in ``_check_reusable``.
+            # The unkeyed path must apply the same rule: an active-looking
+            # intent flagged for manual reconciliation must never hand the
+            # client a resumable Razorpay/UPI payload.
+            raise ApiError(
+                "already_paid",
+                "This payment attempt is awaiting manual reconciliation and "
+                "cannot be resumed; start a new booking payment",
                 status_code=409,
             )
         if blocking.method != method:

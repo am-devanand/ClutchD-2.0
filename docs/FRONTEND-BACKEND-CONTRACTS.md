@@ -202,6 +202,62 @@ evidence. The UI joins the admin bookings list for `customer_id` when that
 section loads; if an operator needs a name or richer audit evidence in the QR
 queue, the endpoint must return it explicitly.
 
+## 6.1 Admin payment investigations (Freebuff F-1, implemented)
+
+**Current API**
+
+- `GET /admin/payments/investigations?limit=&offset=` (admin only) is a
+  read-only, paginated view of exactly three durable topics:
+  `payment.webhook_unmatched`, `payment.webhook_unknown_order` and
+  `payment.manual_reference_duplicate`.
+- The response is `{items, total, limit, offset, has_more}`. `limit` is 1–100
+  (default 25), `offset` is zero or greater, and `items` are newest-first.
+- Each item contains only explicitly selected fields: topic/category, state,
+  created time, publication time, linked payment/booking ids and statuses,
+  webhook event type, gateway order/payment ids, delivery attempts,
+  first/last-seen times, terminal flag, and the bounded webhook status/outcome.
+  Duplicate-reference items additionally expose the original and kept
+  references, the normalised reference conflict, the keeper payment id,
+  `manual_reconciliation_required` and `refund_executed`.
+- The raw outbox payload is never echoed. Unrelated outbox topics and arbitrary
+  payload keys are excluded server-side, not hidden only in the browser.
+- A payment is linked through an explicit `payment_id`, or through a matching
+  `gateway_order_id`. A booking is linked through the payload only when it is a
+  valid UUID or through the linked payment. Identifiers that do not resolve are
+  shown as unavailable rather than invented.
+- `state` is `pending` for an unmatched webhook that can still be retried,
+  `terminal` for an exhausted unknown-order event (webhook status `ignored`,
+  outcome `unknown_order`), and `manual_review` for a duplicate manual
+  reference.
+- Migration `0005_duplicate_reference_reason` backfills
+  `payments.failure_reason = "duplicate_manual_reference"` on rows that have a
+  durable duplicate-report outbox event and remain flagged for manual
+  reconciliation. The value already exists in the canonical
+  `payment_failure_reasons` taxonomy; `failure_reason` has no CHECK constraint,
+  so no new enum or schema change was required. Downgrade clears only that
+  reason on the same evidenced rows and leaves outbox history intact.
+
+**Operator procedure — no automatic resolution**
+
+The queue never captures, refunds, cancels, retries or closes a payment. It is
+evidence for a human decision.
+
+- **Unmatched webhook:** the delivery arrived before a matching payment intent
+  could be resolved. Check the Razorpay order and settlement report against the
+  booking and gateway ids. Do not mark the booking paid or issue a refund from
+  this screen. If a real collection is confirmed, follow the existing manual
+  reconciliation procedure; no refund worker exists.
+- **Terminal unknown-order event:** the bounded retry window (eight deliveries
+  or fifteen minutes) is exhausted. The event is retained as terminal evidence;
+  verify the charge in Razorpay and reconcile it manually. Acknowledging the
+  webhook does not prove the money was refunded or the booking settled.
+- **Legacy duplicate manual reference:** one payment keeps the normalised
+  reference; the other keeps its original text with
+  `manual_reconciliation_required = true` and (after `0005`) the persistent
+  reason `duplicate_manual_reference`. Verify the bank/UPI transfer, confirm
+  which booking was genuinely paid, and reconcile the duplicate manually. No
+  refund is executed automatically and no evidence is deleted.
+
 ## 7. Customer payment recovery and method switching (H2, implemented)
 
 **Current API**
@@ -219,6 +275,13 @@ queue, the endpoint must return it explicitly.
   (`test_pending_intent_is_reused_after_reload`). It returns
   `409 already_paid` for a captured row and `409 payment_method_conflict` for
   an active intent with another method.
+- Reuse policy is identical with or without an `Idempotency-Key`. Only a
+  `created`/`pending` attempt with no `manual_reconciliation_required` flag may
+  return a resumable payload. A flagged row, or any `refund_pending`/`refunded`
+  row, returns `409 already_paid` and never leaks `gateway_order_id`,
+  `razorpay_key_id` or `upi_uri`. Closed rows return `409 idempotency_closed`
+  and a key reused with another method/amount/booking returns
+  `409 idempotency_conflict`.
 - `POST /payments/{payment_id}/cancel` is customer-only. It locks the booking
   then the payment, returns an already-closed row unchanged (idempotent), and
   returns `409 already_paid` for captured/refund-pending/refunded rows. It never

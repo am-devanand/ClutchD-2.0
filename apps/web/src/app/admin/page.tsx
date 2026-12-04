@@ -9,6 +9,9 @@ import {
   amountInputFromPaise,
   bookingHref,
   classifyQrFailure,
+  investigationCategory,
+  investigationState,
+  investigationTone,
   isPresent,
   loadSection,
   parseAmountToPaise,
@@ -124,6 +127,55 @@ interface ReconciliationQueue {
   payments: ReconciliationPayment[];
   outbox: ReconciliationOutbox[];
 }
+
+interface InvestigationItem {
+  id: string;
+  topic: string;
+  category:
+    | "webhook_unmatched"
+    | "webhook_unknown_order"
+    | "manual_reference_duplicate";
+  state: "pending" | "terminal" | "manual_review";
+  created_at: string;
+  published_at: string | null;
+  payment_id: string | null;
+  booking_id: string | null;
+  payment_status: string | null;
+  booking_status: string | null;
+  event_type: string | null;
+  gateway_order_id: string | null;
+  gateway_payment_id: string | null;
+  attempts: number | null;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+  terminal: boolean | null;
+  webhook: {
+    event_id: string;
+    event_type: string;
+    status: string;
+    outcome: string | null;
+    attempts: number;
+    processed_at: string | null;
+    last_seen_at: string | null;
+  } | null;
+  reason: string | null;
+  manual_reference: string | null;
+  kept_manual_reference: string | null;
+  normalized_reference: string | null;
+  kept_payment_id: string | null;
+  manual_reconciliation_required: boolean | null;
+  refund_executed: boolean | null;
+}
+
+interface InvestigationPage {
+  items: InvestigationItem[];
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
+const INVESTIGATION_PAGE_SIZE = 25;
 
 interface QrPendingPayment {
   id: string;
@@ -421,6 +473,189 @@ function OutboxCard({ item }: { item: ReconciliationOutbox }) {
   );
 }
 
+const INVESTIGATION_STATE_KEYS: Record<InvestigationItem["state"], TranslationKey> = {
+  pending: "admin.investigations.state.pending",
+  terminal: "admin.investigations.state.terminal",
+  manual_review: "admin.investigations.state.manualReview",
+};
+
+const INVESTIGATION_EXPLANATION_KEYS: Record<
+  InvestigationItem["category"],
+  TranslationKey
+> = {
+  webhook_unmatched: "admin.investigations.explain.unmatched",
+  webhook_unknown_order: "admin.investigations.explain.unknownOrder",
+  manual_reference_duplicate: "admin.investigations.explain.duplicateReference",
+};
+
+const INVESTIGATION_CATEGORY_KEYS: Record<
+  InvestigationItem["category"],
+  TranslationKey
+> = {
+  webhook_unmatched: "admin.investigations.category.unmatched",
+  webhook_unknown_order: "admin.investigations.category.unknownOrder",
+  manual_reference_duplicate:
+    "admin.investigations.category.duplicateReference",
+};
+
+function InvestigationCard({ item }: { item: InvestigationItem }) {
+  const { t, locale } = useI18n();
+  const intlLocale = locale === "ta" ? "ta-IN" : "en-IN";
+  const time = (value: string | null) =>
+    isPresent(value) ? formatDateTime(value, intlLocale) : <Unavailable />;
+  const text = (value: string | null) =>
+    isPresent(value) ? (
+      <span className="font-mono text-xs break-all">{value}</span>
+    ) : (
+      <Unavailable />
+    );
+  const reason = isPresent(item.reason)
+    ? item.reason === "duplicate_manual_reference"
+      ? paymentFailureReasonLabel(item.reason, locale)
+      : item.reason
+    : null;
+
+  // Re-derive the category from the topic instead of trusting a server string.
+  // Only the three documented investigation topics may ever render.
+  const category = investigationCategory(item.topic);
+  if (category === null) return null;
+  const state = investigationState(category, item.terminal);
+
+  return (
+    <Card className="p-4 sm:p-5" data-testid={`investigation-${item.id}`}>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-sm font-semibold text-ink">
+            {outboxTopicLabel(item.topic, locale)}
+          </p>
+          <p className="mt-0.5 text-xs text-ink-faint">
+            {t(INVESTIGATION_CATEGORY_KEYS[category])} ·{" "}
+            {formatDateTime(item.created_at, intlLocale)}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone={investigationTone(state)}>
+            {t(INVESTIGATION_STATE_KEYS[state])}
+          </Badge>
+          {item.event_type && (
+            <Badge>
+              <span className="font-mono">{item.event_type}</span>
+            </Badge>
+          )}
+        </div>
+      </div>
+
+      <p className="mt-3 rounded-xl border border-line bg-[#fbf8f1] px-3 py-2 text-xs leading-relaxed text-ink-soft">
+        {t(INVESTIGATION_EXPLANATION_KEYS[category])}
+      </p>
+
+      <dl className="mt-4 grid gap-x-5 gap-y-3 sm:grid-cols-2 lg:grid-cols-3">
+        <Evidence label={t("admin.reconciliation.bookingId")}>
+          {item.booking_id ? (
+            <Link
+              href={bookingHref(item.booking_id)}
+              className="font-mono text-xs break-all text-teal underline underline-offset-2"
+            >
+              {item.booking_id}
+            </Link>
+          ) : (
+            <Unavailable />
+          )}
+        </Evidence>
+        <Evidence label={t("admin.reconciliation.paymentId")}>
+          {text(item.payment_id)}
+        </Evidence>
+        <Evidence label={t("admin.investigations.paymentStatus")}>
+          {item.payment_status ? (
+            <StatusBadge
+              status={item.payment_status}
+              label={paymentStatusLabel(item.payment_status, locale)}
+            />
+          ) : (
+            <Unavailable />
+          )}
+        </Evidence>
+        <Evidence label={t("admin.reconciliation.gatewayOrderId")}>
+          {text(item.gateway_order_id)}
+        </Evidence>
+        <Evidence label={t("admin.reconciliation.gatewayPaymentId")}>
+          {text(item.gateway_payment_id)}
+        </Evidence>
+        <Evidence label={t("admin.investigations.attempts")}>
+          {item.attempts === null ? <Unavailable /> : item.attempts}
+        </Evidence>
+        <Evidence label={t("admin.investigations.firstSeen")}>
+          {time(item.first_seen_at)}
+        </Evidence>
+        <Evidence label={t("admin.investigations.lastSeen")}>
+          {time(item.last_seen_at)}
+        </Evidence>
+        <Evidence label={t("admin.investigations.stateLabel")}>
+          {t(INVESTIGATION_STATE_KEYS[state])}
+        </Evidence>
+        <Evidence label={t("admin.investigations.terminal")}>
+          {item.terminal === null
+            ? t("admin.reconciliation.unavailable")
+            : item.terminal
+              ? t("admin.investigations.yes")
+              : t("admin.investigations.no")}
+        </Evidence>
+        {item.webhook && (
+          <>
+            <Evidence label={t("admin.investigations.webhookEvent")}>
+              {text(item.webhook.event_id)}
+            </Evidence>
+            <Evidence label={t("admin.investigations.webhookOutcome")}>
+              {item.webhook.outcome ? (
+                <span className="font-mono text-xs">{item.webhook.outcome}</span>
+              ) : (
+                <Unavailable />
+              )}
+            </Evidence>
+          </>
+        )}
+        {category === "manual_reference_duplicate" && (
+          <>
+            <Evidence label={t("admin.reconciliation.manualReference")}>
+              {text(item.manual_reference)}
+            </Evidence>
+            <Evidence label={t("admin.investigations.normalizedReference")}>
+              {text(item.normalized_reference)}
+            </Evidence>
+            <Evidence label={t("admin.investigations.keptReference")}>
+              {text(item.kept_manual_reference)}
+            </Evidence>
+            <Evidence label={t("admin.investigations.keptPaymentId")}>
+              {text(item.kept_payment_id)}
+            </Evidence>
+            <Evidence label={t("admin.table.reason")}>
+              {reason ?? <Unavailable />}
+            </Evidence>
+            <Evidence label={t("admin.investigations.refundExecuted")}>
+              {item.refund_executed === null
+                ? t("admin.reconciliation.unavailable")
+                : item.refund_executed
+                  ? t("admin.investigations.yes")
+                  : t("admin.investigations.no")}
+            </Evidence>
+          </>
+        )}
+      </dl>
+
+      {item.booking_id && (
+        <div className="mt-4">
+          <Link
+            href={bookingHref(item.booking_id)}
+            className="text-xs font-semibold text-teal underline underline-offset-2"
+          >
+            {t("admin.reconciliation.viewBooking")}
+          </Link>
+        </div>
+      )}
+    </Card>
+  );
+}
+
 function QrSettlementCard({
   payment,
   customerId,
@@ -661,6 +896,11 @@ function AdminConsole() {
   const reconciliation = useAdminSection<ReconciliationQueue>(
     "/api/v1/admin/payments/reconciliation?limit=100",
   );
+  const [investigationPage, setInvestigationPage] = useState(0);
+  const investigationOffset = investigationPage * INVESTIGATION_PAGE_SIZE;
+  const investigations = useAdminSection<InvestigationPage>(
+    `/api/v1/admin/payments/investigations?limit=${INVESTIGATION_PAGE_SIZE}&offset=${investigationOffset}`,
+  );
   const qrPending = useAdminSection<QrPendingPayment[]>(
     "/api/v1/admin/payments/qr-pending?limit=100",
   );
@@ -760,6 +1000,7 @@ function AdminConsole() {
     { href: "#admin-providers", label: t("admin.nav.providers") },
     { href: "#admin-bookings", label: t("admin.nav.bookings") },
     { href: "#admin-reconciliation", label: t("admin.nav.reconciliation") },
+    { href: "#admin-investigations", label: t("admin.nav.investigations") },
     { href: "#admin-qr", label: t("admin.nav.qr") },
     { href: "#admin-audit", label: t("admin.nav.audit") },
   ];
@@ -1011,6 +1252,76 @@ function AdminConsole() {
                   </div>
                 </div>
               </>
+            )}
+          </div>
+        )}
+      </section>
+
+      <section id="admin-investigations" className="mt-10 scroll-mt-6">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 className="text-2xl">{t("admin.investigations.title")}</h2>
+            <p className="mt-1 max-w-3xl text-xs leading-relaxed text-ink-soft">
+              {t("admin.investigations.subtitle")}
+            </p>
+          </div>
+          <Badge tone="warning">{t("admin.investigations.readonly")}</Badge>
+        </div>
+
+        {investigations.error !== null && (
+          <div className="mt-4">
+            <SectionFailure
+              error={investigations.error}
+              onRetry={() => void investigations.reload()}
+            />
+          </div>
+        )}
+        {investigations.loading && !investigations.data && (
+          <div className="mt-4"><LoadingBlock label={t("common.loading")} /></div>
+        )}
+        {investigations.data && (
+          <div className="mt-4 space-y-3">
+            {investigations.data.items.length === 0 ? (
+              <EmptyState title={t("admin.investigations.empty")} />
+            ) : (
+              investigations.data.items.map((item) => (
+                <InvestigationCard key={item.id} item={item} />
+              ))
+            )}
+
+            {investigations.data.total > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <span className="text-xs text-ink-faint">
+                  {t("admin.investigations.range", {
+                    from: investigationOffset + 1,
+                    to: Math.min(
+                      investigationOffset + investigations.data.items.length,
+                      investigations.data.total,
+                    ),
+                    total: investigations.data.total,
+                  })}
+                </span>
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={investigationOffset === 0}
+                    onClick={() =>
+                      setInvestigationPage((page) => Math.max(0, page - 1))
+                    }
+                  >
+                    {t("admin.investigations.previous")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={!investigations.data.has_more}
+                    onClick={() => setInvestigationPage((page) => page + 1)}
+                  >
+                    {t("admin.investigations.next")}
+                  </Button>
+                </div>
+              </div>
             )}
           </div>
         )}

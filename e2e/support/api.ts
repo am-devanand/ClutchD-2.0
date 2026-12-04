@@ -9,12 +9,15 @@ import {
   adminBooking,
   booking as bookingFixture,
   intentFor,
+  investigation as investigationFixture,
+  investigationPage,
   payment as paymentFixture,
   provider as providerFixture,
   qrPending,
   user as userFixture,
   type AdminBooking,
   type Booking,
+  type InvestigationPage,
   type Payment,
   type PaymentIntent,
   type PaymentMethod,
@@ -62,6 +65,7 @@ export interface MockApiOptions {
     payments: ReconciliationPayment[];
     outbox: ReconciliationOutbox[];
   };
+  investigations?: InvestigationPage;
   intent?: (method: PaymentMethod) => PaymentIntent;
   overrides?: RouteOverride[];
 }
@@ -211,6 +215,14 @@ async function defaultHandler(
 
   if (method === "GET" && path === "/api/v1/admin/payments/qr-pending") {
     return json(route, options.qrPending ?? [qrPending()]);
+  }
+
+  if (method === "GET" && path === "/api/v1/admin/payments/investigations") {
+    return json(
+      route,
+      options.investigations ??
+        investigationPage([investigationFixture()]),
+    );
   }
 
   if (method === "GET" && path === "/api/v1/admin/audit") {

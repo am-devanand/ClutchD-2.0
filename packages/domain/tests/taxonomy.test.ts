@@ -110,6 +110,9 @@ const CANONICAL_ENUMS: Record<string, string[]> = {
     "payment.gateway_id_conflict",
     "payment.webhook_malformed",
     "payment.manual_settlement_conflict",
+    "payment.webhook_unmatched",
+    "payment.webhook_unknown_order",
+    "payment.manual_reference_duplicate",
   ],
 };
 

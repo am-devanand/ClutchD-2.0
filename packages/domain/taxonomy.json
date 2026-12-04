@@ -111,7 +111,10 @@
     { "id": "payment.reconciliation_required", "label": { "en": "Payment reconciliation required", "ta": "பண சமரசம் தேவை" } },
     { "id": "payment.gateway_id_conflict", "label": { "en": "Gateway id conflict", "ta": "கேட்வே குறியீடு முரண்பாடு" } },
     { "id": "payment.webhook_malformed", "label": { "en": "Malformed payment webhook", "ta": "தவறான பண வெப்ஹூக்" } },
-    { "id": "payment.manual_settlement_conflict", "label": { "en": "Manual settlement conflict", "ta": "கைமுறை தீர்வு முரண்பாடு" } }
+    { "id": "payment.manual_settlement_conflict", "label": { "en": "Manual settlement conflict", "ta": "கைமுறை தீர்வு முரண்பாடு" } },
+    { "id": "payment.webhook_unmatched", "label": { "en": "Unmatched payment webhook", "ta": "பொருந்தாத பண வெப்ஹூக்" } },
+    { "id": "payment.webhook_unknown_order", "label": { "en": "Unknown gateway order", "ta": "தெரியாத கேட்வே ஆர்டர்" } },
+    { "id": "payment.manual_reference_duplicate", "label": { "en": "Duplicate manual reference", "ta": "நகல் கைமுறை குறிப்பு" } }
   ],
   "expertise": [
     { "id": "engine", "label": { "en": "Engine repair", "ta": "எஞ்சின் பழுது" } },

@@ -289,8 +289,16 @@ for mutations.
 | POST | `/kyc/{document_id}/review` | approve/reject with notes; audited |
 | GET | `/bookings?status&limit` | cross-market booking list |
 | GET | `/payments/reconciliation?limit` | payments/outbox needing refund or manual reconciliation; read-only |
+| GET | `/payments/investigations?limit&offset` | paginated read-only evidence for unmatched/unknown-order webhooks and duplicate manual references |
 | POST | `/users/{id}/roles` | grant/revoke a role; audited |
 | GET | `/audit?limit` | newest audit entries |
+
+`/payments/investigations` returns only
+`payment.webhook_unmatched`, `payment.webhook_unknown_order` and
+`payment.manual_reference_duplicate`. It never echoes raw outbox payloads or
+unrelated topics, resolves payment/booking links from validated identifiers, and
+marks exhausted unknown orders as terminal while duplicate manual references
+remain `manual_review`. It performs no capture, refund or automatic resolution.
 
 ### 2.10 WebSocket
 
