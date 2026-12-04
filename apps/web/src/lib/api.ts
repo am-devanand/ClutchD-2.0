@@ -112,8 +112,81 @@ export function isApiError(error: unknown): error is ApiError {
   return error instanceof ApiError;
 }
 
-export function errorMessage(error: unknown): string {
-  if (error instanceof ApiError) return error.message;
+type Translate = (key: import("@/locales/en").TranslationKey) => string;
+
+/**
+ * API error codes that the UI can explain in the active locale. Anything not
+ * listed here falls back to a generic localised message, so a Tamil screen
+ * never leaks a raw English backend string.
+ */
+const ERROR_KEYS: Record<string, import("@/locales/en").TranslationKey> = {
+  invalid_credentials: "error.invalid_credentials",
+  account_disabled: "error.account_disabled",
+  email_taken: "error.email_taken",
+  unauthenticated: "error.unauthenticated",
+  forbidden: "error.forbidden",
+  not_found: "error.not_found",
+  invalid_payload: "error.invalid_payload",
+  invalid_code: "error.invalid_code",
+  weak_password: "error.weak_password",
+  vehicle_exists: "error.vehicle_exists",
+  vehicle_not_found: "error.vehicle_not_found",
+  offer_expired: "error.offer_expired",
+  offer_closed: "error.offer_closed",
+  invalid_amount: "error.invalid_amount",
+  amount_mismatch: "error.amount_mismatch",
+  currency_mismatch: "error.currency_mismatch",
+  already_paid: "error.already_paid",
+  manual_reference_conflict: "error.manual_reference_conflict",
+  duplicate_capture: "error.duplicate_capture",
+  validation_error: "error.validation_error",
+  invalid_payment: "error.invalid_payment",
+  payment_method_conflict: "error.payment_method_conflict",
+  idempotency_closed: "error.idempotency_closed",
+  idempotency_conflict: "error.idempotency_conflict",
+  payment_conflict: "error.payment_conflict",
+  provider_upi_missing: "error.provider_upi_missing",
+  not_collected: "error.not_collected",
+  invalid_status: "error.invalid_status",
+  unknown_issue: "error.unknown_issue",
+  unknown_service: "error.unknown_service",
+  already_reviewed: "error.already_reviewed",
+  kyc_required: "error.kyc_required",
+  booking_not_payable: "error.booking_not_payable",
+  duplicate_gateway_payment: "error.duplicate_gateway_payment",
+  duplicate_gateway_payment_id: "error.duplicate_gateway_payment_id",
+  payment_not_active: "error.payment_not_active",
+  gateway_error: "error.gateway_error",
+  invalid_idempotency_key: "error.invalid_idempotency_key",
+  invalid_signature: "error.invalid_signature",
+  missing_event_id: "error.missing_event_id",
+  provider_exists: "error.provider_exists",
+  unknown_expertise: "error.unknown_expertise",
+  use_cancel: "error.use_cancel",
+  self_lockout: "error.self_lockout",
+  mfa_required: "error.mfa_required",
+  mfa_invalid: "error.mfa_invalid",
+  mfa_not_started: "error.mfa_not_started",
+  mfa_already_enabled: "error.mfa_already_enabled",
+  session_revoked: "error.session_revoked",
+  refresh_expired: "error.session_revoked",
+  refresh_reused: "error.session_revoked",
+  invalid_refresh: "error.session_revoked",
+  rate_limited: "error.rate_limited",
+};
+
+export function errorMessage(error: unknown, t?: Translate): string {
+  if (error instanceof ApiError) {
+    const known = ERROR_KEYS[error.code];
+    if (t && known) return t(known);
+    // With a translator a Tamil screen should never show an English backend
+    // message for an unmapped code.
+    if (t) return t("errors.generic");
+    return error.message;
+  }
+  // `fetch` rejects with a TypeError whose message ("Failed to fetch") is
+  // browser-English. Keep the user-facing fallback localised.
+  if (error instanceof TypeError && t) return t("errors.generic");
   if (error instanceof Error) return error.message;
-  return "Something went wrong. Please try again.";
+  return t ? t("errors.generic") : "Something went wrong. Please try again.";
 }

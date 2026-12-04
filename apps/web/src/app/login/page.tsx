@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useSession } from "@/lib/session";
 import { useI18n } from "@/lib/i18n";
 import { errorMessage, isApiError } from "@/lib/api";
+import { safeNextPath } from "@/lib/validation";
 import { Button, Card, ErrorNotice, Field, Input } from "@/components/ui";
 import { CheckIcon, ShieldIcon } from "@/components/icons";
 
@@ -14,9 +15,7 @@ function useNextParam(): string {
   useEffect(() => {
     if (typeof window === "undefined") return;
     const candidate = new URLSearchParams(window.location.search).get("next");
-    if (candidate && candidate.startsWith("/") && !candidate.startsWith("//")) {
-      setNext(candidate);
-    }
+    setNext(safeNextPath(candidate));
   }, []);
   return next;
 }
@@ -48,12 +47,12 @@ export default function LoginPage() {
     } catch (caught) {
       if (isApiError(caught) && caught.code === "mfa_required") {
         setNeedsTotp(true);
-        setError("Enter the 6-digit code from your authenticator app.");
+        setError(t("auth.mfaRequired"));
       } else if (isApiError(caught) && caught.code === "mfa_invalid") {
         setNeedsTotp(true);
-        setError("That authenticator code was not accepted. Try the next one.");
+        setError(t("auth.mfaInvalid"));
       } else {
-        setError(errorMessage(caught));
+        setError(errorMessage(caught, t));
       }
     } finally {
       setSubmitting(false);
@@ -77,7 +76,7 @@ export default function LoginPage() {
               required
               value={email}
               onChange={(event) => setEmail(event.target.value)}
-              placeholder="you@example.com"
+              placeholder={t("auth.emailPlaceholder")}
             />
           </Field>
           <Field label={t("auth.password")} htmlFor="password">
@@ -88,7 +87,7 @@ export default function LoginPage() {
               required
               value={password}
               onChange={(event) => setPassword(event.target.value)}
-              placeholder="••••••••••"
+              placeholder={t("auth.passwordPlaceholder")}
             />
           </Field>
           {needsTotp && (
@@ -111,7 +110,13 @@ export default function LoginPage() {
           </Button>
         </form>
 
-        <p className="mt-5 text-sm text-ink-soft">
+        <p className="mt-4 text-sm">
+          <Link href="/forgot" className="font-semibold text-terracotta hover:underline">
+            {t("auth.forgot.link")}
+          </Link>
+        </p>
+
+        <p className="mt-3 text-sm text-ink-soft">
           {t("auth.noAccount")}{" "}
           <Link href="/register" className="font-semibold text-terracotta hover:underline">
             {t("nav.register")}
@@ -121,15 +126,13 @@ export default function LoginPage() {
 
       <Card className="hidden overflow-hidden bg-teal p-8 text-[#eff8f4] lg:block">
         <ShieldIcon className="size-8 text-sand" />
-        <h2 className="mt-5 text-3xl leading-tight text-[#f4faf7]">
-          One account for your cars, your garage and your workshop.
-        </h2>
+        <h2 className="mt-5 text-3xl leading-tight text-[#f4faf7]">{t("auth.trust.title")}</h2>
         <ul className="mt-6 space-y-3 text-sm text-[#d7e9e3]">
           {[
-            "Short-lived access tokens, httpOnly session cookies",
-            "Rotating refresh tokens with theft detection",
-            "Optional TOTP two-factor for every account",
-            "Admin actions written to an immutable audit log",
+            t("auth.trust.session"),
+            t("auth.trust.refresh"),
+            t("auth.trust.totp"),
+            t("auth.trust.audit"),
           ].map((item) => (
             <li key={item} className="flex gap-3">
               <CheckIcon className="mt-0.5 size-4 shrink-0 text-sand" />

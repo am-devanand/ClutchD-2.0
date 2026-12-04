@@ -3,14 +3,15 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { Booking, Vehicle } from "@clutchd/contracts";
-import { bookingStatusLabel } from "@clutchd/domain";
+import { bookingStatusLabel, getIssueTag, getService, labelFor } from "@clutchd/domain";
 import { useSession } from "@/lib/session";
 import { useI18n } from "@/lib/i18n";
 import { api, errorMessage } from "@/lib/api";
+import { bookingAmountPaise, vehicleLabel } from "@/lib/booking";
 import { formatDate, formatMoney } from "@/lib/format";
 import { AuthGuard } from "@/components/auth-guard";
 import { Card, EmptyState, ErrorNotice, LoadingBlock, PageHeader, StatusBadge } from "@/components/ui";
-import { ArrowIcon, CarIcon, GarageIcon, ShieldIcon, SparkIcon, WrenchIcon } from "@/components/icons";
+import { ArrowIcon, CarIcon, GarageIcon, PinIcon, ShieldIcon, SparkIcon, WrenchIcon } from "@/components/icons";
 
 export default function DashboardPage() {
   return (
@@ -37,7 +38,7 @@ function Dashboard() {
       setVehicles(vehicleList);
       setBookings(bookingList);
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(errorMessage(caught, t));
     }
   }
 
@@ -55,6 +56,13 @@ function Dashboard() {
       meta: vehicles === null ? "…" : `${vehicles.length} ${t("garage.vehicleCount")}`,
     },
     {
+      href: "/garages",
+      title: t("dashboard.card.garages.title"),
+      body: t("dashboard.card.garages.body"),
+      icon: PinIcon,
+      meta: t("nav.garages"),
+    },
+    {
       href: "/book",
       title: t("dashboard.card.book.title"),
       body: t("dashboard.card.book.body"),
@@ -66,7 +74,7 @@ function Dashboard() {
       title: t("dashboard.card.provider.title"),
       body: t("dashboard.card.provider.body"),
       icon: SparkIcon,
-      meta: user?.roles?.filter((role) => role !== "customer").join(" · ") || "Set up",
+      meta: user?.roles?.filter((role) => role !== "customer").join(" · ") || t("dashboard.setUp"),
     },
   ];
   if (isAdmin) {
@@ -75,7 +83,7 @@ function Dashboard() {
       title: t("dashboard.card.admin.title"),
       body: t("dashboard.card.admin.body"),
       icon: ShieldIcon,
-      meta: "Admin",
+      meta: t("admin.title"),
     });
   }
 
@@ -121,7 +129,7 @@ function Dashboard() {
         </div>
         <div className="mt-4 space-y-3">
           {bookings === null ? (
-            <LoadingBlock label={t("common.loading")} />
+            error ? null : <LoadingBlock label={t("common.loading")} />
           ) : bookings.length === 0 ? (
             <EmptyState
               title={t("dashboard.noBookings")}
@@ -132,25 +140,41 @@ function Dashboard() {
               }
             />
           ) : (
-            bookings.map((booking) => (
-              <Link key={booking.id} href={`/bookings/${booking.id}`} className="group block">
-                <Card className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 transition-colors group-hover:border-ink/35">
-                  <div className="min-w-0">
-                    <p className="flex flex-wrap items-center gap-2 text-sm font-semibold text-ink">
-                      #{booking.id.slice(0, 8)} · {booking.issue_tag ? booking.issue_tag.replaceAll("_", " ") : booking.service_id ?? "Service"}
-                      <StatusBadge status={booking.status} label={bookingStatusLabel(booking.status, locale)} />
-                    </p>
-                    <p className="mt-1 text-xs text-ink-faint">
-                      {formatDate(booking.created_at, locale === "ta" ? "ta-IN" : "en-IN")} · {booking.address ?? "Coimbatore"}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-4">
-                    <span className="font-display text-lg">{formatMoney(booking.total_paise)}</span>
-                    <ArrowIcon className="size-4 text-ink-faint transition-transform group-hover:translate-x-1" />
-                  </div>
-                </Card>
-              </Link>
-            ))
+            bookings.map((booking) => {
+              const tag = getIssueTag(booking.issue_tag);
+              const service = getService(booking.service_id);
+              const title = tag
+                ? labelFor(tag, locale)
+                : service
+                  ? labelFor(service, locale)
+                  : t("booking.issue");
+              const amount = bookingAmountPaise(booking);
+              const vehicle = vehicleLabel(vehicles, booking.vehicle_id);
+              return (
+                <Link key={booking.id} href={`/bookings/${booking.id}`} className="group block">
+                  <Card className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 transition-colors group-hover:border-ink/35">
+                    <div className="min-w-0">
+                      <p className="flex flex-wrap items-center gap-2 text-sm font-semibold text-ink">
+                        #{booking.id.slice(0, 8)} · {title}
+                        <StatusBadge status={booking.status} label={bookingStatusLabel(booking.status, locale)} />
+                      </p>
+                      <p className="mt-1 text-xs text-ink-faint">
+                        {formatDate(booking.created_at, locale === "ta" ? "ta-IN" : "en-IN")} ·{" "}
+                        {vehicle ?? booking.address ?? t("home.eyebrow")}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-4">
+                      {amount === null ? (
+                        <span className="text-xs font-semibold text-ink-faint">{t("bookings.estimate")}</span>
+                      ) : (
+                        <span className="font-display text-lg">{formatMoney(amount)}</span>
+                      )}
+                      <ArrowIcon className="size-4 text-ink-faint transition-transform group-hover:translate-x-1" />
+                    </div>
+                  </Card>
+                </Link>
+              );
+            })
           )}
         </div>
       </section>

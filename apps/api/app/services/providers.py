@@ -274,13 +274,15 @@ async def add_kyc(
     *,
     document_type: str,
     identifier_masked: str | None,
-    file_key: str | None,
 ) -> ProviderKYCDocument:
+    # ``file_key`` is intentionally never written: there is no upload endpoint
+    # or object-store ownership check yet. The column stays for legacy rows so
+    # existing data is not destroyed, but a new submission is identifier-only.
     document = ProviderKYCDocument(
         provider_id=provider.id,
         document_type=document_type,
         identifier_masked=identifier_masked,
-        file_key=file_key,
+        file_key=None,
         status="pending",
     )
     db.add(document)

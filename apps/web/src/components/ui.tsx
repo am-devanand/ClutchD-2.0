@@ -1,6 +1,7 @@
 import Link from "next/link";
-import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
+import type { ButtonHTMLAttributes, HTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
 import { humanise, statusTone, type Tone } from "@/lib/format";
+import { statusLabel, type Locale, type StatusKind } from "@clutchd/domain";
 
 const buttonBase =
   "inline-flex items-center justify-center gap-2 rounded-full font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-55";
@@ -46,6 +47,7 @@ export function Button({
     <button
       className={buttonClass(variant, size, className)}
       disabled={disabled || loading}
+      aria-busy={loading || undefined}
       {...props}
     >
       {loading && <Spinner className="size-3.5" />}
@@ -124,14 +126,16 @@ export function Card({
   children,
   className = "",
   as: Tag = "div",
+  ...props
 }: {
   children: ReactNode;
   className?: string;
   as?: "div" | "section" | "article" | "li";
-}) {
+} & HTMLAttributes<HTMLElement>) {
   return (
     <Tag
       className={`rounded-[var(--radius-card)] border border-line bg-[#fbf8f1] shadow-[var(--shadow-card)] ${className}`.trim()}
+      {...props}
     >
       {children}
     </Tag>
@@ -167,14 +171,25 @@ export function Badge({
 export function StatusBadge({
   status,
   label,
+  kind,
+  locale = "en",
 }: {
   status: string | null | undefined;
+  /** Already-localised label. Takes precedence over ``kind``. */
   label?: string;
+  /** Registry to resolve ``status`` from when no explicit label is supplied. */
+  kind?: StatusKind;
+  locale?: Locale;
 }) {
+  const text =
+    label ??
+    (kind
+      ? statusLabel(kind, status, locale)
+      : humanise(status));
   return (
     <Badge tone={statusTone(status)}>
       <span className="size-1.5 rounded-full bg-current" aria-hidden />
-      {label ?? humanise(status)}
+      {text || "—"}
     </Badge>
   );
 }
@@ -190,9 +205,25 @@ export function Spinner({ className = "size-5" }: { className?: string }) {
 
 export function LoadingBlock({ label = "Loading…" }: { label?: string }) {
   return (
-    <div className="flex items-center gap-3 rounded-2xl border border-line bg-[#fbf8f1] px-5 py-8 text-sm text-ink-soft">
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex items-center gap-3 rounded-2xl border border-line bg-[#fbf8f1] px-5 py-8 text-sm text-ink-soft"
+    >
       <Spinner className="size-4 text-teal" />
       {label}
+    </div>
+  );
+}
+
+export function SuccessNotice({ message }: { message: string }) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="rounded-2xl border border-moss/30 bg-[#e6ecd8] px-4 py-3 text-sm text-[#41501f]"
+    >
+      {message}
     </div>
   );
 }

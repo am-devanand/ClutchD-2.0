@@ -82,7 +82,6 @@ async def upload_kyc(
         provider,
         document_type=payload.document_type,
         identifier_masked=payload.identifier_masked,
-        file_key=payload.file_key,
     )
     await db.commit()
     return {"id": document.id, "status": document.status}

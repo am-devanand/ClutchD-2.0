@@ -9,6 +9,7 @@ import { api, errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { DEFAULT_CITY, DEFAULT_LAT, DEFAULT_LON } from "@/lib/config";
 import { formatPaiseRange } from "@/lib/format";
+import { isPastDateTime, parseCoordinate } from "@/lib/validation";
 import { AuthGuard } from "@/components/auth-guard";
 import {
   Button,
@@ -56,7 +57,7 @@ function Book() {
       const list = await api.get<Vehicle[]>("/api/v1/vehicles");
       setVehicles(list);
     } catch (caught) {
-      setLoadError(errorMessage(caught));
+      setLoadError(errorMessage(caught, t));
     }
   }
 
@@ -74,17 +75,20 @@ function Book() {
   }, []);
 
   useEffect(() => {
-    if (vehicles && vehicles.length > 0 && !vehicleId) {
-      setVehicleId(vehicles[0]!.id);
-    }
-  }, [vehicles, vehicleId]);
+    if (!vehicles || vehicles.length === 0) return;
+    setVehicleId((current) =>
+      current && vehicles.some((vehicle) => vehicle.id === current)
+        ? current
+        : vehicles[0]!.id,
+    );
+  }, [vehicles]);
 
   const estimate = useMemo(() => estimateForIssue(issueTag), [issueTag]);
   const selectedIssue = getIssueTag(issueTag);
 
   function useCurrentLocation() {
     if (!navigator.geolocation) {
-      setSubmitError("This browser cannot access your location.");
+      setSubmitError(t("book.locationUnsupported"));
       return;
     }
     setLocating(true);
@@ -95,7 +99,7 @@ function Book() {
         setLocating(false);
       },
       () => {
-        setSubmitError("Location permission was denied. You can still book with the default Coimbatore location.");
+        setSubmitError(t("book.locationDenied"));
         setLocating(false);
       },
       { enableHighAccuracy: true, timeout: 8000 },
@@ -105,18 +109,22 @@ function Book() {
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setSubmitError(null);
-    if (!vehicleId) {
-      setSubmitError("Choose a vehicle from your garage.");
+    if (!vehicleId || !vehicles?.some((vehicle) => vehicle.id === vehicleId)) {
+      setSubmitError(t("book.error.vehicle"));
       return;
     }
     if (!issueTag && !serviceId && description.trim().length < 4) {
-      setSubmitError("Pick an issue or describe the problem in a few words.");
+      setSubmitError(t("book.error.issue"));
       return;
     }
-    const latitude = Number(lat);
-    const longitude = Number(lon);
-    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
-      setSubmitError("Enter a valid location.");
+    const latitude = parseCoordinate(lat, "lat");
+    const longitude = parseCoordinate(lon, "lon");
+    if (latitude === null || longitude === null) {
+      setSubmitError(t("book.error.location"));
+      return;
+    }
+    if (isPastDateTime(scheduledAt)) {
+      setSubmitError(t("book.error.schedule"));
       return;
     }
 
@@ -134,7 +142,7 @@ function Book() {
       });
       router.push(`/bookings/${booking.id}?created=1`);
     } catch (caught) {
-      setSubmitError(errorMessage(caught));
+      setSubmitError(errorMessage(caught, t));
     } finally {
       setSubmitting(false);
     }
@@ -143,7 +151,7 @@ function Book() {
   return (
     <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6 sm:py-14">
       <PageHeader
-        eyebrow={`${DEFAULT_CITY} · ${t("home.eyebrow")}`}
+        eyebrow={t("home.eyebrow")}
         title={t("book.title")}
         body={t("book.subtitle")}
       />
@@ -151,7 +159,7 @@ function Book() {
       {loadError && <div className="mt-6"><ErrorNotice message={loadError} onRetry={() => void load()} retryLabel={t("common.retry")} /></div>}
 
       {vehicles === null ? (
-        <div className="mt-8"><LoadingBlock label={t("common.loading")} /></div>
+        loadError ? null : <div className="mt-8"><LoadingBlock label={t("common.loading")} /></div>
       ) : vehicles.length === 0 ? (
         <div className="mt-8">
           <EmptyState
@@ -224,15 +232,18 @@ function Book() {
                 </Button>
               </div>
               <p className="mt-1 text-xs text-ink-faint">{t("book.locationHint")}</p>
+              <Link href="/garages" className="mt-1 inline-flex items-center gap-1.5 text-xs font-semibold text-terracotta hover:underline">
+                {t("garage.physical.cta")} <ArrowIcon className="size-3.5" />
+              </Link>
               <div className="mt-4 grid gap-4 sm:grid-cols-3">
-                <Field label="Latitude" htmlFor="lat" hint={t("common.required")}>
+                <Field label={t("book.latitude")} htmlFor="lat" hint={t("common.required")}>
                   <Input id="lat" inputMode="decimal" value={lat} onChange={(event) => setLat(event.target.value)} required />
                 </Field>
-                <Field label="Longitude" htmlFor="lon" hint={t("common.required")}>
+                <Field label={t("book.longitude")} htmlFor="lon" hint={t("common.required")}>
                   <Input id="lon" inputMode="decimal" value={lon} onChange={(event) => setLon(event.target.value)} required />
                 </Field>
-                <Field label="Landmark / address" htmlFor="address" hint={t("common.optional")}>
-                  <Input id="address" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="RS Puram, Coimbatore" />
+                <Field label={t("book.address")} htmlFor="address" hint={t("common.optional")}>
+                  <Input id="address" value={address} onChange={(event) => setAddress(event.target.value)} placeholder={t("book.placeholder.address")} />
                 </Field>
               </div>
             </Card>
@@ -247,14 +258,14 @@ function Book() {
                 </p>
                 {selectedIssue && (
                   <p className="mt-1 text-xs text-paper/70">
-                    {labelFor(selectedIssue, locale)} · {selectedIssue.urgency} urgency
+                    {labelFor(selectedIssue, locale)} · {t("book.urgency", { urgency: selectedIssue.urgency })}
                   </p>
                 )}
               </div>
               <div className="space-y-3 px-5 py-5 text-sm text-ink-soft">
                 <p className="flex gap-2.5"><CheckIcon className="mt-0.5 size-4 shrink-0 text-teal" /> {t("book.estimateNote")}</p>
-                <p className="flex gap-2.5"><ClockIcon className="mt-0.5 size-4 shrink-0 text-teal" /> Providers respond with an offer. You choose when to accept.</p>
-                <p className="flex gap-2.5"><SparkIcon className="mt-0.5 size-4 shrink-0 text-teal" /> GST at 18% and the convenience fee are shown before you pay.</p>
+                <p className="flex gap-2.5"><ClockIcon className="mt-0.5 size-4 shrink-0 text-teal" /> {t("book.offersNote")}</p>
+                <p className="flex gap-2.5"><SparkIcon className="mt-0.5 size-4 shrink-0 text-teal" /> {t("book.feesNote")}</p>
               </div>
             </Card>
 
@@ -263,9 +274,7 @@ function Book() {
             <Button type="submit" size="lg" className="w-full" loading={submitting}>
               {t("book.submit")} <ArrowIcon className="size-4" />
             </Button>
-            <p className="px-1 text-center text-xs text-ink-faint">
-              You can cancel from the booking page while the request is still searching.
-            </p>
+            <p className="px-1 text-center text-xs text-ink-faint">{t("book.cancelNote")}</p>
           </aside>
         </form>
       )}

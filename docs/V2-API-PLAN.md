@@ -238,6 +238,18 @@ Settlement rules:
   `payment_awaiting_refund`. The audit/outbox evidence records the booking,
   payment, actor, role and gateway id, and the payment status and original
   settlement evidence stay unchanged.
+- A normalised UPI/bank reference (casefold plus collapsed whitespace) can
+  settle at most one payment. Reusing a reference that already settled another
+  payment returns `409 manual_reference_conflict` and records
+  `payment.manual_settlement_conflict` with reason
+  `duplicate_manual_reference`; the partial unique index catches the genuinely
+  concurrent case. A same-reference replay against the same settled payment is
+  still an idempotent success, while a different reference is a conflict.
+- Payment-intent reuse is restricted to an active `created`/`pending` intent
+  with the same method/amount that is not flagged for manual reconciliation.
+  Settled/refund/reconciliation rows return `409 already_paid`; closed rows
+  return `409 idempotency_closed`; a key reused with another method or amount
+  returns `409 idempotency_conflict`.
 - Gateway evidence is persisted before the settlement decision:
   `gateway_amount_paise`, `gateway_currency`, `gateway_payment_id`,
   `gateway_order_id` and `gateway_captured_at`. Outbox payloads use the actual
@@ -252,8 +264,12 @@ Settlement rules:
   reconciliation and expires if never paid.
 - Webhook events are deduped by `x-razorpay-event-id` in
   `payment_webhook_events`. A duplicate returns 200 without reprocessing.
-  Unknown orders are stored `pending`, queued for reconciliation, and answered
-  with `503` so Razorpay redelivers. Unsupported events are stored `ignored`.
+  Unknown orders are retried for at most eight deliveries or fifteen minutes
+  from first observation; every delivery updates `attempts`/`last_seen_at` and
+  returns `503` while retryable. On exhaustion the event becomes terminal
+  (`ignored`, outcome `unknown_order`), records durable
+  `payment.webhook_unknown_order` evidence, and is acknowledged with `200` so
+  the gateway stops redelivering. Unsupported events are stored `ignored`.
   A signed but malformed payload is terminal (`ignored`, outcome
   `malformed_payload`) with a `payment.webhook_malformed` outbox signal — it is
   never retried forever. Non-ASCII signature headers are rejected as a normal
@@ -273,8 +289,16 @@ for mutations.
 | POST | `/kyc/{document_id}/review` | approve/reject with notes; audited |
 | GET | `/bookings?status&limit` | cross-market booking list |
 | GET | `/payments/reconciliation?limit` | payments/outbox needing refund or manual reconciliation; read-only |
+| GET | `/payments/investigations?limit&offset` | paginated read-only evidence for unmatched/unknown-order webhooks and duplicate manual references |
 | POST | `/users/{id}/roles` | grant/revoke a role; audited |
 | GET | `/audit?limit` | newest audit entries |
+
+`/payments/investigations` returns only
+`payment.webhook_unmatched`, `payment.webhook_unknown_order` and
+`payment.manual_reference_duplicate`. It never echoes raw outbox payloads or
+unrelated topics, resolves payment/booking links from validated identifiers, and
+marks exhausted unknown orders as terminal while duplicate manual references
+remain `manual_review`. It performs no capture, refund or automatic resolution.
 
 ### 2.10 WebSocket
 

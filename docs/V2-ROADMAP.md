@@ -73,6 +73,15 @@ booking.
       `order.paid` delivery.
 - [x] Admin reconciliation queue for legacy/manual-review payments
       (`GET /admin/payments/reconciliation`).
+- [x] Read-only admin investigation queue for unmatched webhooks, terminal
+      unknown gateway orders and legacy duplicate manual references
+      (`GET /admin/payments/investigations`), with no automatic refund or
+      resolution.
+- [x] Normalised UPI/bank reference uniqueness with idempotent same-reference
+      replay, a durable conflict response, and a PostgreSQL partial unique
+      index proven under concurrent reuse.
+- [x] Bounded unmatched-order webhook retries with terminal, auditable
+      `unknown_order` evidence instead of an endless `503` loop.
 
 **Exit:** no payment can complete a booking without a capture record whose
 amount equals the server quote.
@@ -108,6 +117,13 @@ in search and can accept bookings without duplicate logins.
 - [ ] Tamil copy review by a native speaker; no untranslated keys.
 - [ ] Responsive layouts for 360 px, keyboard navigation, focus states,
       reduced-motion.
+- [x] Playwright browser suite for admin QR settlement, payment restore/switch,
+      provider owner/member permissions, EN/TA copy, and navigation at 375 px
+      and 390 px. API responses are mocked; this is not live payment
+      integration.
+- [x] Isolated GitHub Actions job installs Chromium with its system
+      dependencies and runs `npm run test:e2e` on every PR; failures block the
+      check and reports upload only on failure.
 - [ ] Empty/error/loading states for every page.
 - [ ] Location permission fallback with manual address entry around Coimbatore.
 - [ ] PWA manifest and offline shell (no domain data cached as truth).

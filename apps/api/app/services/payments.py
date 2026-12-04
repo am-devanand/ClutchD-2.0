@@ -38,7 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.errors import ApiError
-from app.db.base import utcnow
+from app.db.base import as_utc, utcnow
 from app.models import (
     AuditLog,
     Booking,
@@ -61,11 +61,24 @@ RECONCILIATION_STATUSES = ("refund_pending", "refunded")
 
 IDEMPOTENCY_KEY_MAX_LENGTH = 80
 
+# Bounded retry policy for a signed webhook whose Razorpay order has no payment
+# intent yet. The intent row and the order are created in one database
+# transaction, so a delivery that races that commit usually matches on the next
+# redelivery. We deliberately do not encode a guessed Razorpay schedule: these
+# are our own local bounds, small enough to stop a 503 storm and generous
+# enough for a slow commit. Once either bound is reached the event becomes
+# terminal (status ``ignored``, outcome ``unknown_order``) and is acknowledged.
+WEBHOOK_UNMATCHED_MAX_ATTEMPTS = 8
+WEBHOOK_UNMATCHED_GRACE_SECONDS = 15 * 60
+
 TOPIC_REFUND_REQUIRED = "payment.refund_required"
 TOPIC_RECONCILIATION_REQUIRED = "payment.reconciliation_required"
 TOPIC_GATEWAY_ID_CONFLICT = "payment.gateway_id_conflict"
 TOPIC_WEBHOOK_MALFORMED = "payment.webhook_malformed"
+TOPIC_WEBHOOK_UNMATCHED = "payment.webhook_unmatched"
+TOPIC_WEBHOOK_UNKNOWN_ORDER = "payment.webhook_unknown_order"
 TOPIC_MANUAL_SETTLEMENT_CONFLICT = "payment.manual_settlement_conflict"
+TOPIC_MANUAL_REFERENCE_DUPLICATE = "payment.manual_reference_duplicate"
 
 
 class CaptureConflict(Exception):
@@ -102,8 +115,9 @@ class WebhookResult:
 
     @property
     def retryable(self) -> bool:
-        # Only an unmatched order is worth redelivering. Malformed signed
-        # payloads are recorded as ignored because retrying cannot fix them.
+        # A pending unmatched order is retried inside the bounded window. A
+        # terminal unknown order, a malformed payload and a duplicate are all
+        # acknowledged so the gateway stops redelivering them.
         return self.outcome == "pending"
 
 
@@ -220,13 +234,41 @@ async def _blocking_payment(db: AsyncSession, booking_id) -> Payment | None:
         select(Payment)
         .where(
             Payment.booking_id == booking_id,
-            Payment.status.in_(BLOCKING_PAYMENT_STATUSES),
+            Payment.status.in_(
+                BLOCKING_PAYMENT_STATUSES + RECONCILIATION_STATUSES
+            ),
         )
         .order_by(Payment.created_at.desc())
         .limit(1)
         .execution_options(populate_existing=True)
     )
     return result.scalar_one_or_none()
+
+
+def normalize_manual_reference(value: str | None) -> str | None:
+    """Canonical form of a verified UPI/bank reference.
+
+    Banks and UPI apps differ in casing and may pad or wrap a reference with
+    whitespace. Comparing the canonical form keeps one real transfer from
+    settling two payments without changing the operator's original evidence.
+    """
+    if value is None:
+        return None
+    normalized = " ".join(value.split()).casefold()
+    return normalized or None
+
+
+def _is_manual_reference_violation(exc: IntegrityError) -> bool:
+    """True when an integrity failure came from the reference unique index.
+
+    PostgreSQL names the index in the driver message; SQLite names the column.
+    Checking both keeps the mapping portable without parsing SQLSTATE.
+    """
+    haystack = str(getattr(exc, "orig", exc)).lower()
+    return (
+        "manual_reference_normalized" in haystack
+        or "uq_payments_manual_reference" in haystack
+    )
 
 
 def _check_reusable(
@@ -250,12 +292,34 @@ def _check_reusable(
             "This Idempotency-Key was already used with a different amount",
             status_code=409,
         )
+    # An idempotency retry may only continue a payment that is still payable.
+    # Returning a captured/refund/reconciliation row would hand the client a
+    # live gateway order for money that is already settled or being returned.
+    if found.status in ACTIVE_PAYMENT_STATUSES and not (
+        found.manual_reconciliation_required
+    ):
+        return
+    if found.status in SETTLED_PAYMENT_STATUSES or found.status in (
+        RECONCILIATION_STATUSES
+    ) or found.manual_reconciliation_required:
+        raise ApiError(
+            "already_paid",
+            "This payment attempt is already settled or awaiting refund/"
+            "reconciliation; start a new booking payment",
+            status_code=409,
+        )
     if found.status in CLOSED_PAYMENT_STATUSES:
         raise ApiError(
             "idempotency_closed",
             "This payment attempt is closed; start a new attempt with a new key",
             status_code=409,
         )
+    raise ApiError(
+        "idempotency_closed",
+        "This payment attempt can no longer be continued; start a new attempt "
+        "with a new key",
+        status_code=409,
+    )
 
 
 async def create_intent(
@@ -305,6 +369,24 @@ async def create_intent(
             raise ApiError(
                 "already_paid",
                 "This booking already has a captured payment",
+                status_code=409,
+            )
+        if blocking.status in RECONCILIATION_STATUSES:
+            raise ApiError(
+                "already_paid",
+                "This booking has a payment awaiting refund/reconciliation and "
+                "cannot start another payment",
+                status_code=409,
+            )
+        if blocking.manual_reconciliation_required:
+            # The keyed path already rejects this row in ``_check_reusable``.
+            # The unkeyed path must apply the same rule: an active-looking
+            # intent flagged for manual reconciliation must never hand the
+            # client a resumable Razorpay/UPI payload.
+            raise ApiError(
+                "already_paid",
+                "This payment attempt is awaiting manual reconciliation and "
+                "cannot be resumed; start a new booking payment",
                 status_code=409,
             )
         if blocking.method != method:
@@ -360,7 +442,12 @@ async def create_intent(
             _check_reusable(found, booking, method)
             return found, await _client_payload(found, booking, provider=provider)
         blocking = await _blocking_payment(db, booking.id)
-        if blocking is not None and blocking.method == method:
+        if (
+            blocking is not None
+            and blocking.status in ACTIVE_PAYMENT_STATUSES
+            and not blocking.manual_reconciliation_required
+            and blocking.method == method
+        ):
             return blocking, await _client_payload(blocking, booking, provider=provider)
         raise ApiError(
             "payment_conflict",
@@ -684,6 +771,7 @@ async def _record_manual_settlement_conflict(
     actor_role: str,
     confirmed_by: str,
     gateway_payment_id: str | None = None,
+    attempted_reference: str | None = None,
 ) -> None:
     """Persist durable evidence for a manual collection that was rejected.
 
@@ -708,13 +796,21 @@ async def _record_manual_settlement_conflict(
         "confirmed_by": confirmed_by,
         "refund_executed": False,
     }
+    if attempted_reference is not None:
+        # Preserve the reference the admin tried to use so an operator can see
+        # exactly which transfer was rejected, without rewriting any evidence.
+        conflict_payload["attempted_reference"] = attempted_reference
+        conflict_payload["attempted_reference_normalized"] = (
+            normalize_manual_reference(attempted_reference)
+        )
     inserted = await _add_outbox_once(
         db,
         topic=TOPIC_MANUAL_SETTLEMENT_CONFLICT,
         payload=conflict_payload,
         dedupe_key=(
             f"{TOPIC_MANUAL_SETTLEMENT_CONFLICT}:{payment.id}:"
-            f"{resolved_gateway_payment_id}:{actor_user_id}"
+            f"{resolved_gateway_payment_id}:{actor_user_id}:"
+            f"{normalize_manual_reference(attempted_reference) or ''}"
         ),
     )
     if inserted:
@@ -741,6 +837,8 @@ async def capture(
     gateway_confirmed: bool = False,
     gateway_order_id: str | None = None,
     gateway_captured_at: datetime | None = None,
+    manual_reference: str | None = None,
+    manual_reference_normalized: str | None = None,
     actor_user_id=None,
     actor_role: str = "system",
     audit_action: str = "payment.captured",
@@ -786,6 +884,81 @@ async def capture(
 
     # Idempotent replay of the same successful capture.
     if payment.status in SETTLED_PAYMENT_STATUSES:
+        if not gateway_confirmed and manual_reference:
+            # A repeated admin QR confirmation is idempotent only when it names
+            # the same transfer. Case/whitespace differences are the same
+            # reference; a genuinely different one is a second manual
+            # settlement attempt against an already-settled payment: record the
+            # conflict durably and refuse to overwrite the original evidence.
+            wanted_normalized = manual_reference_normalized or (
+                normalize_manual_reference(manual_reference)
+            )
+            existing_normalized = payment.manual_reference_normalized or (
+                normalize_manual_reference(payment.manual_reference)
+            )
+            if payment.manual_reference and (
+                existing_normalized != wanted_normalized
+            ):
+                await _record_manual_settlement_conflict(
+                    db,
+                    payment,
+                    booking,
+                    reason="duplicate_manual_settlement",
+                    actor_user_id=actor_user_id,
+                    actor_role=actor_role,
+                    confirmed_by=confirmed_by,
+                    gateway_payment_id=payment.gateway_payment_id,
+                    attempted_reference=manual_reference,
+                )
+                raise CaptureConflict(
+                    "already_paid",
+                    "This payment was already settled with a different reference; "
+                    "the second manual attempt was recorded for review",
+                    status_code=409,
+                    recorded=True,
+                    outcome="manual_settlement_conflict",
+                )
+            if not payment.manual_reference and payment.gateway_payment_id:
+                # The gateway settled this payment; a manual QR confirmation is
+                # a competing collection, not an idempotent replay. Record it
+                # without overwriting the gateway evidence.
+                await _record_manual_settlement_conflict(
+                    db,
+                    payment,
+                    booking,
+                    reason="already_settled_by_gateway",
+                    actor_user_id=actor_user_id,
+                    actor_role=actor_role,
+                    confirmed_by=confirmed_by,
+                    gateway_payment_id=payment.gateway_payment_id,
+                    attempted_reference=manual_reference,
+                )
+                raise CaptureConflict(
+                    "already_paid",
+                    "This payment was already settled through the gateway; the "
+                    "manual collection attempt was recorded for review",
+                    status_code=409,
+                    recorded=True,
+                    outcome="manual_settlement_conflict",
+                )
+            if not payment.manual_reference:
+                payment.manual_reference = manual_reference
+                payment.manual_reference_normalized = wanted_normalized
+                await db.flush()
+                return payment
+            if not payment.manual_reference_normalized:
+                # Legacy row: backfill the canonical form from the same
+                # reference without rewriting the preserved original. If a
+                # historical duplicate already claimed it, keep this settled
+                # row as-is; the migration reports duplicates separately.
+                try:
+                    async with db.begin_nested():
+                        payment.manual_reference_normalized = wanted_normalized
+                except IntegrityError:
+                    await db.refresh(payment)
+                    return payment
+            await db.flush()
+            return payment
         if gateway_confirmed:
             if (
                 gateway_payment_id
@@ -1058,21 +1231,94 @@ async def capture(
                 status_code=409,
             )
 
+    wanted_reference = (
+        manual_reference_normalized
+        or normalize_manual_reference(manual_reference)
+        if manual_reference
+        else None
+    )
+
+    # A real UPI/bank transfer must settle at most one payment. The partial
+    # unique index is the authority; this pre-check gives the common case a
+    # clear, localised conflict instead of a database error. The booking and
+    # payment rows are locked here, but another booking's payment is not, so
+    # the index still has to catch a true concurrent reuse (see below).
+    if wanted_reference:
+        reuse = await db.execute(
+            select(Payment.id, Payment.booking_id)
+            .where(
+                Payment.manual_reference_normalized == wanted_reference,
+                Payment.id != payment.id,
+            )
+            .limit(1)
+        )
+        reuse_row = reuse.first()
+        if reuse_row is not None:
+            await _record_manual_settlement_conflict(
+                db,
+                payment,
+                booking,
+                reason="duplicate_manual_reference",
+                actor_user_id=actor_user_id,
+                actor_role=actor_role,
+                confirmed_by=confirmed_by,
+                gateway_payment_id=payment.gateway_payment_id,
+                attempted_reference=manual_reference,
+            )
+            raise CaptureConflict(
+                "manual_reference_conflict",
+                "This UPI/bank reference was already used to settle another "
+                "payment; the attempt was recorded for review",
+                status_code=409,
+                recorded=True,
+                outcome="manual_reference_conflict",
+            )
+
     values = {
         "status": "captured",
         "gateway_payment_id": gateway_payment_id or payment.gateway_payment_id,
         "captured_at": now,
     }
+    if manual_reference:
+        values["manual_reference"] = manual_reference
+        values["manual_reference_normalized"] = wanted_reference
     values.update(evidence)
-    result = await db.execute(
-        update(Payment)
-        .where(
-            Payment.id == payment.id,
-            Payment.status.in_(ACTIVE_PAYMENT_STATUSES),
+    try:
+        async with db.begin_nested():
+            result = await db.execute(
+                update(Payment)
+                .where(
+                    Payment.id == payment.id,
+                    Payment.status.in_(ACTIVE_PAYMENT_STATUSES),
+                )
+                .values(**values)
+                .execution_options(synchronize_session=False)
+            )
+    except IntegrityError as exc:
+        if not wanted_reference or not _is_manual_reference_violation(exc):
+            raise
+        # A competing settlement claimed the same normalized reference after
+        # our pre-check. The savepoint is rolled back; record durable evidence
+        # and ask the caller to commit that evidence without settling twice.
+        await _record_manual_settlement_conflict(
+            db,
+            payment,
+            booking,
+            reason="duplicate_manual_reference",
+            actor_user_id=actor_user_id,
+            actor_role=actor_role,
+            confirmed_by=confirmed_by,
+            gateway_payment_id=payment.gateway_payment_id,
+            attempted_reference=manual_reference,
         )
-        .values(**values)
-        .execution_options(synchronize_session=False)
-    )
+        raise CaptureConflict(
+            "manual_reference_conflict",
+            "This UPI/bank reference was already used to settle another "
+            "payment; the attempt was recorded for review",
+            status_code=409,
+            recorded=True,
+            outcome="manual_reference_conflict",
+        ) from None
     if result.rowcount != 1:
         await db.refresh(payment)
         if payment.status in SETTLED_PAYMENT_STATUSES:
@@ -1115,6 +1361,7 @@ async def capture(
                 "gateway_payment_id": payment.gateway_payment_id,
                 "gateway_amount_paise": payment.gateway_amount_paise,
                 "gateway_currency": payment.gateway_currency,
+                "manual_reference": payment.manual_reference,
                 "confirmed_by": confirmed_by,
                 "actor_role": actor_role,
             },
@@ -1171,21 +1418,126 @@ async def confirm_cash(
     )
 
 
-async def confirm_qr_admin(
-    db: AsyncSession, payment: Payment, *, admin_user_id
+async def cancel_intent(
+    db: AsyncSession, payment: Payment, *, customer_user_id
 ) -> Payment:
-    """QR/UPI settlement must be evidenced by a gateway webhook or an admin.
-    The customer tapping "I paid" is deliberately not sufficient (V1 flaw P-3)."""
+    """Cancel an unpaid intent so the booking is not locked to one method.
+
+    Only the booking's customer may cancel. The booking row is locked first,
+    then the payment row, matching capture's lock order: a cancellation racing
+    a capture therefore serialises instead of silently discarding money. A
+    captured/refund row is never cancelled. Repeating the cancellation returns
+    the already-closed row unchanged (idempotent).
+    """
+    booking = await db.get(Booking, payment.booking_id)
+    if booking is None:
+        raise ApiError("not_found", "Payment not found", status_code=404)
+    if str(booking.customer_id) != str(customer_user_id):
+        raise ApiError(
+            "forbidden",
+            "Only the customer can cancel a payment attempt",
+            status_code=403,
+        )
+
+    locked_booking = await _lock_booking(db, booking.id)
+    if locked_booking is None:
+        raise ApiError("not_found", "Payment not found", status_code=404)
+    locked = await _lock_payment(db, payment.id)
+    if locked is None:
+        raise ApiError("not_found", "Payment not found", status_code=404)
+    payment = locked
+
+    if payment.status in CLOSED_PAYMENT_STATUSES:
+        return payment
+    if payment.status in RECONCILIATION_STATUSES or payment.status in (
+        SETTLED_PAYMENT_STATUSES
+    ):
+        raise ApiError(
+            "already_paid",
+            "This payment is already settled or awaiting reconciliation and "
+            "cannot be cancelled",
+            status_code=409,
+        )
+    if payment.status not in ACTIVE_PAYMENT_STATUSES:
+        raise ApiError(
+            "invalid_payment", "This payment cannot be cancelled", status_code=409
+        )
+
+    previous_status = payment.status
+    payment.status = "cancelled"
+    payment.failure_reason = "cancelled_by_customer"
+    db.add(
+        AuditLog(
+            actor_user_id=customer_user_id,
+            action="payment.cancelled_by_customer",
+            entity_type="payment",
+            entity_id=str(payment.id),
+            payload={
+                "payment_id": str(payment.id),
+                "booking_id": str(payment.booking_id),
+                "method": payment.method,
+                "previous_status": previous_status,
+                "gateway_order_id": payment.gateway_order_id,
+                "refund_executed": False,
+            },
+        )
+    )
+    await db.flush()
+    return payment
+
+
+async def confirm_qr_admin(
+    db: AsyncSession,
+    payment: Payment,
+    *,
+    admin_user_id,
+    amount_paise: int,
+    upi_reference: str,
+) -> Payment:
+    """Settle a QR/UPI intent with admin-verified evidence.
+
+    The customer tapping "I paid" is deliberately not sufficient (V1 flaw P-3).
+    An admin must first verify the transfer in the provider's bank/UPI account,
+    then submit the exact server-owned invoice amount and the bank/UPI
+    transaction reference. The amount and currency are re-checked here, and the
+    reference is persisted on the payment plus in the audit log. No refund or
+    money movement happens in this function.
+    """
     if payment.method != "qr":
         raise ApiError(
             "invalid_payment", "Only QR payments use this endpoint", status_code=409
         )
+    booking = await db.get(Booking, payment.booking_id)
+    if booking is None:
+        raise ApiError("not_found", "Booking not found", status_code=404)
+    # Only an active attempt needs the amount check up-front. A closed attempt
+    # is rejected by ``capture`` with its own terminal-state error, and a
+    # settled one is an idempotent replay keyed by the reference.
+    if payment.status in ACTIVE_PAYMENT_STATUSES:
+        if (
+            amount_paise != booking.total_paise
+            or payment.amount_paise != booking.total_paise
+        ):
+            raise ApiError(
+                "amount_mismatch",
+                "The confirmed amount does not match the current invoice",
+                status_code=400,
+            )
+        if payment.currency != booking.currency:
+            raise ApiError(
+                "currency_mismatch",
+                "The payment currency does not match the invoice",
+                status_code=400,
+            )
     return await capture(
         db,
         payment,
         gateway_payment_id=None,
         confirmed_by="admin_qr",
         gateway_confirmed=False,
+        amount_paise=amount_paise,
+        currency=booking.currency,
+        manual_reference=upi_reference,
         actor_user_id=admin_user_id,
         actor_role="admin",
         audit_action="payment.qr_confirmed",
@@ -1396,14 +1748,22 @@ async def handle_razorpay_webhook(
     )
     payment = result.scalar_one_or_none()
     if payment is None:
-        # Deliberate retry strategy: the event is durably stored as pending and
-        # the endpoint returns 503 so Razorpay redelivers it after the intent
-        # (or a reconciliation worker) catches up.
-        if event.outcome != "unknown_order":
-            event.outcome = "unknown_order"
+        # A signed webhook can legitimately arrive just before the intent
+        # transaction commits. We redeliver a few times inside a short grace
+        # window, then move the event to a terminal, auditable state and
+        # acknowledge it. The event row, its delivery counters and the outbox
+        # rows preserve the evidence; nothing is discarded and no payment is
+        # ever marked successful.
+        now = utcnow()
+        first_seen = as_utc(event.created_at) or now
+        first_observation = event.outcome != "unknown_order"
+        event.attempts = (event.attempts or 0) + 1
+        event.last_seen_at = now
+        event.outcome = "unknown_order"
+        if first_observation:
             db.add(
                 OutboxEvent(
-                    topic="payment.webhook_unmatched",
+                    topic=TOPIC_WEBHOOK_UNMATCHED,
                     payload={
                         "event_id": event_id,
                         "event_type": event_type,
@@ -1411,7 +1771,33 @@ async def handle_razorpay_webhook(
                     },
                 )
             )
+        age_seconds = (now - first_seen).total_seconds()
+        exhausted = (
+            event.attempts >= WEBHOOK_UNMATCHED_MAX_ATTEMPTS
+            or age_seconds >= WEBHOOK_UNMATCHED_GRACE_SECONDS
+        )
+        if exhausted:
+            event.status = "ignored"
+            event.processed_at = now
+            db.add(
+                OutboxEvent(
+                    topic=TOPIC_WEBHOOK_UNKNOWN_ORDER,
+                    payload={
+                        "event_id": event_id,
+                        "event_type": event_type,
+                        "gateway_order_id": order_id,
+                        "gateway_payment_id": gateway_payment_id,
+                        "attempts": event.attempts,
+                        "first_seen_at": first_seen.isoformat(),
+                        "last_seen_at": now.isoformat(),
+                        "terminal": True,
+                        "reason": "unmatched_order_retry_exhausted",
+                    },
+                )
+            )
             await db.flush()
+            return WebhookResult("unknown_order", processed=False)
+        await db.flush()
         return WebhookResult("pending", processed=False)
 
     try:

@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useSession } from "@/lib/session";
 import { useI18n } from "@/lib/i18n";
 import { errorMessage } from "@/lib/api";
+import { passwordProblem } from "@/lib/validation";
 import { Button, Field, Input } from "@/components/ui";
 import { ArrowIcon, CheckIcon, GarageIcon } from "@/components/icons";
 
@@ -26,12 +27,14 @@ export default function RegisterPage() {
   }, [loading, user, router]);
 
   function validate(): string | null {
-    if (fullName.trim().length < 2) return "Tell us your name.";
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) return "Enter a valid email address.";
-    if (password.length < 10) return "Use at least 10 characters.";
-    if (!/[a-z]/.test(password)) return "Add a lowercase letter.";
-    if (!/[A-Z]/.test(password)) return "Add an uppercase letter.";
-    if (!/\d/.test(password)) return "Add a digit.";
+    if (fullName.trim().length < 2) return t("auth.error.name");
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) return t("auth.error.email");
+    const policyProblem = passwordProblem(password);
+    if (policyProblem === "length") return t("auth.error.passwordLength");
+    if (policyProblem === "tooLong") return t("auth.error.passwordMax");
+    if (policyProblem === "lower") return t("auth.error.lower");
+    if (policyProblem === "upper") return t("auth.error.upper");
+    if (policyProblem === "digit") return t("auth.error.digit");
     return null;
   }
 
@@ -54,7 +57,7 @@ export default function RegisterPage() {
       });
       router.replace("/garage?welcome=1");
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(errorMessage(caught, t));
     } finally {
       setSubmitting(false);
     }
@@ -66,15 +69,13 @@ export default function RegisterPage() {
         <span className="inline-grid size-14 place-items-center rounded-2xl bg-ink text-paper">
           <GarageIcon className="size-7" />
         </span>
-        <h2 className="mt-6 max-w-md text-4xl leading-tight">
-          Start with the Virtual Garage. Add services when you need them.
-        </h2>
+        <h2 className="mt-6 max-w-md text-4xl leading-tight">{t("auth.register.panelTitle")}</h2>
         <ul className="mt-7 space-y-4 text-sm text-ink-soft">
           {[
-            "Add every car, bike or van you own",
-            "Keep invoices and reminders together",
-            "Book from the garage without retyping details",
-            "Upgrade to a provider profile from the same account",
+            t("auth.register.bullet1"),
+            t("auth.register.bullet2"),
+            t("auth.register.bullet3"),
+            t("auth.register.bullet4"),
           ].map((item) => (
             <li key={item} className="flex gap-3">
               <span className="mt-0.5 grid size-5 shrink-0 place-items-center rounded-full bg-teal-soft text-teal">
@@ -85,13 +86,12 @@ export default function RegisterPage() {
           ))}
         </ul>
         <p className="mt-8 max-w-sm text-xs leading-relaxed text-ink-faint">
-          ClutchD stores prices in paise and computes every total on the server. Your card details never
-          touch our database.
+          {t("auth.register.securityNote")}
         </p>
       </div>
 
       <div className="mx-auto w-full max-w-md">
-        <p className="eyebrow">Coimbatore · launch city</p>
+        <p className="eyebrow">{t("home.eyebrow")}</p>
         <h1 className="mt-3 text-4xl">{t("auth.register.title")}</h1>
         <p className="mt-2 text-sm leading-relaxed text-ink-soft">{t("auth.register.subtitle")}</p>
 
@@ -108,7 +108,7 @@ export default function RegisterPage() {
               required
               value={fullName}
               onChange={(event) => setFullName(event.target.value)}
-              placeholder="Devanand A M"
+              placeholder={t("auth.namePlaceholder")}
             />
           </Field>
           <Field label={t("auth.email")} htmlFor="email">
@@ -119,7 +119,7 @@ export default function RegisterPage() {
               required
               value={email}
               onChange={(event) => setEmail(event.target.value)}
-              placeholder="you@example.com"
+              placeholder={t("auth.emailPlaceholder")}
             />
           </Field>
           <Field label={`${t("auth.phone")} (${t("common.optional")})`} htmlFor="phone">
@@ -129,7 +129,7 @@ export default function RegisterPage() {
               autoComplete="tel"
               value={phone}
               onChange={(event) => setPhone(event.target.value)}
-              placeholder="+91 98765 43210"
+              placeholder={t("auth.phonePlaceholder")}
             />
           </Field>
           <Field label={t("auth.password")} hint={t("auth.passwordHint")} htmlFor="password">
@@ -140,7 +140,7 @@ export default function RegisterPage() {
               required
               value={password}
               onChange={(event) => setPassword(event.target.value)}
-              placeholder="At least 10 characters"
+              placeholder={t("auth.passwordCreatePlaceholder")}
             />
           </Field>
           <Button type="submit" size="lg" className="w-full" loading={submitting}>

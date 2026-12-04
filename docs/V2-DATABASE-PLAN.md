@@ -100,8 +100,8 @@ The breakdown is written only by `domain/pricing.py` through
 
 | Table | Key columns | Constraints / notes |
 | --- | --- | --- |
-| `payments` | `booking_id`, `method`, `status`, `amount_paise`, `currency`, `gateway_order_id`, `gateway_payment_id`, `gateway_amount_paise`, `gateway_currency`, `gateway_captured_at`, `manual_reconciliation_required`, `idempotency_key`, `failure_reason`, `captured_at`, `refunded_at` | CHECK on `status`/`method`; unique idempotency key; **partial unique** `(booking_id)` over `created/pending/captured`; **partial unique** non-null gateway order/payment ids; `RESTRICT` on booking |
-| `payment_webhook_events` | `event_id`, `event_type`, `gateway_order_id`, `gateway_payment_id`, `status`, `outcome`, `processed_at` | CHECK on `status`; unique `event_id`; durable Razorpay dedupe; stores ids only, never the payload |
+| `payments` | `booking_id`, `method`, `status`, `amount_paise`, `currency`, `gateway_order_id`, `gateway_payment_id`, `gateway_amount_paise`, `gateway_currency`, `gateway_captured_at`, `manual_reference`, `manual_reference_normalized`, `manual_reconciliation_required`, `idempotency_key`, `failure_reason`, `captured_at`, `refunded_at` | CHECK on `status`/`method`; unique idempotency key; **partial unique** `(booking_id)` over `created/pending/captured`; **partial unique** non-null gateway order/payment ids; **partial unique** non-null `manual_reference_normalized`; `RESTRICT` on booking |
+| `payment_webhook_events` | `event_id`, `event_type`, `gateway_order_id`, `gateway_payment_id`, `status`, `outcome`, `attempts`, `last_seen_at`, `processed_at` | CHECK on `status`; unique `event_id`; durable Razorpay dedupe; bounded unmatched-order retry bookkeeping; stores ids only, never the payload |
 | `reviews` | `booking_id`, `customer_id`, `provider_id`, `rating`, `comment` | `UNIQUE(booking_id)` — one review per booking |
 | `notifications` | `user_id`, `type`, `title`, `body`, `booking_id`, `read_at` | indexes on user/created |
 | `device_tokens` | `user_id`, `token`, `platform`, `enabled`, `last_seen_at` | unique token; delivery not implemented |
@@ -143,9 +143,18 @@ charge, not per webhook event id. `outbox_events.dedupe_key` is
 gateway id exists) and is enforced by `uq_outbox_events_dedupe_key`. Therefore
 `payment.captured` followed by `order.paid` for the same charge produces one
 instruction, while a genuinely different gateway charge gets its own row. A
-second charge that arrives after the row is already `refund_pending` is recorded
-as extra-charge evidence and never overwrites the original gateway id, amount,
-currency or capture timestamp.
+manual UPI/bank reference is stored exactly as entered and also in a normalised
+form (casefold plus collapsed whitespace). The partial unique index
+`uq_payments_manual_reference_normalized` allows at most one non-null normalised
+reference, so one real transfer cannot settle two payments. A replay of the same
+reference on the same settled payment stays idempotent; a different reference,
+or the same reference on another payment, produces a durable conflict instead of
+overwriting evidence. A signed webhook for an unknown order is retried for at
+most eight deliveries or fifteen minutes, then becomes a terminal
+`unknown_order` event with durable outbox evidence rather than retrying forever.
+A second charge that arrives after the row is already `refund_pending` is
+recorded as extra-charge evidence and never overwrites the original gateway id,
+amount, currency or capture timestamp.
 
 Legacy migration repair keeps at most one legitimate captured payment per
 booking. Additional captured rows become `refund_pending` (never `failed`),
@@ -305,6 +314,10 @@ to haversine in `domain/geo.py`; the pure Python path is what unit tests cover.
    queued for refund/reconciliation; it is never counted as settled. The
    gateway-reported amount/currency/ids are persisted even on mismatch, and a
    stale active intent is cancelled and re-minted when the invoice changes.
+   A settled/reconciliation-required intent can never be resumed as a live
+   payment. A normalised manual UPI/bank reference can settle at most one
+   payment; the partial unique index is the concurrency authority, while a
+   same-reference replay on the same settled payment remains idempotent.
 5. Role assignments are additive and unique per `(user, role)`.
 6. Provider KYC documents never store raw bytes or complete document numbers.
 7. Deleting a user cascades sessions/roles/vehicles/tokens but is restricted by
@@ -329,7 +342,15 @@ to haversine in `domain/geo.py`; the pure Python path is what unit tests cover.
 ## 7. Migration policy
 
 - `0001_initial` created the full foundation schema; it is immutable once
-  applied.
+  applied. `0004_manual_reference_retry` adds the normalised manual-reference
+  column and partial unique index, repairs historical duplicates before the
+  index is created, and adds webhook retry bookkeeping; its downgrade removes
+  only those additions and leaves duplicate-report outbox history intact.
+  `0005_duplicate_reference_reason` is a data-only, reversible backfill: it sets
+  `payments.failure_reason = "duplicate_manual_reference"` on rows that have a
+  durable duplicate report and are still flagged for manual reconciliation. The
+  value already exists in the canonical taxonomy and `failure_reason` has no
+  CHECK constraint, so no new enum or column is introduced.
 - PostgreSQL-only steps run in dependency order: `CREATE EXTENSION postgis`
   first, application tables next, the two functional GiST indexes last. An
   index cannot be created before the table it indexes.

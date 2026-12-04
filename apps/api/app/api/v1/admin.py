@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import uuid
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
@@ -12,6 +13,7 @@ from app.models import (
     Booking,
     OutboxEvent,
     Payment,
+    PaymentWebhookEvent,
     Provider,
     ProviderKYCDocument,
     RoleAssignment,
@@ -20,9 +22,12 @@ from app.models import (
 from app.schemas import KycReviewIn, ProviderOut, ProviderVerifyIn, RoleChangeIn
 from app.services import providers as provider_service
 from app.services.payments import (
+    TOPIC_MANUAL_REFERENCE_DUPLICATE,
     TOPIC_MANUAL_SETTLEMENT_CONFLICT,
     TOPIC_RECONCILIATION_REQUIRED,
     TOPIC_REFUND_REQUIRED,
+    TOPIC_WEBHOOK_UNKNOWN_ORDER,
+    TOPIC_WEBHOOK_UNMATCHED,
 )
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_roles("admin"))])
@@ -147,6 +152,7 @@ async def payment_reconciliation_queue(
                 "gateway_amount_paise": item.gateway_amount_paise,
                 "gateway_currency": item.gateway_currency,
                 "gateway_captured_at": item.gateway_captured_at,
+                "manual_reference": item.manual_reference,
                 "manual_reconciliation_required": (
                     item.manual_reconciliation_required
                 ),
@@ -169,6 +175,327 @@ async def payment_reconciliation_queue(
             for item in outbox_rows
         ],
     }
+
+
+_INVESTIGATION_CATEGORIES = {
+    TOPIC_WEBHOOK_UNMATCHED: "webhook_unmatched",
+    TOPIC_WEBHOOK_UNKNOWN_ORDER: "webhook_unknown_order",
+    TOPIC_MANUAL_REFERENCE_DUPLICATE: "manual_reference_duplicate",
+}
+
+
+def _safe_text(value, *, limit: int = 120) -> str | None:
+    """Render an untrusted payload scalar as bounded display text."""
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned[:limit] or None
+
+
+def _safe_uuid(value) -> uuid.UUID | None:
+    if isinstance(value, uuid.UUID):
+        return value
+    if not isinstance(value, str):
+        return None
+    try:
+        return uuid.UUID(value)
+    except (ValueError, AttributeError):
+        return None
+
+
+def _safe_bool(value) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+def _safe_int(value) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return None
+
+
+def _iso(value) -> str | None:
+    return value.isoformat() if hasattr(value, "isoformat") else None
+
+
+@router.get("/payments/investigations")
+async def payment_investigations(
+    db: SessionDep,
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> dict:
+    """Read-only operator review of payment evidence that has no owner yet.
+
+    Only the three durable investigation topics are returned. The raw outbox
+    payload is never echoed: every field below is explicitly selected and
+    bounded, and only identifiers that can be linked to a payment/booking are
+    included. This endpoint never refunds, captures or otherwise changes a
+    payment.
+    """
+    topics = tuple(_INVESTIGATION_CATEGORIES)
+    condition = OutboxEvent.topic.in_(topics)
+    total = int(
+        (
+            await db.execute(
+                select(func.count()).select_from(OutboxEvent).where(condition)
+            )
+        ).scalar()
+        or 0
+    )
+    events = list(
+        (
+            await db.execute(
+                select(OutboxEvent)
+                .where(condition)
+                .order_by(OutboxEvent.created_at.desc(), OutboxEvent.id.desc())
+                .offset(offset)
+                .limit(limit)
+            )
+        )
+        .scalars()
+    )
+
+    payment_ids: set[uuid.UUID] = set()
+    booking_ids: set[uuid.UUID] = set()
+    order_ids: set[str] = set()
+    event_ids: set[str] = set()
+    for event in events:
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        for key in ("payment_id", "kept_payment_id"):
+            value = _safe_uuid(payload.get(key))
+            if value is not None:
+                payment_ids.add(value)
+        value = _safe_uuid(payload.get("booking_id"))
+        if value is not None:
+            booking_ids.add(value)
+        order_id = _safe_text(payload.get("gateway_order_id"))
+        if order_id:
+            order_ids.add(order_id)
+        event_id = _safe_text(payload.get("event_id"))
+        if event_id:
+            event_ids.add(event_id)
+
+    payments: dict[uuid.UUID, Payment] = {}
+    if payment_ids:
+        for payment in (
+            await db.execute(select(Payment).where(Payment.id.in_(payment_ids)))
+        ).scalars():
+            payments[payment.id] = payment
+
+    order_payments: dict[str, Payment] = {}
+    if order_ids:
+        for payment in (
+            await db.execute(
+                select(Payment)
+                .where(Payment.gateway_order_id.in_(order_ids))
+                .order_by(Payment.created_at.desc())
+            )
+        ).scalars():
+            order_payments.setdefault(payment.gateway_order_id, payment)
+
+    for payment in [*payments.values(), *order_payments.values()]:
+        booking_ids.add(payment.booking_id)
+
+    bookings: dict[uuid.UUID, Booking] = {}
+    if booking_ids:
+        for booking in (
+            await db.execute(select(Booking).where(Booking.id.in_(booking_ids)))
+        ).scalars():
+            bookings[booking.id] = booking
+
+    webhook_by_event: dict[str, PaymentWebhookEvent] = {}
+    if event_ids or order_ids:
+        filters = []
+        if event_ids:
+            filters.append(PaymentWebhookEvent.event_id.in_(event_ids))
+        if order_ids:
+            filters.append(PaymentWebhookEvent.gateway_order_id.in_(order_ids))
+        for webhook in (
+            await db.execute(
+                select(PaymentWebhookEvent)
+                .where(or_(*filters))
+                .order_by(PaymentWebhookEvent.created_at.desc())
+            )
+        ).scalars():
+            if webhook.event_id in event_ids:
+                webhook_by_event.setdefault(webhook.event_id, webhook)
+            if webhook.gateway_order_id in order_ids:
+                webhook_by_event.setdefault(
+                    f"order:{webhook.gateway_order_id}", webhook
+                )
+
+    items = []
+    for event in events:
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        category = _INVESTIGATION_CATEGORIES[event.topic]
+        event_id = _safe_text(payload.get("event_id"))
+        order_id = _safe_text(payload.get("gateway_order_id"))
+
+        payment = None
+        direct_payment_id = _safe_uuid(payload.get("payment_id"))
+        if direct_payment_id is not None:
+            payment = payments.get(direct_payment_id)
+        if payment is None and order_id:
+            payment = order_payments.get(order_id)
+
+        booking_id = _safe_uuid(payload.get("booking_id"))
+        if booking_id is None and payment is not None:
+            booking_id = payment.booking_id
+        booking = bookings.get(booking_id) if booking_id else None
+
+        webhook = None
+        if event_id:
+            webhook = webhook_by_event.get(event_id)
+        if webhook is None and order_id:
+            webhook = webhook_by_event.get(f"order:{order_id}")
+
+        attempts = _safe_int(payload.get("attempts"))
+        if attempts is None and webhook is not None:
+            attempts = webhook.attempts
+        terminal = _safe_bool(payload.get("terminal"))
+        if terminal is None and category == "webhook_unknown_order":
+            terminal = bool(
+                webhook is not None
+                and webhook.status == "ignored"
+                and webhook.outcome == "unknown_order"
+            )
+        if category == "manual_reference_duplicate":
+            state = "manual_review"
+        elif terminal:
+            state = "terminal"
+        else:
+            state = "pending"
+
+        first_seen_at = _safe_text(payload.get("first_seen_at"), limit=64)
+        if first_seen_at is None and webhook is not None:
+            first_seen_at = _iso(webhook.created_at)
+        last_seen_at = _safe_text(payload.get("last_seen_at"), limit=64)
+        if last_seen_at is None and webhook is not None:
+            last_seen_at = _iso(webhook.last_seen_at)
+
+        items.append(
+            {
+                "id": event.id,
+                "topic": event.topic,
+                "category": category,
+                "state": state,
+                "created_at": event.created_at,
+                "published_at": event.published_at,
+                "payment_id": (
+                    str(direct_payment_id)
+                    if direct_payment_id is not None
+                    else (str(payment.id) if payment is not None else None)
+                ),
+                "booking_id": str(booking_id) if booking_id else None,
+                "payment_status": payment.status if payment else None,
+                "booking_status": booking.status if booking else None,
+                "event_type": (
+                    _safe_text(payload.get("event_type"), limit=80)
+                    or (webhook.event_type if webhook else None)
+                ),
+                "gateway_order_id": order_id,
+                "gateway_payment_id": _safe_text(payload.get("gateway_payment_id")),
+                "attempts": attempts,
+                "first_seen_at": first_seen_at,
+                "last_seen_at": last_seen_at,
+                "terminal": terminal,
+                "webhook": (
+                    {
+                        "event_id": webhook.event_id,
+                        "event_type": webhook.event_type,
+                        "status": webhook.status,
+                        "outcome": webhook.outcome,
+                        "attempts": webhook.attempts,
+                        "processed_at": webhook.processed_at,
+                        "last_seen_at": webhook.last_seen_at,
+                    }
+                    if webhook is not None
+                    else None
+                ),
+                "reason": (
+                    _safe_text(payload.get("reason"), limit=255)
+                    if category == "manual_reference_duplicate"
+                    else _safe_text(payload.get("reason"), limit=80)
+                ),
+                "manual_reference": (
+                    _safe_text(payload.get("manual_reference"))
+                    if category == "manual_reference_duplicate"
+                    else None
+                ),
+                "kept_manual_reference": (
+                    _safe_text(payload.get("kept_manual_reference"))
+                    if category == "manual_reference_duplicate"
+                    else None
+                ),
+                "normalized_reference": (
+                    _safe_text(payload.get("normalized_reference"))
+                    if category == "manual_reference_duplicate"
+                    else None
+                ),
+                "kept_payment_id": (
+                    _safe_text(payload.get("kept_payment_id"), limit=64)
+                    if category == "manual_reference_duplicate"
+                    else None
+                ),
+                "manual_reconciliation_required": (
+                    _safe_bool(payload.get("manual_reconciliation_required"))
+                    if category == "manual_reference_duplicate"
+                    else None
+                ),
+                "refund_executed": (
+                    _safe_bool(payload.get("refund_executed"))
+                    if category == "manual_reference_duplicate"
+                    else None
+                ),
+            }
+        )
+
+    return {
+        "items": items,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "has_more": offset + len(items) < total,
+    }
+
+
+@router.get("/payments/qr-pending")
+async def qr_pending_settlements(
+    db: SessionDep,
+    limit: int = Query(default=100, ge=1, le=500),
+) -> list[dict]:
+    """QR intents that await an admin-verified settlement.
+
+    Only the server-owned invoice amount is returned. Confirmation requires the
+    admin to supply that exact amount plus the UPI/bank reference, and the
+    payment service records durable audit evidence. This endpoint never moves
+    money.
+    """
+    rows = (
+        await db.execute(
+            select(Payment, Booking)
+            .join(Booking, Booking.id == Payment.booking_id)
+            .where(
+                Payment.method == "qr",
+                Payment.status.in_(("created", "pending")),
+            )
+            .order_by(Payment.created_at.asc())
+            .limit(limit)
+        )
+    ).all()
+    return [
+        {
+            "id": payment.id,
+            "booking_id": payment.booking_id,
+            "status": payment.status,
+            "amount_paise": payment.amount_paise,
+            "currency": payment.currency,
+            "booking_total_paise": booking.total_paise,
+            "booking_currency": booking.currency,
+            "booking_status": booking.status,
+            "created_at": payment.created_at,
+        }
+        for payment, booking in rows
+    ]
 
 
 @router.get("/providers")
@@ -246,7 +573,8 @@ async def pending_kyc(
             "provider_id": doc.provider_id,
             "document_type": doc.document_type,
             "identifier_masked": doc.identifier_masked,
-            "file_key": doc.file_key,
+            # Legacy rows may still carry a client-supplied key, but it is not
+            # evidence of an uploaded document and is never shown as proof.
             "status": doc.status,
             "created_at": doc.created_at,
         }

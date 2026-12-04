@@ -198,9 +198,15 @@ class ProviderOut(ORMModel):
 
 
 class KycIn(BaseModel):
+    """Identifier-only KYC submission.
+
+    There is no document-upload endpoint yet, so a client-supplied object key
+    is not evidence and is deliberately not part of the accepted schema. Extra
+    fields are ignored by Pydantic and can never reach the database.
+    """
+
     document_type: Literal["aadhaar", "driving_licence", "gst", "shop_licence", "other"]
     identifier_masked: str | None = Field(default=None, max_length=40)
-    file_key: str | None = Field(default=None, max_length=255)
 
 
 class ProviderMatchOut(ProviderOut):
@@ -259,6 +265,11 @@ class BookingOut(ORMModel):
     customer_id: UUID
     vehicle_id: UUID
     provider_id: UUID | None
+    # Server-derived capabilities. ``can_invoice`` is true only for the owner
+    # of the assigned provider profile; team members may start work and record
+    # cash, but never gain invoicing from a client-supplied role claim.
+    can_invoice: bool = False
+    provider_owner_user_id: UUID | None = None
     status: str
     issue_tag: str | None
     service_id: str | None
@@ -332,6 +343,14 @@ class PaymentOut(ORMModel):
     currency: str
     gateway_order_id: str | None
     gateway_payment_id: str | None
+    gateway_amount_paise: int | None = None
+    gateway_currency: str | None = None
+    gateway_captured_at: datetime | None = None
+    manual_reference: str | None = None
+    manual_reconciliation_required: bool = False
+    failure_reason: str | None = None
+    captured_at: datetime | None = None
+    refunded_at: datetime | None = None
     created_at: datetime
 
 
@@ -348,6 +367,27 @@ class PaymentIntentOut(BaseModel):
 
 class CashConfirmIn(BaseModel):
     collected: bool = True
+
+
+class QrConfirmIn(BaseModel):
+    """Admin evidence for a manual UPI/QR settlement.
+
+    The admin must have independently verified the transfer (bank/UPI app)
+    before submitting. ``amount_paise`` must equal the server-owned invoice and
+    ``upi_reference`` is the bank/UPI transaction reference, never a customer
+    screenshot or self-report.
+    """
+
+    amount_paise: int = Field(gt=0, le=100_000_000)
+    upi_reference: str = Field(min_length=4, max_length=120)
+
+    @field_validator("upi_reference")
+    @classmethod
+    def _clean_reference(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 4:
+            raise ValueError("UPI reference is too short")
+        return cleaned
 
 
 # ── Admin ───────────────────────────────────────────────────────────────
