@@ -58,6 +58,28 @@ make secret-scan   # fails on committed credentials
 The API test suite runs against SQLite with the fake payment gateway, so it
 needs no external services. Results are recorded in `docs/MIGRATION-LOG.md`.
 
+### Browser tests (Playwright)
+
+The reproducible browser suite lives in `e2e/` and uses `@playwright/test` with
+Chromium. It starts only the Next.js dev server and intercepts every
+`/api/v1/**` request with deterministic fixtures, so no API process, account,
+Razorpay key or real payment is involved.
+
+```bash
+npx playwright install chromium   # once per machine
+npm run test:e2e                  # headless Chromium, starts/stops the web server
+npm run test:e2e:headed           # watch the browser
+npm run test:e2e:report           # open the last HTML report
+```
+
+The runner uses `http://127.0.0.1:3100` by default (`PLAYWRIGHT_PORT` overrides
+it) and starts the web server itself with
+`npm --workspace @clutchd/web run dev -- --port 3100`. It fails on unexpected
+browser console errors; a test that intentionally exercises a conflict opts in
+to that specific error. Traces and screenshots for failures are written to
+`test-results/` and the HTML report to `playwright-report/`; both are
+git-ignored.
+
 ## Money and pricing
 
 - All money crossing the API is integer paise (`₹1 = 100 paise`).

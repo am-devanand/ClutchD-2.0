@@ -1641,3 +1641,194 @@ async def test_admin_queue_shows_refund_instruction_on_a_captured_payment(
 
     retained = await _payment(db_session, payment_id)
     assert retained.status == "captured"
+
+
+# ── L-1: only live intents may be reused by an idempotency retry ───────────
+
+
+@pytest.mark.parametrize(
+    ("status", "reconciliation"),
+    [
+        ("captured", False),
+        ("refund_pending", False),
+        ("refunded", False),
+        ("created", True),
+    ],
+)
+@pytest.mark.asyncio
+async def test_idempotency_retry_cannot_return_a_non_payable_intent(
+    app_client, db_session, status: str, reconciliation: bool
+) -> None:
+    """A captured/refund/reconciliation attempt must never be replayed live."""
+    ctx = await payment_ready_booking(app_client, db_session, f"l1{status}")
+    url = f"/api/v1/payments/bookings/{ctx['booking_id']}"
+    key = f"l1-key-{status}-{int(reconciliation)}"
+    headers = {**auth_header(ctx["customer_token"]), "Idempotency-Key": key}
+
+    created = await app_client.post(url, json={"method": "razorpay"}, headers=headers)
+    assert created.status_code == 201, created.text
+    payment_id = created.json()["payment_id"]
+    original_order = created.json()["gateway_order_id"]
+    assert original_order
+
+    await db_session.rollback()
+    payment = await db_session.get(Payment, uuid.UUID(str(payment_id)))
+    assert payment is not None
+    payment.status = status
+    payment.manual_reconciliation_required = reconciliation
+    await db_session.commit()
+
+    retried = await app_client.post(url, json={"method": "razorpay"}, headers=headers)
+    assert retried.status_code == 409, retried.text
+    assert retried.json()["error"]["code"] == "already_paid"
+
+    await db_session.rollback()
+    count = await db_session.scalar(
+        select(func.count())
+        .select_from(Payment)
+        .where(Payment.booking_id == uuid.UUID(str(ctx["booking_id"])))
+    )
+    assert count == 1, "an idempotency retry minted a second payment intent"
+
+    stored = await _payment(db_session, payment_id)
+    assert stored.gateway_order_id == original_order
+
+
+@pytest.mark.asyncio
+async def test_active_intent_is_still_reusable_by_its_key(app_client, db_session) -> None:
+    ctx = await payment_ready_booking(app_client, db_session, "l1active")
+    url = f"/api/v1/payments/bookings/{ctx['booking_id']}"
+    headers = {**auth_header(ctx["customer_token"]), "Idempotency-Key": "l1-live"}
+
+    first = await app_client.post(url, json={"method": "qr"}, headers=headers)
+    second = await app_client.post(url, json={"method": "qr"}, headers=headers)
+    assert first.status_code == 201, first.text
+    assert second.status_code == 201, second.text
+    assert first.json()["payment_id"] == second.json()["payment_id"]
+    assert await _payment_status(db_session, first.json()["payment_id"]) == "created"
+
+
+# ── L-2: bounded unmatched-webhook retry ───────────────────────────────────
+
+
+async def _webhook_event(db_session, event_id: str) -> PaymentWebhookEvent:
+    await db_session.rollback()
+    event = await db_session.scalar(
+        select(PaymentWebhookEvent).where(PaymentWebhookEvent.event_id == event_id)
+    )
+    assert event is not None
+    return event
+
+
+@pytest.mark.asyncio
+async def test_repeated_unmatched_delivery_within_grace_is_retried_once(
+    app_client, db_session, monkeypatch
+) -> None:
+    _install_webhook_secret(monkeypatch)
+    body = _webhook_body("order_grace", "pay_grace", 5000)
+    headers = _webhook_headers(body, "evt_grace")
+
+    first = await app_client.post(
+        "/api/v1/payments/webhook", content=body, headers=headers
+    )
+    second = await app_client.post(
+        "/api/v1/payments/webhook", content=body, headers=headers
+    )
+    assert first.status_code == 503, first.text
+    assert second.status_code == 503, second.text
+
+    event = await _webhook_event(db_session, "evt_grace")
+    assert event.status == "pending"
+    assert event.outcome == "unknown_order"
+    assert event.attempts == 2
+    assert event.last_seen_at is not None
+    assert await _count_outbox(db_session, "payment.webhook_unmatched") == 1
+
+
+@pytest.mark.asyncio
+async def test_unmatched_webhook_settles_after_the_intent_commits_late(
+    app_client, db_session, monkeypatch
+) -> None:
+    _install_webhook_secret(monkeypatch)
+    ctx = await payment_ready_booking(app_client, db_session, "l2late")
+    created = await app_client.post(
+        f"/api/v1/payments/bookings/{ctx['booking_id']}",
+        json={"method": "razorpay"},
+        headers=auth_header(ctx["customer_token"]),
+    )
+    assert created.status_code == 201, created.text
+    payment_id = created.json()["payment_id"]
+
+    body = _webhook_body("order_late", "pay_late", ctx["total_paise"])
+    headers = _webhook_headers(body, "evt_late")
+
+    early = await app_client.post(
+        "/api/v1/payments/webhook", content=body, headers=headers
+    )
+    assert early.status_code == 503, early.text
+
+    # The intent commits slightly later, as if the transaction had raced the
+    # first delivery.
+    await db_session.rollback()
+    payment = await db_session.get(Payment, uuid.UUID(str(payment_id)))
+    payment.gateway_order_id = "order_late"
+    await db_session.commit()
+
+    settled = await app_client.post(
+        "/api/v1/payments/webhook", content=body, headers=headers
+    )
+    assert settled.status_code == 200, settled.text
+
+    event = await _webhook_event(db_session, "evt_late")
+    assert event.status == "processed"
+    assert event.outcome == "captured"
+    assert event.processed_at is not None
+    assert await _payment_status(db_session, payment_id) == "captured"
+
+
+@pytest.mark.asyncio
+async def test_permanently_unmatched_webhook_becomes_terminal_and_acknowledged(
+    app_client, db_session, monkeypatch
+) -> None:
+    _install_webhook_secret(monkeypatch)
+    monkeypatch.setattr(payment_service, "WEBHOOK_UNMATCHED_MAX_ATTEMPTS", 2)
+    body = _webhook_body("order_forever", "pay_forever", 5000)
+    headers = _webhook_headers(body, "evt_forever")
+
+    first = await app_client.post(
+        "/api/v1/payments/webhook", content=body, headers=headers
+    )
+    assert first.status_code == 503, first.text
+
+    terminal = await app_client.post(
+        "/api/v1/payments/webhook", content=body, headers=headers
+    )
+    assert terminal.status_code == 200, terminal.text
+
+    event = await _webhook_event(db_session, "evt_forever")
+    assert event.status == "ignored"
+    assert event.outcome == "unknown_order"
+    assert event.attempts == 2
+    assert event.processed_at is not None
+    assert event.last_seen_at is not None
+    assert event.gateway_order_id == "order_forever"
+    assert event.gateway_payment_id == "pay_forever"
+
+    # Evidence is preserved, never discarded.
+    assert await _count_events(db_session, "evt_forever") == 1
+    assert await _count_outbox(db_session, "payment.webhook_unmatched") == 1
+    assert await _count_outbox(db_session, "payment.webhook_unknown_order") == 1
+    payloads = await _outbox_payloads(db_session, "payment.webhook_unknown_order")
+    assert payloads[0]["terminal"] is True
+    assert payloads[0]["reason"] == "unmatched_order_retry_exhausted"
+    assert payloads[0]["attempts"] == 2
+    assert payloads[0]["gateway_order_id"] == "order_forever"
+
+    # A duplicate terminal delivery is acknowledged, not reprocessed.
+    duplicate = await app_client.post(
+        "/api/v1/payments/webhook", content=body, headers=headers
+    )
+    assert duplicate.status_code == 200, duplicate.text
+    assert await _count_events(db_session, "evt_forever") == 1
+    assert await _count_outbox(db_session, "payment.webhook_unknown_order") == 1
+    assert await _count_outbox(db_session, "payment.webhook_unmatched") == 1

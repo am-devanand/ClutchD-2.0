@@ -67,7 +67,6 @@ interface KycItem {
   provider_id: string;
   document_type: string;
   identifier_masked: string | null;
-  file_key: string | null;
   status: string;
   created_at: string;
 }
@@ -159,6 +158,9 @@ const QR_FAILURE_KEYS: Record<QrFailureKind, TranslationKey> = {
   currency_mismatch: "admin.qr.error.currencyMismatch",
   already_settled: "admin.qr.error.alreadySettled",
   duplicate: "admin.qr.error.duplicate",
+  reference_conflict: "admin.qr.error.referenceConflict",
+  booking_closed: "admin.qr.error.bookingClosed",
+  invalid_payment: "admin.qr.error.invalidPayment",
   validation: "admin.qr.error.validation",
   forbidden: "admin.qr.error.forbidden",
   not_found: "admin.qr.error.notFound",
@@ -404,7 +406,11 @@ function OutboxCard({ item }: { item: ReconciliationOutbox }) {
               {entries.map((entry) => (
                 <li key={entry.key} className="break-words text-xs">
                   <span className="font-mono text-ink-faint">{entry.key}</span>:{" "}
-                  <span className="font-mono break-all">{entry.value}</span>
+                  <span className="font-mono break-all">
+                    {entry.key === "reason"
+                      ? paymentFailureReasonLabel(entry.value, locale)
+                      : entry.value}
+                  </span>
                 </li>
               ))}
             </ul>
@@ -479,7 +485,7 @@ function QrSettlementCard({
       : t("admin.reconciliation.unavailable");
 
   return (
-    <Card className="p-4 sm:p-5">
+    <Card className="p-4 sm:p-5" data-testid={`qr-card-${payment.id}`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
@@ -547,6 +553,7 @@ function QrSettlementCard({
         <p
           role="status"
           aria-live="polite"
+          data-testid="qr-confirmed"
           className="mt-4 rounded-xl border border-moss/30 bg-[#e6ecd8] px-3 py-2 text-xs text-[#41501f]"
         >
           {t("admin.qr.confirmed", {
@@ -564,6 +571,7 @@ function QrSettlementCard({
             >
               <Input
                 id={`${inputId}-amount`}
+                data-testid="qr-amount"
                 inputMode="decimal"
                 value={amount}
                 onChange={(event) => {
@@ -579,6 +587,7 @@ function QrSettlementCard({
             >
               <Input
                 id={`${inputId}-reference`}
+                data-testid="qr-reference"
                 autoComplete="off"
                 value={reference}
                 onChange={(event) => {
@@ -592,6 +601,7 @@ function QrSettlementCard({
           <label className="mt-3 flex items-start gap-2 text-xs leading-relaxed text-ink-soft">
             <input
               type="checkbox"
+              data-testid="qr-acknowledge"
               className="mt-0.5 size-4 accent-teal"
               checked={acknowledged}
               onChange={(event) => {
@@ -609,13 +619,13 @@ function QrSettlementCard({
           )}
 
           {failure && (
-            <p className="mt-3 rounded-xl border border-terracotta/30 bg-[#f9e6dc] px-3 py-2 text-xs text-terracotta-dark" role="alert">
+            <p data-testid="qr-error" className="mt-3 rounded-xl border border-terracotta/30 bg-[#f9e6dc] px-3 py-2 text-xs text-terracotta-dark" role="alert">
               {t(failure)}
             </p>
           )}
 
           <div className="mt-3 flex flex-wrap items-center gap-3">
-            <Button type="submit" size="sm" variant="teal" loading={busy} disabled={validation !== null}>
+            <Button type="submit" data-testid="qr-submit" size="sm" variant="teal" loading={busy} disabled={validation !== null}>
               {busy ? (
                 t("admin.qr.submitting")
               ) : (
@@ -831,7 +841,7 @@ function AdminConsole() {
                     <p className="mt-1 text-xs text-ink-faint">
                       {providerNames.get(document.provider_id) ?? document.provider_id.slice(0, 8)} ·{" "}
                       {t("admin.kyc.identifierLabel")}: {document.identifier_masked ?? t("admin.noIdentifier")} ·{" "}
-                      {document.file_key ? `ref ${document.file_key}` : t("admin.kyc.fileUnavailable")} · {formatDateTime(document.created_at, intlLocale)}
+                      {t("admin.kyc.fileUnavailable")} · {formatDateTime(document.created_at, intlLocale)}
                     </p>
                   </div>
                   <div className="flex gap-2">

@@ -132,6 +132,9 @@ export type QrFailureKind =
   | "currency_mismatch"
   | "already_settled"
   | "duplicate"
+  | "reference_conflict"
+  | "booking_closed"
+  | "invalid_payment"
   | "validation"
   | "forbidden"
   | "not_found"
@@ -156,6 +159,13 @@ export function classifyQrFailure(
       return "already_settled";
     case "duplicate_capture":
       return "duplicate";
+    case "manual_reference_conflict":
+      return "reference_conflict";
+    case "booking_not_payable":
+    case "invalid_status":
+      return "booking_closed";
+    case "invalid_payment":
+      return "invalid_payment";
     case "validation_error":
     case "invalid_payload":
       return "validation";
@@ -176,6 +186,8 @@ export function shouldRefreshQrQueue(kind: QrFailureKind): boolean {
   return (
     kind === "already_settled" ||
     kind === "duplicate" ||
+    kind === "booking_closed" ||
+    kind === "invalid_payment" ||
     kind === "not_found" ||
     kind === "amount_mismatch" ||
     kind === "currency_mismatch"

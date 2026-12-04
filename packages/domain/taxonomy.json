@@ -78,6 +78,7 @@
     { "id": "duplicate_capture", "label": { "en": "Duplicate capture", "ta": "நகல் வசூல்" } },
     { "id": "duplicate_gateway_payment_id", "label": { "en": "Duplicate gateway payment id", "ta": "நகல் கேட்வே பணக் குறியீடு" } },
     { "id": "duplicate_manual_settlement", "label": { "en": "Second manual settlement attempt", "ta": "இரண்டாவது கைமுறை தீர்வு முயற்சி" } },
+    { "id": "duplicate_manual_reference", "label": { "en": "UPI/bank reference already used for another payment", "ta": "UPI/வங்கி குறிப்பு ஏற்கனவே வேறொரு பணத்திற்குப் பயன்படுத்தப்பட்டது" } },
     { "id": "extra_charge_after_refund_pending", "label": { "en": "Extra charge after refund was queued", "ta": "பணத்திருப்பம் வரிசைப்படுத்தப்பட்ட பின் கூடுதல் வசூல்" } },
     { "id": "already_settled_by_gateway", "label": { "en": "Already settled through the gateway", "ta": "ஏற்கனவே கேட்வே வழியாக தீர்க்கப்பட்டது" } },
     { "id": "payment_awaiting_refund", "label": { "en": "Payment is awaiting refund", "ta": "பணம் திருப்பிச் செலுத்தப்பட காத்திருக்கிறது" } },

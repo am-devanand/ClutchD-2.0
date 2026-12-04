@@ -87,6 +87,16 @@ class Payment(UUIDPrimaryKey, Timestamps, Base):
             postgresql_where=text("gateway_payment_id IS NOT NULL"),
             sqlite_where=text("gateway_payment_id IS NOT NULL"),
         ),
+        # A verified UPI/bank reference settles at most one payment. The
+        # normalized form makes the invariant case/whitespace insensitive while
+        # ``manual_reference`` keeps the operator's original evidence intact.
+        Index(
+            "uq_payments_manual_reference_normalized",
+            "manual_reference_normalized",
+            unique=True,
+            postgresql_where=text("manual_reference_normalized IS NOT NULL"),
+            sqlite_where=text("manual_reference_normalized IS NOT NULL"),
+        ),
     )
 
     booking_id: Mapped[uuid.UUID] = mapped_column(
@@ -101,6 +111,10 @@ class Payment(UUIDPrimaryKey, Timestamps, Base):
     # Admin-verified bank/UPI reference for a manual QR settlement. It is not a
     # gateway payment id and must never be used to issue a gateway refund.
     manual_reference: Mapped[str | None] = mapped_column(String(120))
+    # Case/whitespace-normalized form of ``manual_reference``. A partial unique
+    # index enforces that one real transfer cannot settle two payments, while
+    # ``manual_reference`` above stays exactly as the admin entered it.
+    manual_reference_normalized: Mapped[str | None] = mapped_column(String(120))
     # Independent gateway evidence for money actually collected. These stay
     # NULL for cash/QR/manual settlements and for legacy rows whose gateway
     # amount was never recorded.
@@ -123,7 +137,10 @@ class PaymentWebhookEvent(UUIDPrimaryKey, Base):
 
     Only the event identity and routing ids are stored; never the full payload
     or customer data. ``status`` is ``pending`` while the event cannot be
-    matched to a payment yet, then ``processed`` or ``ignored``.
+    matched to a payment yet, then ``processed`` or ``ignored``. A permanently
+    unmatched order becomes terminal ``ignored`` with ``outcome =
+    "unknown_order"`` once the bounded retry policy is exhausted; the event row
+    (including ``attempts`` and ``last_seen_at``) remains as operator evidence.
     """
 
     __tablename__ = "payment_webhook_events"
@@ -140,6 +157,9 @@ class PaymentWebhookEvent(UUIDPrimaryKey, Base):
     gateway_payment_id: Mapped[str | None] = mapped_column(String(120))
     status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
     outcome: Mapped[str | None] = mapped_column(String(64))
+    # Delivery bookkeeping for the bounded unmatched-order retry policy.
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow

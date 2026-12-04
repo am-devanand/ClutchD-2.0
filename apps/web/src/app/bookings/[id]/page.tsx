@@ -784,10 +784,10 @@ function BookingDetail() {
 
           {/* Payment */}
           {(awaitingPayment || captured || reconciliation) && (
-            <Card className="p-5">
+            <Card className="p-5" data-testid="payment-card">
               <h2 className="text-lg">{t("booking.pay")}</h2>
               {captured ? (
-                <div className="mt-3 space-y-2 text-sm">
+                <div className="mt-3 space-y-2 text-sm" data-testid="payment-captured">
                   <Badge tone="success"><CheckIcon className="size-3" /> {t("booking.paid")}</Badge>
                   <p className="text-ink-soft">
                     {formatMoney(captured.amount_paise)} · {paymentMethodLabel(captured.method, locale)}
@@ -807,7 +807,7 @@ function BookingDetail() {
                   )}
                 </div>
               ) : reconciliation ? (
-                <div className="mt-3 space-y-3 text-sm">
+                <div className="mt-3 space-y-3 text-sm" data-testid="payment-reconciliation">
                   <div className="flex flex-wrap items-center gap-2">
                     <StatusBadge
                       status={reconciliation.status}
@@ -869,7 +869,7 @@ function BookingDetail() {
               ) : awaitingPayment && isCustomer ? (
                 <div className="mt-3 space-y-3">
                   {currentMethod ? (
-                    <div className="space-y-3 rounded-xl border border-line bg-paper px-4 py-3 text-sm">
+                    <div className="space-y-3 rounded-xl border border-line bg-paper px-4 py-3 text-sm" data-testid="payment-active-attempt">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-semibold">{paymentMethodLabel(currentMethod, locale)}</span>
                         <span className="font-semibold">
@@ -963,6 +963,7 @@ function BookingDetail() {
                             <Button
                               size="sm"
                               variant="danger"
+                              data-testid="pay-switch-confirm"
                               onClick={confirmSwitch}
                               loading={busy === "pay:switch"}
                               disabled={busy !== null}
@@ -992,6 +993,7 @@ function BookingDetail() {
                                   key={method}
                                   variant="secondary"
                                   size="sm"
+                                  data-testid={`pay-switch-${method}`}
                                   onClick={() => startPayment(method)}
                                   loading={busy === `pay:${method}`}
                                   disabled={busy !== null}
@@ -1009,6 +1011,7 @@ function BookingDetail() {
                       <div className="grid gap-2">
                         <Button
                           variant="teal"
+                          data-testid="pay-start-razorpay"
                           onClick={() => startPayment("razorpay")}
                           loading={busy === "pay:razorpay"}
                           disabled={busy !== null}
@@ -1017,6 +1020,7 @@ function BookingDetail() {
                         </Button>
                         <Button
                           variant="secondary"
+                          data-testid="pay-start-cash"
                           onClick={() => startPayment("cash")}
                           loading={busy === "pay:cash"}
                           disabled={busy !== null}
@@ -1025,6 +1029,7 @@ function BookingDetail() {
                         </Button>
                         <Button
                           variant="secondary"
+                          data-testid="pay-start-qr"
                           onClick={() => startPayment("qr")}
                           loading={busy === "pay:qr"}
                           disabled={busy !== null}
@@ -1131,13 +1136,14 @@ function BookingDetail() {
 
           {/* Provider actions — owners and authorised team members */}
           {isProviderParty && (
-            <Card className="p-5">
+            <Card className="p-5" data-testid="provider-actions">
               <h2 className="text-lg">{t("provider.jobs")}</h2>
               <p className="mt-1 text-xs text-ink-faint">{provider?.display_name ?? myProvider?.display_name}</p>
 
               {needsInvoiceAck && ["assigned", "en_route"].includes(booking.status) && (
                 <div
                   role="alert"
+                  data-testid="provider-invoice-alert"
                   className="mt-2 rounded-xl border border-[#c9973c]/40 bg-[#f6e9cd] px-3 py-3 text-xs leading-relaxed text-[#7a5410]"
                 >
                   <p className="text-sm font-semibold">
@@ -1160,6 +1166,7 @@ function BookingDetail() {
                   <label className="mt-2 flex items-start gap-2 font-medium">
                     <input
                       type="checkbox"
+                      data-testid="provider-invoice-ack"
                       className="mt-0.5 size-4 accent-[#7a5410]"
                       checked={memberAck}
                       onChange={(event) => setMemberAck(event.target.checked)}
@@ -1179,6 +1186,7 @@ function BookingDetail() {
                   <Button
                     variant="teal"
                     className="w-full"
+                    data-testid="provider-start"
                     onClick={() => transition("en_route")}
                     loading={busy === "status:en_route"}
                     disabled={needsInvoiceAck && !memberAck}
@@ -1190,6 +1198,7 @@ function BookingDetail() {
                   <Button
                     variant="teal"
                     className="w-full"
+                    data-testid="provider-begin-work"
                     onClick={() => transition("in_progress")}
                     loading={busy === "status:in_progress"}
                     disabled={needsInvoiceAck && !memberAck}
@@ -1198,7 +1207,7 @@ function BookingDetail() {
                   </Button>
                 )}
                 {booking.status === "in_progress" && canInvoice && (
-                  <div className="space-y-3 rounded-xl border border-line bg-paper px-4 py-3">
+                  <div className="space-y-3 rounded-xl border border-line bg-paper px-4 py-3" data-testid="provider-invoice-form">
                     <Field label={t("provider.invoiceAmount")} htmlFor="invoice">
                       <Input id="invoice" type="number" min={1} step="1" value={invoiceRupees} onChange={(event) => setInvoiceRupees(event.target.value)} placeholder="2500" />
                     </Field>

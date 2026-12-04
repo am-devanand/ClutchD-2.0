@@ -555,9 +555,15 @@ export const en = {
   "admin.qr.error.referenceTooShort": "The reference must be at least 4 characters.",
   "admin.qr.error.acknowledgement": "Confirm that you independently verified the receipt.",
   "admin.qr.error.alreadySettled":
-    "This payment was already settled, possibly by another admin. The queue was refreshed; do not collect again.",
+    "This payment was already settled, either through the gateway or by another admin. Nothing was recorded as a manual settlement. The queue was refreshed; do not collect again.",
   "admin.qr.error.duplicate":
     "This booking already has a captured payment. The queue was refreshed; do not collect again.",
+  "admin.qr.error.referenceConflict":
+    "This UPI or bank reference was already used to settle a different payment. The attempt was recorded for review; do not collect again unless you confirm a separate transfer.",
+  "admin.qr.error.bookingClosed":
+    "This booking is no longer awaiting payment. The queue was refreshed; do not collect again.",
+  "admin.qr.error.invalidPayment":
+    "This payment cannot be settled through QR confirmation. The queue was refreshed; do not collect again.",
   "admin.qr.error.currencyMismatch":
     "The payment currency does not match the invoice. Refresh and check the transfer again.",
   "admin.qr.error.validation":
@@ -601,6 +607,8 @@ export const en = {
   "error.amount_mismatch": "The amount does not match the invoice.",
   "error.currency_mismatch": "The currency does not match the invoice.",
   "error.already_paid": "This payment was already settled.",
+  "error.manual_reference_conflict":
+    "This UPI or bank reference was already used to settle a different payment. The attempt was recorded for review; do not collect again unless you confirm a separate transfer.",
   "error.duplicate_capture": "This booking already has a captured payment.",
   "error.validation_error": "Some details are invalid. Check them and try again.",
   "error.invalid_payment": "This payment cannot use that action.",

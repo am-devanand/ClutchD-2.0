@@ -1,0 +1,324 @@
+import type { Page, Route } from "@playwright/test";
+import {
+  ADMIN_ID,
+  BOOKING_ID,
+  CAPTURED_AT,
+  CASH_PAYMENT_ID,
+  PAYMENT_ID,
+  PROVIDER_ID,
+  adminBooking,
+  booking as bookingFixture,
+  intentFor,
+  payment as paymentFixture,
+  provider as providerFixture,
+  qrPending,
+  user as userFixture,
+  type AdminBooking,
+  type Booking,
+  type Payment,
+  type PaymentIntent,
+  type PaymentMethod,
+  type Provider,
+  type QrPendingPayment,
+  type ReconciliationOutbox,
+  type ReconciliationPayment,
+  type User,
+} from "./data";
+
+export interface RecordedRequest {
+  method: string;
+  pathname: string;
+  search: string;
+  body: unknown;
+}
+
+export interface MockState {
+  requests: RecordedRequest[];
+}
+
+export interface RouteContext {
+  route: Route;
+  url: URL;
+  body: unknown;
+  state: MockState;
+}
+
+export interface RouteOverride {
+  method: string;
+  /** Matched against `pathname + search`, e.g. "/api/v1/me" or a RegExp. */
+  path: string | RegExp;
+  handler: (context: RouteContext) => Promise<void> | void;
+}
+
+export interface MockApiOptions {
+  user?: User | null;
+  booking?: Booking;
+  payments?: Payment[];
+  providers?: Provider[];
+  providerJobs?: Booking[];
+  qrPending?: QrPendingPayment[];
+  adminBookings?: AdminBooking[];
+  reconciliation?: {
+    payments: ReconciliationPayment[];
+    outbox: ReconciliationOutbox[];
+  };
+  intent?: (method: PaymentMethod) => PaymentIntent;
+  overrides?: RouteOverride[];
+}
+
+export interface MockApi extends MockState {
+  requestsFor(method: string, path: string | RegExp): RecordedRequest[];
+  count(method: string, path: string | RegExp): number;
+}
+
+const API_GLOB = "**/api/v1/**";
+
+function matches(path: string | RegExp, candidate: string): boolean {
+  return typeof path === "string" ? path === candidate : path.test(candidate);
+}
+
+export function json(
+  route: Route,
+  body: unknown,
+  status = 200,
+): Promise<void> {
+  return route.fulfill({
+    status,
+    contentType: "application/json",
+    headers: { "cache-control": "no-store" },
+    body: JSON.stringify(body),
+  });
+}
+
+export function apiError(
+  route: Route,
+  status: number,
+  code: string,
+  message = code,
+): Promise<void> {
+  return json(route, { error: { code, message }, request_id: "e2e-request" }, status);
+}
+
+/**
+ * Install one deterministic API mock for the whole page.
+ *
+ * The web app is started with `NEXT_PUBLIC_API_URL` pointing at its own origin,
+ * so these routes never leave the browser and no API process is required.
+ * Overrides run first and can await a gate to test "success only after the
+ * server confirms" without arbitrary sleeps.
+ */
+export async function mockApi(
+  page: Page,
+  options: MockApiOptions = {},
+): Promise<MockApi> {
+  const state: MockState = { requests: [] };
+  const user = options.user === undefined ? userFixture() : options.user;
+
+  await page.route(API_GLOB, async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const method = request.method();
+    const candidate = `${url.pathname}${url.search}`;
+    let body: unknown = null;
+    try {
+      body = request.postDataJSON();
+    } catch {
+      body = request.postData() ?? null;
+    }
+    state.requests.push({ method, pathname: url.pathname, search: url.search, body });
+
+    for (const override of options.overrides ?? []) {
+      if (override.method !== method) continue;
+      if (!matches(override.path, candidate)) continue;
+      await override.handler({ route, url, body, state });
+      return;
+    }
+
+    await defaultHandler(route, method, url, body, options, user);
+  });
+
+  return {
+    ...state,
+    requestsFor(method, path) {
+      return state.requests.filter(
+        (request) =>
+          request.method === method &&
+          matches(path, `${request.pathname}${request.search}`),
+      );
+    },
+    count(method, path) {
+      return state.requests.filter(
+        (request) =>
+          request.method === method &&
+          matches(path, `${request.pathname}${request.search}`),
+      ).length;
+    },
+  };
+}
+
+async function defaultHandler(
+  route: Route,
+  method: string,
+  url: URL,
+  body: unknown,
+  options: MockApiOptions,
+  user: User | null,
+): Promise<void> {
+  const path = url.pathname;
+
+  if (method === "GET" && path === "/api/v1/me") {
+    if (!user) return apiError(route, 401, "unauthenticated", "Please sign in again.");
+    return json(route, user);
+  }
+
+  if (method === "POST" && path === "/api/v1/auth/refresh") {
+    return apiError(route, 401, "unauthenticated", "Please sign in again.");
+  }
+
+  if (method === "POST" && path === "/api/v1/auth/logout") {
+    return route.fulfill({ status: 204, body: "" });
+  }
+
+  if (method === "GET" && path === "/api/v1/admin/stats") {
+    return json(route, {
+      users: 12,
+      providers: 4,
+      verified_providers: 3,
+      bookings: 9,
+      open_bookings: 2,
+      captured_revenue_paise: 540_000,
+    });
+  }
+
+  if (method === "GET" && path === "/api/v1/admin/kyc") {
+    return json(route, []);
+  }
+
+  if (method === "GET" && path === "/api/v1/admin/providers") {
+    return json(route, options.providers ?? [providerFixture()]);
+  }
+
+  if (method === "GET" && path === "/api/v1/admin/bookings") {
+    return json(route, options.adminBookings ?? [adminBooking()]);
+  }
+
+  if (method === "GET" && path === "/api/v1/admin/payments/reconciliation") {
+    return json(
+      route,
+      options.reconciliation ?? { payments: [], outbox: [] },
+    );
+  }
+
+  if (method === "GET" && path === "/api/v1/admin/payments/qr-pending") {
+    return json(route, options.qrPending ?? [qrPending()]);
+  }
+
+  if (method === "GET" && path === "/api/v1/admin/audit") {
+    return json(route, [
+      {
+        id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        actor_user_id: ADMIN_ID,
+        action: "payment.qr_confirmed",
+        entity_type: "payment",
+        entity_id: PAYMENT_ID,
+        payload: null,
+        created_at: CAPTURED_AT,
+      },
+    ]);
+  }
+
+  if (method === "GET" && path === "/api/v1/providers/me") {
+    return json(route, options.providers ?? []);
+  }
+
+  if (method === "GET" && path === "/api/v1/offers/mine") {
+    return json(route, []);
+  }
+
+  if (method === "GET" && path === "/api/v1/bookings") {
+    if (url.searchParams.get("as_role") === "provider") {
+      return json(route, options.providerJobs ?? []);
+    }
+    return json(route, options.booking ? [options.booking] : []);
+  }
+
+  const bookingMatch = path.match(/^\/api\/v1\/bookings\/([^/]+)$/);
+  if (method === "GET" && bookingMatch) {
+    return json(route, options.booking ?? bookingFixture());
+  }
+
+  if (method === "GET" && /^\/api\/v1\/bookings\/[^/]+\/events$/.test(path)) {
+    return json(route, []);
+  }
+
+  const providerMatch = path.match(/^\/api\/v1\/providers\/([^/]+)$/);
+  if (method === "GET" && providerMatch && providerMatch[1] !== "me") {
+    const id = providerMatch[1];
+    const found = (options.providers ?? []).find((item) => item.id === id);
+    return json(route, found ?? providerFixture({ id }));
+  }
+
+  if (method === "GET" && path === "/api/v1/vehicles") {
+    return json(route, []);
+  }
+
+  const paymentsMatch = path.match(/^\/api\/v1\/payments\/bookings\/([^/]+)$/);
+  if (method === "GET" && paymentsMatch) {
+    return json(route, options.payments ?? []);
+  }
+
+  if (method === "POST" && paymentsMatch) {
+    const requested = (body as { method?: PaymentMethod } | null)?.method;
+    const intent = options.intent ?? intentFor;
+    return json(route, intent(requested ?? "razorpay"));
+  }
+
+  const cancelMatch = path.match(/^\/api\/v1\/payments\/([^/]+)\/cancel$/);
+  if (method === "POST" && cancelMatch) {
+    const id = cancelMatch[1];
+    const existing = (options.payments ?? []).find((item) => item.id === id);
+    return json(
+      route,
+      existing
+        ? { ...existing, status: "cancelled" }
+        : paymentFixture({ id, status: "cancelled" }),
+    );
+  }
+
+  const confirmMatch = path.match(/^\/api\/v1\/payments\/([^/]+)\/confirm-qr$/);
+  if (method === "POST" && confirmMatch) {
+    const reference =
+      (body as { upi_reference?: string } | null)?.upi_reference ?? "UPI-TEST";
+    return json(route, {
+      id: confirmMatch[1],
+      status: "captured",
+      manual_reference: reference,
+      captured_at: CAPTURED_AT,
+    });
+  }
+
+  if (method === "POST" && /^\/api\/v1\/payments\/[^/]+\/capture$/.test(path)) {
+    return json(route, paymentFixture({ status: "captured", captured_at: CAPTURED_AT }));
+  }
+
+  if (method === "POST" && /^\/api\/v1\/payments\/[^/]+\/cash$/.test(path)) {
+    return json(
+      route,
+      paymentFixture({ id: CASH_PAYMENT_ID, method: "cash", status: "captured" }),
+    );
+  }
+
+  return apiError(route, 404, "not_found", `No mock for ${method} ${path}`);
+}
+
+/** A deferred promise used to prove the UI waits for the API response. */
+export function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+export const API_BOOKING_ID = BOOKING_ID;
+export const API_PROVIDER_ID = PROVIDER_ID;

@@ -63,6 +63,10 @@ dependency, and the contract needed before the UI can go further.
 - Admin and provider KYC copy says a masked number is not proof of a document,
   that no document file is uploaded or stored, and that approving the
   identifier does not verify an unavailable document.
+- The admin KYC card no longer reads or renders `file_key`. `file_key` is
+  absent from the admin presentation type, every card shows the localised
+  “No document file stored in this build” message, and a legacy storage key is
+  never presented as uploaded or verified document evidence.
 - No document preview, download or approval capability is fabricated.
 
 **Future contract**
@@ -152,10 +156,24 @@ production; that server check is the authoritative protection.
   already-settled payment returns `409 already_paid`, records a durable
   `payment.manual_settlement_conflict`, and leaves the original evidence
   untouched.
+- A normalised reference can settle at most one payment
+  (`uq_payments_manual_reference_normalized`, predicate
+  `manual_reference_normalized IS NOT NULL`; normalisation is casefold plus
+  collapsed whitespace). Using a reference that already settled another
+  payment returns `409 manual_reference_conflict` and records
+  `payment.manual_settlement_conflict` with reason
+  `duplicate_manual_reference`. The same check catches a true concurrent reuse
+  through the partial unique index, with only the settlement savepoint rolled
+  back.
+- A manual attempt against a payment the gateway already settled returns
+  `409 already_paid`, records reason `already_settled_by_gateway`, and never
+  reports a manual settlement or overwrites gateway evidence.
 - Other contract errors: `400 amount_mismatch` / `currency_mismatch`,
   `403 forbidden`, `404 not_found`, `409 already_paid` /
-  `duplicate_capture`, and `422 validation_error` for an invalid amount or a
-  reference outside 4–120 characters.
+  `manual_reference_conflict` / `duplicate_capture` /
+  `booking_not_payable` / `invalid_status` / `invalid_payment`, and `422
+  validation_error` for an invalid amount or a reference outside 4–120
+  characters.
 
 **Current UI**
 
@@ -165,7 +183,15 @@ production; that server check is the authoritative protection.
   explicit acknowledgement that they independently verified the receipt. The
   copy states that a customer screenshot or self-report is not proof.
 - Success is shown only after the API confirms; stale/duplicate/amount-mismatch
-  failures refresh the queue so a settled row is not retried.
+  failures refresh the queue so a settled row is not retried. A reused
+  reference renders the distinct `manual_reference_conflict` message and does
+  not refresh the still-active row; `already_paid` (including a gateway
+  settlement) renders the “already settled — do not collect again” message and
+  never the manual-success state.
+- Queued conflict evidence localises the `reason` value through the canonical
+  taxonomy (`already_settled_by_gateway`, `duplicate_manual_reference`,
+  `duplicate_manual_settlement`, …) in both English and Tamil; unknown reasons
+  stay visible as their raw id rather than being guessed.
 - The screen is a manual verification tool. It does not integrate with a bank,
   verify UPI transaction status or execute refunds.
 
@@ -237,10 +263,15 @@ queue, the endpoint must return it explicitly.
 
 `apps/web/src/lib/api.ts` maps every `ApiError`/`CaptureConflict` code emitted
 by the API, plus the framework `validation_error` and `rate_limited` codes, to
-an explicit English/Tamil message. Codes not directly reachable from a browser
-(webhook signature/event ids) still have safe copy so an internal detail is
-never rendered. The API remains the authority; the mapping only explains the
-code and never re-derives state from it.
+an explicit English/Tamil message. This includes the manual-settlement codes
+`already_paid` (used for gateway and same-payment conflicts) and
+`manual_reference_conflict` (a reference already used by another payment).
+`already_settled_by_gateway` is an outbox/audit **reason**, not a wire code; it
+is localised through the canonical taxonomy when evidence is displayed. Codes
+not directly reachable from a browser (webhook signature/event ids) still have
+safe copy so an internal detail is never rendered. The API remains the
+authority; the mapping only explains the code and never re-derives state from
+it.
 
 `apps/web/tests/api-errors.test.ts` reads the API source and fails if a code is
 added without a mapping or if the critical payment/provider codes collapse to

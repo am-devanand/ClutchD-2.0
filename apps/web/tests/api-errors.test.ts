@@ -89,7 +89,45 @@ test("the critical payment and provider errors are not collapsed together", () =
     "booking_not_payable",
     "duplicate_gateway_payment",
     "duplicate_gateway_payment_id",
+    "manual_reference_conflict",
   ];
   const messages = critical.map((code) => english[`error.${code}`]);
   assert.equal(new Set(messages).size, critical.length);
+});
+
+test("manual_reference_conflict is emitted, mapped and localised", () => {
+  const paymentsSource = readFileSync(
+    join(apiRoot, "services", "payments.py"),
+    "utf8",
+  );
+  // Guard against a rename: the mapping must match the real backend code.
+  assert.match(
+    paymentsSource,
+    /CaptureConflict\(\s*"manual_reference_conflict"/,
+    "backend no longer raises manual_reference_conflict",
+  );
+  assert.ok(frontendErrorCodes().has("manual_reference_conflict"));
+
+  const english = en as Record<string, string>;
+  const tamil = ta as Record<string, string>;
+  assert.ok(english["error.manual_reference_conflict"]?.trim().length > 0);
+  assert.match(
+    english["error.manual_reference_conflict"],
+    /already used to settle a different payment/i,
+  );
+  assert.match(tamil["error.manual_reference_conflict"], /[\u0B80-\u0BFF]/);
+  assert.notEqual(
+    english["error.manual_reference_conflict"],
+    english["error.already_paid"],
+  );
+});
+
+test("already_settled_by_gateway is evidence, not a wire code", () => {
+  // The service records it as an outbox/audit reason while the HTTP response
+  // uses `already_paid`. Keeping this assertion explicit stops a future change
+  // from silently inventing a frontend-only code.
+  const backend = backendErrorCodes();
+  assert.equal(backend.has("already_settled_by_gateway"), false);
+  const english = en as Record<string, string>;
+  assert.match(english["error.already_paid"], /already settled/i);
 });

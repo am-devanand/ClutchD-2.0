@@ -87,6 +87,7 @@ const CANONICAL_ENUMS: Record<string, string[]> = {
     "duplicate_capture",
     "duplicate_gateway_payment_id",
     "duplicate_manual_settlement",
+    "duplicate_manual_reference",
     "extra_charge_after_refund_pending",
     "already_settled_by_gateway",
     "payment_awaiting_refund",
@@ -187,6 +188,25 @@ describe("taxonomy integrity", () => {
     assert.equal(bookingStatusLabel("assigned", "ta"), "சேவை வழங்குநர் ஒதுக்கப்பட்டார்");
     assert.equal(providerKindLabel("virtual_garage", "en"), "Virtual Garage");
     assert.equal(providerKindLabel("virtual_garage", "ta"), "மெய்நிகர் கேரேஜ்");
+  });
+
+  it("localises manual-settlement conflict evidence reasons", () => {
+    assert.equal(
+      paymentFailureReasonLabel("already_settled_by_gateway", "en"),
+      "Already settled through the gateway",
+    );
+    assert.match(
+      paymentFailureReasonLabel("already_settled_by_gateway", "ta"),
+      /[\u0B80-\u0BFF]/,
+    );
+    assert.equal(
+      paymentFailureReasonLabel("duplicate_manual_reference", "en"),
+      "UPI/bank reference already used for another payment",
+    );
+    assert.match(
+      paymentFailureReasonLabel("duplicate_manual_reference", "ta"),
+      /[\u0B80-\u0BFF]/,
+    );
   });
 
   it("localises vehicle fuel and transmission values", () => {

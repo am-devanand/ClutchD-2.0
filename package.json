@@ -11,9 +11,16 @@
     "dev": "npm --workspace @clutchd/web run dev",
     "build": "npm --workspace @clutchd/web run build",
     "test": "npm --workspace @clutchd/domain run test && npm --workspace @clutchd/web run test",
+    "test:e2e": "playwright test",
+    "test:e2e:headed": "playwright test --headed",
+    "test:e2e:install": "playwright install chromium",
+    "test:e2e:report": "playwright show-report",
     "typecheck": "npm --workspace @clutchd/web run typecheck"
   },
   "engines": {
     "node": ">=20.9"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2"
   }
 }

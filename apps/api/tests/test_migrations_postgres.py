@@ -41,7 +41,7 @@ ENGINE = "PostgreSQL + PostGIS"
 
 # The current Alembic head. Update this whenever a migration is added, so a
 # forgotten revision is caught here instead of only in a deploy.
-HEAD_REVISION = "0003_manual_qr_reference"
+HEAD_REVISION = "0004_manual_reference_retry"
 
 # Every application table the migrations create, apart from PostGIS-owned objects.
 APP_TABLES = {
@@ -357,6 +357,28 @@ def _insert_captured_payment(
     return payment_id
 
 
+def _insert_manual_payment(
+    database: str,
+    *,
+    booking_id: uuid.UUID,
+    reference: str,
+    created_at: str = "now()",
+) -> uuid.UUID:
+    payment_id = uuid.uuid4()
+    _execute(
+        database,
+        f"""
+        INSERT INTO payments (id, booking_id, method, status, amount_paise,
+                              currency, manual_reference, idempotency_key,
+                              captured_at, created_at, updated_at)
+        VALUES ('{payment_id}'::uuid, '{booking_id}'::uuid, 'qr', 'captured',
+                118000, 'INR', '{reference}', 'seed-{payment_id.hex[:10]}',
+                {created_at}, {created_at}, {created_at})
+        """,
+    )
+    return payment_id
+
+
 def _outbox(database: str) -> list[dict]:
     rows = asyncio.run(
         _fetch(
@@ -408,6 +430,24 @@ def test_upgrade_check_downgrade_roundtrip(fresh_database: str) -> None:
     assert manual_reference["character_maximum_length"] == 120
     assert manual_reference["is_nullable"] == "YES"
 
+    # 1c. 0004 adds the canonical reference used by the partial unique index.
+    normalized = columns["manual_reference_normalized"]
+    assert normalized["data_type"] == "character varying"
+    assert normalized["character_maximum_length"] == 120
+    assert normalized["is_nullable"] == "YES"
+    webhook_columns = asyncio.run(
+        _fetch(
+            fresh_database,
+            "SELECT column_name, data_type, is_nullable, column_default "
+            "FROM information_schema.columns WHERE table_schema = 'public' "
+            "AND table_name = 'payment_webhook_events'",
+        )
+    )
+    webhook_by_name = {row["column_name"]: dict(row) for row in webhook_columns}
+    assert webhook_by_name["attempts"]["is_nullable"] == "NO"
+    assert webhook_by_name["attempts"]["column_default"] == "0"
+    assert webhook_by_name["last_seen_at"]["is_nullable"] == "YES"
+
     # 2. No model drift. PostGIS-owned objects are filtered in migrations/env.py.
     _alembic(fresh_database, "check")
 
@@ -438,6 +478,7 @@ def test_upgrade_check_downgrade_roundtrip(fresh_database: str) -> None:
         "uq_payments_active_booking",
         "uq_payments_gateway_order_id",
         "uq_payments_gateway_payment_id",
+        "uq_payments_manual_reference_normalized",
     ):
         assert name in indexes, f"{name} missing on {ENGINE}: {sorted(indexes)}"
         definition = indexes[name]
@@ -531,11 +572,11 @@ def test_manual_reference_migration_adds_and_removes_only_its_column(
     assert "manual_reference" not in _payment_columns(fresh_database)
     columns_at_0002 = set(_payment_columns(fresh_database))
 
-    _alembic(fresh_database, "upgrade", "head")
-    columns_at_head = _payment_columns(fresh_database)
-    assert set(columns_at_head) == columns_at_0002 | {"manual_reference"}
-    assert columns_at_head["manual_reference"]["character_maximum_length"] == 120
-    assert columns_at_head["manual_reference"]["is_nullable"] == "YES"
+    _alembic(fresh_database, "upgrade", "0003_manual_qr_reference")
+    columns_at_0003 = _payment_columns(fresh_database)
+    assert set(columns_at_0003) == columns_at_0002 | {"manual_reference"}
+    assert columns_at_0003["manual_reference"]["character_maximum_length"] == 120
+    assert columns_at_0003["manual_reference"]["is_nullable"] == "YES"
 
     _alembic(fresh_database, "downgrade", "0002_payment_integrity")
     assert set(_payment_columns(fresh_database)) == columns_at_0002
@@ -544,7 +585,7 @@ def test_manual_reference_migration_adds_and_removes_only_its_column(
     # Re-applying must be a clean upgrade, not a partially stamped database.
     _alembic(fresh_database, "upgrade", "head")
     assert _alembic_version(fresh_database) == HEAD_REVISION
-    assert set(_payment_columns(fresh_database)) == set(columns_at_head)
+    assert "manual_reference_normalized" in _payment_columns(fresh_database)
 
 
 def test_payment_integrity_migration_repairs_legacy_rows(fresh_database: str) -> None:
@@ -866,3 +907,128 @@ def test_legacy_captured_payment_amount_mismatch_is_flagged(
     assert payload["amount_source"] == "invoice_expected"
     assert payload["amount_matches_invoice"] is False
     assert payload["reason"] == "legacy_gateway_amount_mismatch"
+
+
+def test_manual_reference_normalization_repairs_legacy_duplicates(
+    fresh_database: str,
+) -> None:
+    """0004 must keep one canonical owner and report every legacy duplicate.
+
+    A duplicate reference is evidence of a possible double settlement, so the
+    migration must never delete it or rewrite the operator's original text.
+    """
+    _alembic(fresh_database, "upgrade", "0003_manual_qr_reference")
+    first_booking = _insert_booking(fresh_database)
+    second_booking = _insert_booking(fresh_database)
+    third_booking = _insert_booking(fresh_database)
+    keeper = _insert_manual_payment(
+        fresh_database,
+        booking_id=first_booking,
+        reference="  UPI  ABC123 ",
+        created_at="now() - interval '3 minutes'",
+    )
+    duplicate = _insert_manual_payment(
+        fresh_database,
+        booking_id=second_booking,
+        reference="upi abc123",
+        created_at="now() - interval '1 minute'",
+    )
+    unique = _insert_manual_payment(
+        fresh_database,
+        booking_id=third_booking,
+        reference="UPI-ZZZ-999",
+    )
+    _alembic(fresh_database, "upgrade", "head")
+    _alembic(fresh_database, "check")
+
+    rows = asyncio.run(
+        _fetch(
+            fresh_database,
+            "SELECT id::text AS id, manual_reference, "
+            "manual_reference_normalized, manual_reconciliation_required "
+            "FROM payments ORDER BY created_at",
+        )
+    )
+    by_id = {row["id"]: row for row in rows}
+
+    assert by_id[str(keeper)]["manual_reference_normalized"] == "upi abc123"
+    assert by_id[str(keeper)]["manual_reference"] == "  UPI  ABC123 "
+    assert by_id[str(keeper)]["manual_reconciliation_required"] is False
+
+    assert by_id[str(duplicate)]["manual_reference"] == "upi abc123"
+    assert by_id[str(duplicate)]["manual_reference_normalized"] is None
+    assert by_id[str(duplicate)]["manual_reconciliation_required"] is True
+
+    assert by_id[str(unique)]["manual_reference_normalized"] == "upi-zzz-999"
+
+    events = _outbox(fresh_database)
+    reports = [
+        event
+        for event in events
+        if event["topic"] == "payment.manual_reference_duplicate"
+    ]
+    assert len(reports) == 1, f"expected one duplicate report on {ENGINE}: {events}"
+    payload = reports[0]["payload"]
+    assert payload["payment_id"] == str(duplicate)
+    assert payload["kept_payment_id"] == str(keeper)
+    assert payload["manual_reference"] == "upi abc123"
+    assert payload["kept_manual_reference"] == "  UPI  ABC123 "
+    assert payload["normalized_reference"] == "upi abc123"
+    assert payload["manual_reconciliation_required"] is True
+    assert payload["refund_executed"] is False
+
+    # The index makes the invariant structural.
+    with pytest.raises(asyncpg.exceptions.UniqueViolationError):
+        _execute(
+            fresh_database,
+            f"""
+            INSERT INTO payments (id, booking_id, method, status, amount_paise,
+                                  currency, manual_reference,
+                                  manual_reference_normalized, idempotency_key,
+                                  captured_at, created_at, updated_at)
+            VALUES ('{uuid.uuid4()}'::uuid, '{_insert_booking(fresh_database)}'::uuid,
+                    'qr', 'captured', 118000, 'INR', 'another',
+                    'upi abc123', 'intruder-{uuid.uuid4().hex[:10]}',
+                    now(), now(), now())
+            """,
+        )
+
+    # Downgrade removes only the new column/index and leaves the evidence text.
+    _alembic(fresh_database, "downgrade", "0003_manual_qr_reference")
+    assert "manual_reference_normalized" not in _payment_columns(fresh_database)
+    remaining = asyncio.run(
+        _fetch(fresh_database, "SELECT count(*) AS n FROM payments")
+    )
+    assert remaining[0]["n"] == 3
+    _alembic(fresh_database, "upgrade", "head")
+
+    # Re-applying the revision must be idempotent: the evidence written by the
+    # first run survives the downgrade, so 0004 must not insert it a second time.
+    revived = [
+        event
+        for event in _outbox(fresh_database)
+        if event["topic"] == "payment.manual_reference_duplicate"
+    ]
+    assert len(revived) == 1, f"duplicate reports were re-inserted on {ENGINE}: {revived}"
+    assert revived[0]["payload"]["payment_id"] == str(duplicate)
+    duplicated_keys = asyncio.run(
+        _fetch(
+            fresh_database,
+            "SELECT dedupe_key, count(*) AS n FROM outbox_events "
+            "WHERE dedupe_key IS NOT NULL GROUP BY dedupe_key HAVING count(*) > 1",
+        )
+    )
+    assert duplicated_keys == [], f"duplicate outbox keys on {ENGINE}: {duplicated_keys}"
+    revived_rows = asyncio.run(
+        _fetch(
+            fresh_database,
+            "SELECT manual_reference, manual_reference_normalized, "
+            "manual_reconciliation_required FROM payments ORDER BY created_at",
+        )
+    )
+    revived_by_reference = {row["manual_reference"]: row for row in revived_rows}
+    revived_keeper = revived_by_reference["  UPI  ABC123 "]
+    assert revived_keeper["manual_reference_normalized"] == "upi abc123"
+    revived_duplicate = revived_by_reference["upi abc123"]
+    assert revived_duplicate["manual_reference_normalized"] is None
+    assert revived_duplicate["manual_reconciliation_required"] is True

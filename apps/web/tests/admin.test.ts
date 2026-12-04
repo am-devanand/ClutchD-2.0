@@ -167,6 +167,22 @@ test("QR failures map to duplicate, already-settled and conflict states", () => 
     "duplicate",
   );
   assert.equal(
+    classifyQrFailure({ status: 409, code: "manual_reference_conflict" }),
+    "reference_conflict",
+  );
+  assert.equal(
+    classifyQrFailure({ status: 409, code: "booking_not_payable" }),
+    "booking_closed",
+  );
+  assert.equal(
+    classifyQrFailure({ status: 409, code: "invalid_status" }),
+    "booking_closed",
+  );
+  assert.equal(
+    classifyQrFailure({ status: 409, code: "invalid_payment" }),
+    "invalid_payment",
+  );
+  assert.equal(
     classifyQrFailure({ status: 422, code: "validation_error" }),
     "validation",
   );
@@ -176,11 +192,42 @@ test("QR failures map to duplicate, already-settled and conflict states", () => 
   assert.equal(classifyQrFailure({ status: 500 }), "unknown");
 });
 
+test("a reused UPI reference is a distinct conflict, never a success", () => {
+  const kind = classifyQrFailure({
+    status: 409,
+    code: "manual_reference_conflict",
+  });
+  assert.equal(kind, "reference_conflict");
+  // The payment stays actionable with a different reference, so the queue does
+  // not need to be refreshed; the copy must never imply settlement.
+  assert.equal(shouldRefreshQrQueue(kind), false);
+  assert.match(en["admin.qr.error.referenceConflict"], /already used/i);
+  assert.doesNotMatch(en["admin.qr.error.referenceConflict"], /settlement recorded/i);
+  assert.match(ta["admin.qr.error.referenceConflict"], /[\u0B80-\u0BFF]/);
+});
+
+test("a gateway-settled payment is never shown as a manual success", () => {
+  // The API returns `already_paid` for a manual attempt against a gateway
+  // settlement; there is no separate wire code, so the shared copy must be
+  // accurate and must not reuse the success heading.
+  assert.equal(
+    classifyQrFailure({ status: 409, code: "already_paid" }),
+    "already_settled",
+  );
+  assert.match(en["admin.qr.error.alreadySettled"], /gateway/);
+  assert.match(en["admin.qr.error.alreadySettled"], /do not collect again/i);
+  assert.doesNotMatch(en["admin.qr.error.alreadySettled"], /settlement recorded/i);
+  assert.match(ta["admin.qr.error.alreadySettled"], /கேட்வே/);
+});
+
 test("stale or mismatched QR rows trigger a queue refresh", () => {
   assert.equal(shouldRefreshQrQueue("already_settled"), true);
   assert.equal(shouldRefreshQrQueue("duplicate"), true);
   assert.equal(shouldRefreshQrQueue("not_found"), true);
   assert.equal(shouldRefreshQrQueue("amount_mismatch"), true);
+  assert.equal(shouldRefreshQrQueue("reference_conflict"), false);
+  assert.equal(shouldRefreshQrQueue("booking_closed"), true);
+  assert.equal(shouldRefreshQrQueue("invalid_payment"), true);
   assert.equal(shouldRefreshQrQueue("validation"), false);
   assert.equal(shouldRefreshQrQueue("forbidden"), false);
 });
@@ -208,9 +255,13 @@ test("new admin and QR strings have Tamil translations", () => {
     "admin.qr.acknowledge",
     "admin.qr.error.alreadySettled",
     "admin.qr.error.duplicate",
+    "admin.qr.error.referenceConflict",
+    "admin.qr.error.bookingClosed",
+    "admin.qr.error.invalidPayment",
     "admin.qr.error.forbidden",
     "error.amount_mismatch",
     "error.already_paid",
+    "error.manual_reference_conflict",
     "error.duplicate_capture",
   ];
 
@@ -237,4 +288,27 @@ test("admin page stays gated and submits the documented QR fields", () => {
   assert.match(source, /amount_paise: amountPaise/);
   assert.match(source, /upi_reference: reference\.trim\(\)/);
   assert.match(source, /type="checkbox"/);
+});
+
+test("KYC cards never expose file_key as document evidence", () => {
+  const source = readFileSync(
+    new URL("../src/app/admin/page.tsx", import.meta.url),
+    "utf8",
+  );
+
+  // The key is an internal storage handle, not proof that a document exists.
+  assert.doesNotMatch(source, /file_key/);
+  assert.doesNotMatch(source, /`ref \$\{/);
+  // Every KYC card states that no document file is available in this build.
+  assert.match(source, /t\("admin\.kyc\.fileUnavailable"\)/);
+});
+
+test("manual-settlement evidence localises the reason value", () => {
+  const source = readFileSync(
+    new URL("../src/app/admin/page.tsx", import.meta.url),
+    "utf8",
+  );
+
+  assert.match(source, /entry\.key === "reason"/);
+  assert.match(source, /paymentFailureReasonLabel\(entry\.value, locale\)/);
 });

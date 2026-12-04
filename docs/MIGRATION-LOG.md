@@ -533,6 +533,191 @@ Razorpay capture or refund was exercised.
 
 ---
 
+## 2026-12-03 — Manual UPI reference uniqueness and bounded webhook retries
+
+### Changed
+
+- Added forward migration `0004_manual_reference_retry` after
+  `0003_manual_qr_reference`. It adds:
+  - `payments.manual_reference_normalized VARCHAR(120)`, nullable, holding the
+    canonical form of the operator-entered reference while
+    `payments.manual_reference` keeps the original text exactly as typed;
+  - `payment_webhook_events.attempts INTEGER NOT NULL DEFAULT 0` and
+    `payment_webhook_events.last_seen_at TIMESTAMPTZ NULL`;
+  - the partial unique index `uq_payments_manual_reference_normalized` on
+    `payments (manual_reference_normalized) WHERE manual_reference_normalized IS
+    NOT NULL` (the predicate is identical on PostgreSQL and the SQLite test
+    path).
+- Normalisation is `" ".join(value.split()).casefold()`, i.e. Unicode case
+  folding with all whitespace runs collapsed to one space; a blank result is
+  stored as `NULL`. Casing and surrounding/internal spacing therefore cannot
+  make one bank transfer settle two payments.
+- Historical duplicates are repaired before the index is created. Rows are
+  grouped by normalised reference; the deterministic canonical owner is the
+  earliest `created_at`, breaking ties by payment UUID. The owner receives the
+  normalised value. Every other row in the group keeps its original
+  `manual_reference`, gets `manual_reference_normalized = NULL`,
+  `manual_reconciliation_required = true`, and is reported through the outbox
+  topic `payment.manual_reference_duplicate` with a deterministic dedupe key
+  `payment.manual_reference_duplicate:<duplicate_payment_id>`.
+- The outbox payload preserves the duplicate and keeper payment ids, booking
+  id, both original reference strings, the normalised value, reason
+  `duplicate_manual_reference`, `manual_reconciliation_required: true` and
+  `refund_executed: false`. No payment evidence is deleted or rewritten.
+- The repair is idempotent. `downgrade` drops only this migration's column and
+  index and deliberately leaves the duplicate-report outbox rows as durable
+  history. Re-applying `0004` (downgrade then upgrade) detects the existing
+  dedupe key and does not insert a second report, so
+  `uq_outbox_events_dedupe_key` is never violated; canonical ownership, flags
+  and evidence remain unchanged.
+- `services/payments.py` enforces the same rule at runtime. A normalised
+  reference can be claimed by at most one payment. A repeat on the same
+  already-settled payment with the same normalised reference is an idempotent
+  success; a different reference is rejected. The partial index remains the
+  authority for genuinely concurrent reuse across bookings: a unique violation
+  on it is mapped to the same conflict response after rolling back only the
+  settlement savepoint.
+- New wire error for cross-payment reuse: `409 manual_reference_conflict`
+  ("This UPI/bank reference was already used to settle another payment…"). The
+  service records an outbox/audit `payment.manual_settlement_conflict` with
+  reason `duplicate_manual_reference` and the attempted reference before
+  returning the error.
+- Manual collection against a gateway-settled payment is never reported as a
+  manual success. It raises `409 already_paid`, records
+  `payment.manual_settlement_conflict` with reason `already_settled_by_gateway`,
+  and leaves the gateway ids, amount, currency and capture timestamp untouched.
+- Payment-intent reuse is restricted. Replaying an `Idempotency-Key` only
+  resumes an active `created`/`pending` intent with the same method and amount
+  that is not flagged for manual reconciliation; a settled or reconciliation
+  row returns `409 already_paid`, a closed row returns
+  `409 idempotency_closed`, and a key reused with another method/amount returns
+  `409 idempotency_conflict`. Without a key, an existing active same-method
+  intent is resumed, a different method returns `409 payment_method_conflict`,
+  and a settled/reconciliation intent returns `409 already_paid`. If the
+  invoice changed after the intent was minted, the stale intent is cancelled
+  with `failure_reason="invoice_changed"` and a fresh intent is created rather
+  than returning a guaranteed mismatch.
+- A signed webhook whose Razorpay order has no payment intent yet is retried at
+  most `WEBHOOK_UNMATCHED_MAX_ATTEMPTS = 8` times or for
+  `WEBHOOK_UNMATCHED_GRACE_SECONDS = 15 * 60` seconds from first observation,
+  whichever comes first. Each delivery increments `attempts`, updates
+  `last_seen_at`, and records the first observation once as
+  `payment.webhook_unmatched`. While inside the window the handler returns
+  `503` (retryable) and commits the counters.
+- On exhaustion the event becomes terminal: `outcome="unknown_order"`,
+  `status="ignored"`, `processed_at` set, and a
+  `payment.webhook_unknown_order` outbox row records `attempts`/`last_seen_at`.
+  The handler acknowledges with `200`, so the gateway stops redelivering. No
+  payment is created or marked successful, and no refund is executed.
+- A duplicate delivery of an event that is already `processed` or `ignored`
+  returns `outcome="duplicate", processed=True` and is acknowledged `200`; it
+  does not mutate payment state or queue additional evidence. An unrecorded
+  capture conflict remains retryable (`503`); a recorded conflict is terminal.
+
+### Why
+
+A real UPI/bank transfer could previously be entered against several bookings,
+and an unmatched signed webhook could be retried forever or silently lost.
+`0004` makes one settlement per normalised reference structural, repairs legacy
+duplicates without destroying evidence, and gives unmatched webhooks a bounded,
+auditable terminal state. The migration is reversible and re-applying it cannot
+duplicate outbox evidence.
+
+### Verified
+
+| Command | Result |
+| --- | --- |
+| `TEST_POSTGRES_URL=postgresql+asyncpg://clutchd@127.0.0.1:55440/postgres REQUIRE_POSTGRES=1 .venv/bin/pytest -q tests/test_migrations_postgres.py` | 9 passed |
+| `TEST_POSTGRES_URL=postgresql+asyncpg://clutchd@127.0.0.1:55440/postgres REQUIRE_POSTGRES=1 .venv/bin/pytest -q tests/test_payments_postgres_concurrency.py` | 30 passed |
+| `.venv/bin/pytest -q tests/test_payment_lifecycle.py tests/test_payment_integrity.py` | 66 passed |
+| `npm --workspace @clutchd/domain run test` | 32 passed |
+| `npm --workspace @clutchd/web run test` | 100 passed |
+| `npm run typecheck` | exit 0 |
+| `make lint` | All checks passed |
+
+PostgreSQL version used for the migration and concurrency runs:
+`PostgreSQL 18.7 on x86_64-pc-linux-gnu, compiled by gcc 16.2.1, 64-bit`,
+disposable server on `127.0.0.1:55440`. The unrelated server on `127.0.0.1:55432`
+was not used. Migration tests cover upgrade to head, legacy duplicate repair,
+deterministic ownership, reconciliation evidence, column/index definitions,
+`alembic check`, downgrade/re-upgrade idempotency and no leaked databases. The
+concurrency suite covers QR confirmation versus gateway webhook in both winner
+orders, concurrent duplicate normalised-reference use across bookings, evidence
+preservation, outbox deduplication and no partial mutations.
+
+### Open
+
+- No refund is executed anywhere in this flow. `refund_executed` is `false` and
+  an operator must still act on the reconciliation/outbox evidence.
+- Unmatched webhooks are not resolved automatically after the grace window; the
+  terminal `unknown_order` row and outbox event require human review.
+- The partial unique index constrains only non-NULL normalised references.
+  Legacy rows excluded from ownership (duplicates) stay outside the index by
+  design and are reviewed manually.
+
+---
+
+## 2026-12-04 — Final Freebuff observations: integrated verification
+
+### Changed
+
+- Added the committed Playwright browser suite (`e2e/`, `playwright.config.ts`,
+  `@playwright/test`) and documented browser installation/execution in
+  `README.md`. The suite mocks every `/api/v1/**` response; it is browser-level
+  UI verification, not live API integration.
+- Added minimal stable `data-testid` hooks to the admin QR card, payment card
+  and provider action area. `Card` now forwards HTML attributes.
+- Added `allowedDevOrigins` for the Playwright-managed Next.js dev server.
+- Kept the `0004_manual_reference_retry` migration, normalised-UPI uniqueness,
+  bounded unmatched-webhook retry, admin KYC `file_key` removal, and the
+  English/Tamil copy changes from Tasks 1, 2A and 2B unchanged.
+- Appended this final verification entry. The earlier `0004` entry recorded its
+  initial run on PostgreSQL 18.7; this entry records the final integrated rerun
+  on the project baseline, PostgreSQL 16.4 + PostGIS 3.4.3.
+
+### Why
+
+The final review required one reproducible pass against the complete branch,
+including the PostgreSQL-only migration/concurrency suites, the full regression
+matrix and the committed browser suite before a local commit.
+
+### Verified
+
+| Command | Result |
+| --- | --- |
+| `TEST_POSTGRES_URL=postgresql+asyncpg://clutchd_test@127.0.0.1:55441/clutchd_test REQUIRE_POSTGRES=1 .venv/bin/pytest -q tests/test_migrations_postgres.py` | 9 passed |
+| `TEST_POSTGRES_URL=… REQUIRE_POSTGRES=1 .venv/bin/pytest -q tests/test_payments_postgres_concurrency.py` | 30 passed |
+| `TEST_POSTGRES_URL=… REQUIRE_POSTGRES=1 .venv/bin/pytest -q tests/test_migrations_postgres.py tests/test_payments_postgres_concurrency.py` | 39 passed in 57.25s |
+| `TEST_POSTGRES_URL=… REQUIRE_POSTGRES=1 make test` | API 172 passed (0 skipped); domain 32 passed; web 100 passed |
+| `make lint` | All checks passed |
+| `make secret-scan` | No obvious credentials found |
+| `make typecheck` | exit 0 |
+| `make build` | Next.js 16.2.3 production build, 14 routes |
+| `npm run test:e2e` | 21 passed in 16.2s (Chromium 1255 / Chrome for Testing 159.0.8154.6) |
+| `git diff --check` | clean |
+
+PostgreSQL 16.4 (`x86_64-conda-linux-gnu`) with PostGIS 3.4.3, GEOS 3.12.2 and
+PROJ 9.5.1 on a dedicated disposable server bound to `127.0.0.1:55441`. The
+role and database were created only for this run. The unrelated server on
+`127.0.0.1:55432` was never used. Migration coverage includes upgrade to head,
+legacy duplicate repair, deterministic ownership, reconciliation evidence,
+column/index definitions, `alembic check`, downgrade/re-upgrade idempotency and
+no leaked databases. Concurrency coverage includes QR confirmation versus
+gateway webhook in both winner orders, concurrent duplicate normalised-reference
+use across bookings, idempotent same-reference replay, evidence preservation,
+outbox deduplication and no partial mutations.
+
+### Open
+
+- Playwright uses deterministic API mocks, so it does not replace live
+  end-to-end payment integration against Razorpay or a real API process.
+- No refund is executed automatically; reconciliation and unknown-order outbox
+  evidence still require an operator.
+- The disposable PostgreSQL server is local to this verification and is not a
+  production or shared development service.
+
+---
+
 ## Template for future entries
 
 ```

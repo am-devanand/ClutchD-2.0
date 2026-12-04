@@ -137,6 +137,7 @@ const ERROR_KEYS: Record<string, import("@/locales/en").TranslationKey> = {
   amount_mismatch: "error.amount_mismatch",
   currency_mismatch: "error.currency_mismatch",
   already_paid: "error.already_paid",
+  manual_reference_conflict: "error.manual_reference_conflict",
   duplicate_capture: "error.duplicate_capture",
   validation_error: "error.validation_error",
   invalid_payment: "error.invalid_payment",

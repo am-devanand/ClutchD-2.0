@@ -4,6 +4,9 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   output: "standalone",
+  // Playwright starts the dev server on 127.0.0.1; Next 16 blocks dev
+  // resources from an origin it did not start with unless it is listed here.
+  allowedDevOrigins: ["127.0.0.1", "localhost"],
   transpilePackages: ["@clutchd/domain", "@clutchd/contracts"],
   async headers() {
     return [

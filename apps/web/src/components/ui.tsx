@@ -1,5 +1,5 @@
 import Link from "next/link";
-import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
+import type { ButtonHTMLAttributes, HTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
 import { humanise, statusTone, type Tone } from "@/lib/format";
 import { statusLabel, type Locale, type StatusKind } from "@clutchd/domain";
 
@@ -126,14 +126,16 @@ export function Card({
   children,
   className = "",
   as: Tag = "div",
+  ...props
 }: {
   children: ReactNode;
   className?: string;
   as?: "div" | "section" | "article" | "li";
-}) {
+} & HTMLAttributes<HTMLElement>) {
   return (
     <Tag
       className={`rounded-[var(--radius-card)] border border-line bg-[#fbf8f1] shadow-[var(--shadow-card)] ${className}`.trim()}
+      {...props}
     >
       {children}
     </Tag>

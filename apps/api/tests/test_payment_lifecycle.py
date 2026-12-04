@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 
 from app.models import (
     AuditLog,
+    OutboxEvent,
     Provider,
     ProviderKYCDocument,
     ProviderMember,
@@ -22,6 +23,7 @@ from app.models import (
 from tests.conftest import auth_header, register
 from tests.test_booking_flow import onboard_provider
 from tests.test_payment_integrity import (
+    _clone_payment_pending_booking,
     _count_outbox,
     _install_webhook_secret,
     _payment,
@@ -449,3 +451,101 @@ async def test_booking_detail_exposes_server_derived_invoice_capability(
         headers=auth_header(member["access_token"]),
     )
     assert finalize.status_code == 403, finalize.text
+
+
+# ── duplicate normalized UPI reference across bookings ─────────────────────
+
+
+async def _qr_intent(app_client, customer_token: str, booking_id: str) -> str:
+    created = await app_client.post(
+        f"/api/v1/payments/bookings/{booking_id}",
+        json={"method": "qr"},
+        headers=auth_header(customer_token),
+    )
+    assert created.status_code == 201, created.text
+    return created.json()["payment_id"]
+
+
+@pytest.mark.asyncio
+async def test_same_upi_reference_cannot_settle_two_bookings(
+    app_client, db_session
+) -> None:
+    ctx = await payment_ready_booking(app_client, db_session, "refdup")
+    first_id = await _qr_intent(
+        app_client, ctx["customer_token"], ctx["booking_id"]
+    )
+    second_booking = await _clone_payment_pending_booking(
+        db_session, ctx["booking_id"]
+    )
+    second_id = await _qr_intent(app_client, ctx["customer_token"], str(second_booking))
+
+    first = await app_client.post(
+        f"/api/v1/payments/{first_id}/confirm-qr",
+        json={
+            "amount_paise": ctx["total_paise"],
+            "upi_reference": "UPI  ABC123",
+        },
+        headers=auth_header(ctx["admin_token"]),
+    )
+    assert first.status_code == 200, first.text
+
+    # Same real transfer, different casing/whitespace: still the same
+    # reference, so it cannot settle the second booking.
+    second = await app_client.post(
+        f"/api/v1/payments/{second_id}/confirm-qr",
+        json={"amount_paise": ctx["total_paise"], "upi_reference": "upi abc123"},
+        headers=auth_header(ctx["admin_token"]),
+    )
+    assert second.status_code == 409, second.text
+    assert second.json()["error"]["code"] == "manual_reference_conflict"
+
+    assert await _payment_status(db_session, first_id) == "captured"
+    assert await _payment_status(db_session, second_id) == "created"
+
+    first_payment = await _payment(db_session, first_id)
+    assert first_payment.manual_reference == "UPI  ABC123"
+    second_payment = await _payment(db_session, second_id)
+    assert second_payment.manual_reference is None
+
+    conflicts = await _count_outbox(
+        db_session, "payment.manual_settlement_conflict"
+    )
+    assert conflicts == 1
+    await db_session.rollback()
+    conflict = await db_session.scalar(
+        select(OutboxEvent).where(
+            OutboxEvent.topic == "payment.manual_settlement_conflict"
+        )
+    )
+    assert conflict is not None
+    assert conflict.payload["reason"] == "duplicate_manual_reference"
+    assert conflict.payload["attempted_reference"] == "upi abc123"
+
+
+@pytest.mark.asyncio
+async def test_same_reference_replay_is_idempotent_despite_case(
+    app_client, db_session
+) -> None:
+    ctx = await payment_ready_booking(app_client, db_session, "refreplay")
+    payment_id = await _qr_intent(
+        app_client, ctx["customer_token"], ctx["booking_id"]
+    )
+
+    first = await app_client.post(
+        f"/api/v1/payments/{payment_id}/confirm-qr",
+        json={"amount_paise": ctx["total_paise"], "upi_reference": "UTR-Mixed-Case"},
+        headers=auth_header(ctx["admin_token"]),
+    )
+    replay = await app_client.post(
+        f"/api/v1/payments/{payment_id}/confirm-qr",
+        json={"amount_paise": ctx["total_paise"], "upi_reference": "utr-mixed-case"},
+        headers=auth_header(ctx["admin_token"]),
+    )
+    assert first.status_code == 200, first.text
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["manual_reference"] == "UTR-Mixed-Case"
+
+    payment = await _payment(db_session, payment_id)
+    assert payment.manual_reference == "UTR-Mixed-Case"
+    assert payment.manual_reference_normalized == "utr-mixed-case"
+    assert await _count_outbox(db_session, "payment.manual_settlement_conflict") == 0
