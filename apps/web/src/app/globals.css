@@ -163,9 +163,12 @@
   }
 
   .royal-panel {
+    /* The highlight is a fixed-size accent, not a percentage of the card.
+       Sized in percentages it covered a tall hero completely and the panel read
+       as washed-out slate; pinned to a corner it stays a light source. */
     background:
-      radial-gradient(120% 120% at 100% 0%, rgba(64, 130, 255, 0.55) 0%, transparent 55%),
-      linear-gradient(160deg, #0d2f6b 0%, #071b3c 70%);
+      radial-gradient(320px 220px at 100% 0%, rgba(64, 130, 255, 0.42) 0%, transparent 72%),
+      linear-gradient(160deg, #0d2f6b 0%, #072352 55%, #071b3c 100%);
     border: 1px solid rgba(120, 165, 255, 0.35);
     color: #f4f8ff;
     box-shadow: var(--shadow-float);
@@ -216,9 +219,12 @@
     }
   }
 
-  /* Space for the floating nav pill plus the device safe area. */
+  /* Space for the floating nav pill plus the device safe area.
+     The pill and the PRO button together are ~3.4rem tall and sit 0.75rem off
+     the bottom edge, so 8.5rem guarantees the last line of real content is
+     never underneath them after a scroll to the end. */
   .app-bottom-space {
-    padding-bottom: calc(7.25rem + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(8.5rem + env(safe-area-inset-bottom, 0px));
   }
 
   .safe-bottom {

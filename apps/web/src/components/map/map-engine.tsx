@@ -94,6 +94,11 @@ export function MapEngine({
   useEffect(() => {
     let cancelled = false;
     let map: LeafletMap | null = null;
+    // The teardown may run before the async chunk resolves. `dispose()` is
+    // captured here so a map created after unmount is still removed instead of
+    // leaking, and so `setState` never fires on an unmounted component.
+    let dispose: (() => void) | null = null;
+    let invalidateTimer: number | undefined;
 
     (async () => {
       const L = (await import("leaflet")).default;
@@ -148,15 +153,27 @@ export function MapEngine({
         onCenterChangeRef.current?.({ lat: Number(point.lat.toFixed(6)), lon: Number(point.lng.toFixed(6)) });
       });
 
+      dispose = () => {
+        try {
+          map?.remove();
+        } catch {
+          // Leaflet can throw while tearing down a map whose container has
+          // already been detached by React; that is not a customer-facing error.
+        }
+      };
+
       mapRef.current = map;
       setReady(true);
       // The container is sized by a sheet/overlay that may animate open.
-      window.setTimeout(() => map?.invalidateSize(), 180);
+      invalidateTimer = window.setTimeout(() => {
+        if (!cancelled) map?.invalidateSize();
+      }, 180);
     })();
 
     return () => {
       cancelled = true;
-      mapRef.current?.remove();
+      if (invalidateTimer !== undefined) window.clearTimeout(invalidateTimer);
+      dispose?.();
       mapRef.current = null;
       serviceLayer.current = null;
       providerLayer.current = null;

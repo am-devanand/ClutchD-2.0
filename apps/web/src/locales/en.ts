@@ -197,6 +197,7 @@ export const en = {
   "garage.empty.body": "Add your first vehicle to book services without retyping details.",
   "garage.delete.confirm": "Remove this vehicle from your garage?",
   "garage.vehicleCount": "vehicles",
+  "garage.vehicleCountOne": "vehicle",
   "garage.added": "Vehicle added.",
   "garage.physical.title": "Looking for a workshop?",
   "garage.physical.body":
@@ -772,6 +773,8 @@ export const en = {
   "map.chooseLocation": "Tap to set an address",
   "map.useMyLocation": "Use my location",
   "map.gpsActive": "GPS connected",
+  "map.locatingAddress": "Finding your address…",
+  "map.approxAddress": "Approximate pin in {city}",
   "map.gpsIdle": "GPS off",
   "map.permissionDenied": "Location permission was denied. Drag the pin or search instead.",
   "map.permissionUnsupported": "This browser cannot share a location. Drag the pin or search instead.",

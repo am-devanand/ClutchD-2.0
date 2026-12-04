@@ -20,7 +20,9 @@ for (const width of WIDTHS) {
 
     test("floating pill has five tabs, an active state and a separate PRO control", async ({
       page,
+      consoleGuard,
     }) => {
+      consoleGuard.allow(/status of 404/);
       await stubTiles(page);
       await grantLocation(page);
       await mockApi(page, {
@@ -68,11 +70,34 @@ for (const width of WIDTHS) {
       await expectTouchTargets(page, '[data-testid="nav-pro"]');
 
       await expectNoHorizontalOverflow(page);
+
+      // A floating pill overlays the page, so the real requirement is that
+      // nothing is *unreachable*: after scrolling to the end, the last piece of
+      // content still clears the pill.
+      await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+      const clearance = await page.evaluate(() => {
+        const nav = document.querySelector('[data-testid="app-nav"]')!;
+        const navTop = nav.getBoundingClientRect().top;
+        const targets = Array.from(
+          document.querySelectorAll("main a, main button"),
+        );
+        const lowest = targets
+          .map((el) => el.getBoundingClientRect())
+          .filter((box) => box.height > 0)
+          .reduce((max, box) => Math.max(max, box.bottom), 0);
+        return { navTop, lowest };
+      });
+      expect(clearance.lowest).toBeLessThanOrEqual(clearance.navTop + 1);
     });
 
     test("every tab routes, marks itself active and keeps the page inside the viewport", async ({
       page,
+      consoleGuard,
     }) => {
+      // History asks for a review per closed booking. This fixture set has a
+      // completed job with no review, so one 404 is the correct, expected
+      // answer — the UI renders its "no review yet" state, not an error.
+      consoleGuard.allow(/status of 404/);
       await stubTiles(page);
       await grantLocation(page);
       await mockApi(page, {
@@ -129,6 +154,35 @@ test.describe("customer navigation accessibility", () => {
     await expect(page).toHaveURL(/\/pro$/);
     await expect(page.getByTestId("pro-parts-card")).toContainText(en["pro.parts.status"]);
     await expect(page.getByText("COMING SOON")).toBeVisible();
+  });
+
+  test("the expanded map traps focus and returns it on close", async ({ page }) => {
+    await stubTiles(page);
+    await grantLocation(page);
+    await mockApi(page, { user: user(), vehicles: [vehicle()], bookings: [] });
+    await page.goto("/dashboard");
+
+    const opener = page.getByRole("button", { name: en["map.expand"] }).first();
+    await opener.focus();
+    await opener.click();
+    const overlay = page.getByTestId("map-overlay");
+    await expect(overlay).toBeVisible();
+
+    // Focus lands inside the modal, not on the page behind it.
+    await expect
+      .poll(() => page.evaluate(() => Boolean(document.activeElement?.closest('[data-testid="map-overlay"]'))))
+      .toBe(true);
+
+    // Tab cycles within the overlay: twenty presses never leave it.
+    for (let i = 0; i < 20; i += 1) await page.keyboard.press("Tab");
+    expect(
+      await page.evaluate(() => Boolean(document.activeElement?.closest('[data-testid="map-overlay"]'))),
+    ).toBe(true);
+
+    await page.keyboard.press("Escape");
+    await expect(overlay).toHaveCount(0);
+    // Focus returns to the control that opened it, not to the top of the page.
+    await expect(opener).toBeFocused();
   });
 
   test("the marketing header is not rendered twice inside the app", async ({ page }) => {

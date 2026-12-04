@@ -529,9 +529,16 @@ export interface Review {
 /**
  * Relative to the run, not to a fixed date: "upcoming" is a product rule, so a
  * pinned timestamp would start failing the moment the fixture aged past it.
+ *
+ * The *time of day* is pinned to 09:30 IST (04:00 UTC) on the target date. Using
+ * the wall clock would make the rendered appointment time drift by the hour the
+ * suite happens to run, which flakes the screenshot comparison for a reason that
+ * has nothing to do with the UI.
  */
 function isoDaysFromNow(days: number): string {
-  return new Date(Date.now() + days * 86_400_000).toISOString();
+  const target = new Date(Date.now() + days * 86_400_000);
+  target.setUTCHours(4, 0, 0, 0);
+  return target.toISOString();
 }
 
 export function vehicle(overrides: Partial<Vehicle> = {}): Vehicle {

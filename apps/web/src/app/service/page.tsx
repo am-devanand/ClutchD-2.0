@@ -485,8 +485,14 @@ function ServiceScreen() {
         </div>
       )}
 
-      {/* Steps footer */}
-      <div className="sticky bottom-[6.5rem] z-30 flex items-center gap-2 rounded-full border border-white/70 bg-white/82 p-1.5 shadow-[var(--shadow-float)] backdrop-blur-xl">
+      {/*
+        Step footer. It sticks above the floating nav (which is ~3.4rem tall and
+        sits 0.75rem off the bottom), so the offset is expressed in the same
+        units as the nav rather than a magic number, and the bar is a full-width
+        card instead of a floating pill that overlapped the choices above it.
+        `app-bottom-space` on the shell reserves the rest of the clearance.
+      */}
+      <div className="sticky bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))] z-30 flex items-center gap-2 rounded-[var(--radius-pill)] border border-white/80 bg-white/92 p-1.5 shadow-[var(--shadow-float)] backdrop-blur-xl">
         {stepIndex > 0 && (
           <Button type="button" variant="ghost" size="sm" onClick={goBack}>
             {t("service.back")}

@@ -13,7 +13,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import type { Booking, Review, Vehicle } from "@clutchd/contracts";
 import { bookingStatusLabel, getIssueTag, getService, labelFor } from "@clutchd/domain";
-import { api } from "@/lib/api";
+import { api, asList } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { formatDate, formatMoney } from "@/lib/format";
 import { bookingAmountPaise } from "@/lib/booking";
@@ -63,8 +63,8 @@ function HistoryScreen() {
     let active = true;
     setError(null);
     Promise.all([
-      api.get<Booking[]>("/api/v1/bookings?as_role=customer&limit=100"),
-      api.get<Vehicle[]>("/api/v1/vehicles").catch(() => [] as Vehicle[]),
+      api.get<Booking[]>("/api/v1/bookings?as_role=customer&limit=100").then(asList<Booking>),
+      api.get<Vehicle[]>("/api/v1/vehicles").then(asList<Vehicle>).catch(() => [] as Vehicle[]),
     ])
       .then(([list, vehicleList]) => {
         if (!active) return;

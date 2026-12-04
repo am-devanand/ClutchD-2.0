@@ -23,7 +23,9 @@ import { en } from "../apps/web/src/locales/en";
 const MOBILE = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true };
 
 test.describe("full-screen map", () => {
-  test.use(MOBILE);
+  // Reduced motion stops an in-flight sheet animation from moving the grabber
+  // between measuring it and swiping it — the gesture still runs in full.
+  test.use({ ...MOBILE, reducedMotion: "reduce" });
 
   test("expands from the control, hides the nav and collapses back", async ({ page }) => {
     await stubTiles(page);
@@ -74,11 +76,15 @@ test.describe("full-screen map", () => {
     await expect(page.getByTestId("map-overlay")).toBeVisible();
     await expect(page.getByTestId("app-nav")).toHaveCount(0);
 
-    // And back down on the sheet grabber.
+    // And back down on the sheet grabber, once the sheet has stopped moving.
     const sheet = page.getByTestId("map-sheet");
     await expect(sheet).toBeVisible();
     const grabber = sheet.locator('[role="button"]').first();
-    const grabBox = (await grabber.boundingBox())!;
+    let grabBox = (await grabber.boundingBox())!;
+    await expect
+      .poll(async () => (await grabber.boundingBox())?.y, { timeout: 5_000 })
+      .toBe(grabBox.y);
+    grabBox = (await grabber.boundingBox())!;
     await swipe(
       page,
       { x: grabBox.x + grabBox.width / 2, y: grabBox.y + grabBox.height / 2 },
@@ -96,8 +102,8 @@ test.describe("full-screen map", () => {
     const box = (await page.getByTestId("map-preview").boundingBox())!;
     await swipe(
       page,
-      { x: box.x + box.width / 2, y: box.y + box.height * 0.6 },
-      { x: box.x + box.width / 2, y: box.y + box.height * 0.55 },
+      { x: box.x + box.width / 2, y: box.y + box.height * 0.5 },
+      { x: box.x + box.width / 2, y: box.y + box.height * 0.46 },
     );
     await expect(page.getByTestId("map-overlay")).toHaveCount(0);
   });
@@ -136,11 +142,12 @@ test.describe("full-screen map", () => {
     await result.click();
     await expect(page.getByTestId("map-sheet")).toContainText("RS Puram");
 
-    // The address itself is editable, and cancelling keeps the old value.
-    await page.getByTestId("map-sheet").getByRole("button", { name: /RS Puram/ }).click();
+    // The confirmed address is editable and the edit is reflected back.
+    await page.getByTestId("map-sheet").getByRole("button", { name: /RS Puram/ }).first().click();
     const addressInput = page.getByLabel(en["book.address"]);
     await addressInput.fill("Cross Cut Road");
-    await page.getByTestId("map-sheet").getByRole("button").filter({ has: page.locator("svg") }).last().click().catch(() => undefined);
+    await page.getByRole("button", { name: en["common.save"] }).click();
+    await expect(page.getByTestId("map-sheet")).toContainText("Cross Cut Road");
 
     await expectNoHorizontalOverflow(page);
   });
@@ -170,24 +177,41 @@ test.describe("full-screen map", () => {
     await expect(list).toContainText("Kovai Motor Works");
     await expect(list).toContainText("Saibaba Colony Motors");
 
-    await page.getByRole("button", { name: /Saibaba Colony Motors/ }).click();
-    await expect(page.getByRole("button", { name: /Saibaba Colony Motors/ })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    // The provider appears both on the map and in the sheet list, so scope the
+    // interaction to the list to avoid an ambiguous match.
+    const sheetRow = list.getByRole("button", { name: /Saibaba Colony Motors/ });
+    await sheetRow.click();
+    await expect(sheetRow).toHaveAttribute("aria-pressed", "true");
 
-    // Empty neighbourhoods say so rather than inventing providers.
-    await page.unroute("**/api/v1/providers/search**");
-    await page.route("**/api/v1/providers/search**", (route) =>
-      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
-    );
-    await page.getByRole("button", { name: en["map.collapse"] }).first().click();
+  });
+
+  test("an area with no providers says so instead of inventing them", async ({ page }) => {
+    await stubTiles(page);
+    await grantLocation(page);
+    await mockApi(page, {
+      user: user(),
+      vehicles: [vehicle()],
+      bookings: [],
+      providerMatches: [],
+    });
+    await page.goto("/dashboard");
     await page.getByRole("button", { name: en["map.expand"] }).first().click();
-    await expect(page.getByText(en["map.noNearby"])).toBeVisible();
+
+    await expect(page.getByTestId("map-sheet")).toContainText(en["map.noNearby"]);
+    // The server returned nothing, so nothing is plotted either.
+    await expect(page.locator(".clutchd-pin--garage, .clutchd-pin--mechanic")).toHaveCount(0);
+    await expectNoHorizontalOverflow(page);
   });
 });
 
-/** Swipe up from the lower third of the preview to its upper third. */
+/**
+ * Swipe up across the middle of the preview.
+ *
+ * The bottom strip of the preview is itself a button ("Swipe up to expand"),
+ * and Chromium still dispatches a click for a touch sequence that starts and
+ * ends on the same element. Starting the drag above that strip proves the
+ * *gesture* opens the map rather than the button's click handler.
+ */
 async function swingUp(
   page: import("@playwright/test").Page,
   box: { x: number; y: number; width: number; height: number },
@@ -195,7 +219,7 @@ async function swingUp(
   const x = box.x + box.width / 2;
   await swipe(
     page,
-    { x, y: box.y + box.height * 0.8 },
+    { x, y: box.y + box.height * 0.55 },
     { x, y: box.y + box.height * 0.1 },
   );
 }

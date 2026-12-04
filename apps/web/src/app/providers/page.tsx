@@ -244,6 +244,9 @@ function providerKindText(
 }
 
 async function fetchProviders(query: string): Promise<ProviderMatch[]> {
-  const { api } = await import("@/lib/api");
-  return api.get<ProviderMatch[]>(`/api/v1/providers/search?${query}`);
+  const { api, asList } = await import("@/lib/api");
+  const list = await api.get<ProviderMatch[]>(
+    `/api/v1/providers/search?${query}`,
+  );
+  return asList<ProviderMatch>(list);
 }

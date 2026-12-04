@@ -7,6 +7,11 @@ const nextConfig: NextConfig = {
   // Playwright starts the dev server on 127.0.0.1; Next 16 blocks dev
   // resources from an origin it did not start with unless it is listed here.
   allowedDevOrigins: ["127.0.0.1", "localhost"],
+  // The dev indicator is a floating badge in the bottom-left corner, which is
+  // exactly where the floating nav pill sits — it intercepts real taps on the
+  // Home tab during `next dev`. Off in development so the app behaves like the
+  // built product; errors are still surfaced by the overlay itself.
+  devIndicators: false,
   transpilePackages: ["@clutchd/domain", "@clutchd/contracts"],
   // Map tiles are proxied through this origin so the browser makes one kind of
   // request, the app origin is never blocked by a tile host's CORS policy, and

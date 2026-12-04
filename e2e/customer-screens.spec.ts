@@ -99,11 +99,12 @@ test.describe("service request", () => {
 
     // 1. Category
     await expect(page.getByText(en["service.category.title"])).toBeVisible();
-    await page.getByRole("button", { name: /repair|Repair/i }).first().click();
+    // The category tiles carry the taxonomy labels, not the raw ids.
+    await page.getByRole("button", { name: /Repairs/i }).first().click();
 
     // 2. Issue
     await expect(page.getByText(en["service.issue.title"])).toBeVisible();
-    await page.getByRole("button", { name: /Brakes/i }).first().click();
+    await page.getByRole("button", { name: /Brake issue/i }).first().click();
     await page.getByRole("button", { name: en["service.next"] }).click();
 
     // 3. Vehicle + location
@@ -149,9 +150,11 @@ test.describe("schedule", () => {
     await page.goto("/schedule");
     await expect(page.getByText(en["schedule.upcoming"])).toBeVisible();
     await expect(page.getByText("Flat tyre").first()).toBeVisible();
+    // Rescheduling is honestly unavailable, and it is said on the upcoming tab
+    // where the expectation actually arises.
+    await expect(page.getByText(en["schedule.rescheduleUnavailable"])).toBeVisible();
     await page.getByRole("button", { name: new RegExp(en["schedule.past"]) }).click();
     await expect(page.getByText("Brake issue").first()).toBeVisible();
-    await expect(page.getByText(en["schedule.rescheduleUnavailable"])).toBeVisible();
     await expectNoHorizontalOverflow(page);
   });
 
@@ -183,12 +186,15 @@ test.describe("vehicles", () => {
     await page.getByLabel(en["garage.make"]).fill("Hyundai");
     await page.getByLabel(en["garage.model"]).fill("i20");
     await page.getByLabel(en["garage.plate"]).fill("TN38CD4321");
+    // The input formats as it types, so the field shows "TN-38-CD-4321".
+    await expect(page.getByLabel(en["garage.plate"])).toHaveValue("TN-38-CD-4321");
     await page.getByRole("button", { name: en["garage.add.submit"] }).click();
 
     await expect(page.getByText(en["garage.added"])).toBeVisible();
     const post = api.requestsFor("POST", "/api/v1/vehicles");
     expect(post).toHaveLength(1);
     expect((post[0]!.body as Record<string, unknown>).make).toBe("Hyundai");
+    // The server receives the canonical plate, regardless of the input format.
     expect((post[0]!.body as Record<string, unknown>).plate).toBe("TN38CD4321");
   });
 
@@ -228,7 +234,10 @@ test.describe("history", () => {
     await expect(page.getByText(en["history.summary.total"])).toBeVisible();
   });
 
-  test("says so when a completed job has no review", async ({ page }) => {
+  test("says so when a completed job has no review", async ({ page, consoleGuard }) => {
+    // GET /bookings/{id}/review answers 404 when there is no review yet. That is
+    // the documented contract, and the screen renders its "not reviewed" state.
+    consoleGuard.allow(/status of 404/);
     await boot(page, { reviews: [] });
     await page.goto("/history");
     await expect(page.getByText(en["history.noReview"]).first()).toBeVisible();
@@ -251,11 +260,11 @@ test.describe("PRO", () => {
     // No add-to-cart or checkout affordance exists.
     await expect(page.getByRole("button", { name: /buy|add to cart|checkout|pay/i })).toHaveCount(0);
 
-    // The interest form is local-only and labelled as such.
+    // The interest form is local-only and says so before it is used.
+    await expect(page.getByText(en["pro.waitlist.localOnly"])).toBeVisible();
     await page.getByLabel(en["pro.parts.cta"]).fill("customer@example.test");
     await page.getByRole("button", { name: new RegExp(en["pro.waitlist.cta"]) }).click();
     await expect(page.getByText(en["pro.waitlist.saved"])).toBeVisible();
-    await expect(page.getByText(en["pro.waitlist.localOnly"])).toBeVisible();
   });
 });
 

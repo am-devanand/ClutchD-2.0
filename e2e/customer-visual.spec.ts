@@ -11,7 +11,12 @@ import {
   user,
   vehicle,
 } from "./support/data";
-import { grantLocation, stubGeolocationDenied, stubTiles } from "./support/customer";
+import {
+  grantLocation,
+  stubGeolocationDenied,
+  stubReverseGeocode,
+  stubTiles,
+} from "./support/customer";
 
 /**
  * Visual checkpoint for the customer application.
@@ -23,13 +28,32 @@ import { grantLocation, stubGeolocationDenied, stubTiles } from "./support/custo
  *   npm run test:e2e:update   # refresh the baselines after an intentional change
  */
 
-const SNAPSHOT = { animations: "disabled", caret: "hide", scale: "css" } as const;
+/**
+ * Wait for every in-flight CSS/Web animation to finish, then screenshot.
+ *
+ * Playwright's `animations: "disabled"` cancels finite animations, which leaves
+ * an element that entered with `animation-fill-mode: both` at its *first* frame
+ * — a half-faded card in the image. Waiting for the real animations to settle
+ * captures what a customer actually sees.
+ */
+async function settle(page: import("@playwright/test").Page): Promise<void> {
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .map((animation) => animation.finished.catch(() => undefined)),
+    ),
+  );
+}
+
+const SNAPSHOT = { animations: "allow", caret: "hide", scale: "css" } as const;
 
 test.describe("customer app visual checkpoints", () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 
   test.beforeEach(async ({ page }) => {
     await stubTiles(page);
+    await stubReverseGeocode(page);
     await grantLocation(page);
     await mockApi(page, {
       user: user(),
@@ -61,6 +85,7 @@ test.describe("customer app visual checkpoints", () => {
       await expect(page.locator(".shimmer, [role='status']")).toHaveCount(0, {
         timeout: 15_000,
       });
+      await settle(page);
       await expect(page).toHaveScreenshot(`${name}-390.png`, SNAPSHOT);
     });
   }
@@ -70,6 +95,7 @@ test.describe("customer app visual checkpoints", () => {
     await page.getByRole("button", { name: /expand map/i }).first().click();
     await expect(page.getByTestId("map-sheet")).toBeVisible();
     // Tiles are stubbed to a 1×1 PNG; the markers and sheet are the assertion.
+    await settle(page);
     await expect(page).toHaveScreenshot("map-expanded-390.png", SNAPSHOT);
   });
 
@@ -78,6 +104,7 @@ test.describe("customer app visual checkpoints", () => {
     await page.goto("/dashboard");
     await page.getByRole("button", { name: /expand map/i }).first().click();
     await expect(page.getByText(/permission was denied/i)).toBeVisible();
+    await settle(page);
     await expect(page).toHaveScreenshot("map-denied-390.png", SNAPSHOT);
   });
 });
@@ -87,22 +114,26 @@ test.describe("customer app visual checkpoints — wide", () => {
 
   test("mobile screenshot — home at 430px", async ({ page }) => {
     await stubTiles(page);
+    await stubReverseGeocode(page);
     await grantLocation(page);
     await mockApi(page, { user: user(), vehicles: [vehicle()], bookings: [upcomingBooking()], providerMatches: [providerMatch()] });
     await page.goto("/dashboard");
     await expect(page.getByTestId("app-nav")).toBeVisible();
     await expect(page.locator(".shimmer")).toHaveCount(0, { timeout: 15_000 });
+    await settle(page);
     await expect(page).toHaveScreenshot("home-430.png", SNAPSHOT);
   });
 
   test("tablet screenshot — home at 820px", async ({ page }) => {
     await page.setViewportSize({ width: 820, height: 1100 });
     await stubTiles(page);
+    await stubReverseGeocode(page);
     await grantLocation(page);
     await mockApi(page, { user: user(), vehicles: [vehicle()], bookings: [upcomingBooking()], providerMatches: [providerMatch()] });
     await page.goto("/dashboard");
     await expect(page.getByTestId("app-nav")).toBeVisible();
     await expect(page.locator(".shimmer")).toHaveCount(0, { timeout: 15_000 });
+    await settle(page);
     await expect(page).toHaveScreenshot("home-820.png", SNAPSHOT);
   });
 });

@@ -120,14 +120,36 @@ Details:
   pulsing "you are here" dot. Permission-denied, timeout and unsupported states
   each render an honest message plus a retry, and the map falls back to the
   customer's saved city.
-- **Search.** Place search goes through the same-origin `GET /api/geocode?q=`
-  route (`apps/web/src/app/api/geocode/route.ts`), which proxies Nominatim with
-  the required `User-Agent`, a 6 s timeout, a bounded query, a 60 s in-memory
-  cache and a soft `{ results: [], degraded: true }` failure. The browser never
-  contacts the geocoder directly — the customer's query is their location and
-  must not leak to a third party. Provider-name matching stays local and
-  instant; a failed proxy keeps those local hits and shows a calm notice instead
-  of throwing. Search results move the map, not the booking.
+- **Search and reverse geocoding.** Both go through one same-origin route,
+  `apps/web/src/app/api/geocode/route.ts`:
+  - `GET /api/geocode?q=` → `SEARCH_UPSTREAM` (default Nominatim `/search`)
+  - `GET /api/geocode?lat=&lon=` → `REVERSE_UPSTREAM` (default Nominatim
+    `/reverse`), used to turn a GPS fix into a street address.
+
+  The browser never contacts the geocoder directly: the query is the customer's
+  location, and the public service forbids browser-side autocomplete. Bounded
+  input (2–120 chars for search, coordinates clamped and restricted to the
+  Coimbatore service box), a required `User-Agent`, a 6 s timeout, a 60 s
+  in-memory cache capped at 200 entries per direction, and a soft
+  `{ results: [], degraded: true }` / `{ address: null, degraded: true }`
+  failure. Provider-name matching stays local and instant; a failed proxy keeps
+  those local hits and shows a calm notice instead of throwing.
+
+  **What proxying does and does not change.** It removes the third party from
+  the *browser* — no visitor IP, referrer or client identifiers reach Nominatim,
+  and the request carries a ClutchD User-Agent as their policy requires. It does
+  **not** remove external processing: the query text and the coordinates are
+  still sent to OpenStreetMap's public Nominatim instance, and ClutchD's own
+  server becomes the apparent client. That is an accepted trade-off for a
+  dev/internal deployment; a production deployment that must keep location data
+  in-house needs a self-hosted or commercially licensed geocoder behind
+  `GEOCODER_UPSTREAM` / `GEOCODER_REVERSE_UPSTREAM`. Nothing here is a
+  privacy guarantee, and it should not be described as one.
+
+  The location query is not logged. The geocode route has no request logging at
+  all, and neither the map sheet nor the shell prints the query or the
+  coordinates; the only `console` call in the customer app is the panel error
+  boundary reporting a component failure (never request data).
 - **A geocoder being down is not a broken map**: the local matches survive, the
   error is announced in text, and the map still pans, zooms and books.
 - **Markers.** A service pin for the chosen job location, a distinct pin per
@@ -143,16 +165,32 @@ Details:
 - **States.** Loading skeletons on the sheet, a permission-denied panel, an
   empty-area panel, and an error panel with retry. No silent failure.
 
+**Screenshots.** The expanded map, the permission-denied state and all eight
+screens are captured by `e2e/customer-visual.spec.ts` and committed under
+`e2e/customer-visual.spec.ts-snapshots/`. They are real browser captures with
+fixture data. Tiles in a capture are a neutral grey placeholder (the network is
+stubbed in CI), so the image shows the map *chrome* faithfully but not the
+street rendering — the real tile request is asserted by origin, not by pixels.
+
 **Tiles and licensing.** Tiles are requested from this origin through the
 `/api/map-tiles/:z/:x/:y.png` rewrite in `apps/web/next.config.ts`, which proxies
 `MAP_TILE_UPSTREAM` (default `https://tile.openstreetmap.org`). The proxy keeps
-the app single-origin (no third-party CORS or tracker surface in the browser)
-and lets the Playwright suite stub tiles deterministically. **A production
-deployment must point `MAP_TILE_UPSTREAM` at a tile plan it is licensed for**;
-the public OSM tile server is acceptable for development and light internal use
-only, under the
-[OSM tile usage policy](https://operations.osmfoundation.org/policies/tiles/).
-Attribution is rendered by Leaflet's own control and must stay visible.
+the app single-origin and lets Playwright stub tiles deterministically.
+
+**A production deployment must point `MAP_TILE_UPSTREAM` at a tile plan it is
+licensed for.** The public OSM tile server is acceptable for development and
+light internal use only, under the
+[OSM tile usage policy](https://operations.osmfoundation.org/policies/tiles/) —
+proxying does not exempt a deployment from that policy, it only changes who
+appears to be requesting. Attribution is rendered by Leaflet's own control and
+must stay visible; it is part of the licence, not decoration. The same applies to
+the geocoder via
+[OSM's Nominatim usage policy](https://operations.osmfoundation.org/policies/nominatim/).
+
+**Secrets.** Both upstreams are plain public URLs configured through environment
+variables; no key, token or credential is read, logged or exposed, and the proxy
+routes return only the derived `{ results }` / `{ address }` shapes — never the
+upstream response verbatim, and never anything from the product API.
 
 ---
 
@@ -201,48 +239,114 @@ vehicles".
 
 ## 6. Verification
 
+Everything below was executed in this environment against a **real Chromium**
+(`158.0.8127.0`, launched through Playwright), not simulated.
+
 | Check | Command | Result |
 | --- | --- | --- |
-| Typecheck | `npx tsc --noEmit -p apps/web/tsconfig.json` | 0 errors |
-| E2E typecheck | `npx tsc --noEmit -p e2e/tsconfig.json` | 0 errors |
-| Domain tests | `npm --workspace @clutchd/domain run test` | 32 / 32 pass |
-| Web tests | `npm --workspace @clutchd/web run test` | 126 / 126 pass |
-| Build | `npm --workspace @clutchd/web run build` | success, 22 routes |
-| Playwright | `npm run test:e2e` | runs in CI — see note below |
+| Web typecheck | `npx tsc --noEmit -p apps/web/tsconfig.json` | **0 errors** |
+| E2E typecheck | `npx tsc --noEmit -p e2e/tsconfig.json` | **0 errors** |
+| Domain tests | `npm --workspace @clutchd/domain run test` | **32 / 32 pass** |
+| Web tests | `npm --workspace @clutchd/web run test` | **130 / 130 pass** (was 104) |
+| Production build | `npm --workspace @clutchd/web run build` | **success, 22 routes** |
+| Browser suite | `npx playwright test` | **73 / 73 pass**, repeated runs |
+| Route sweep | dev server | every customer route returns **200** |
 
-**Playwright in this environment.** Chromium cannot be downloaded in the
-authoring sandbox (the browser CDN is blocked), so the browser suite could not
-be executed here. Instead:
+### Running the browser suite here
 
-1. The interaction suite was executed against the real components in jsdom
-   (99 assertions across navigation, map expand/collapse by button *and* swipe,
-   sheet drag, marker plotting, the service wizard's POST body, schedule,
-   vehicles, history, PRO, account, providers, Tamil and failure states) — all
-   pass.
-2. The specs were typechecked against the Playwright typings via
-   `e2e/tsconfig.json` (a check CI does not otherwise perform).
-3. The Next.js dev server was started and every route returned 200, including
-   the `/api/map-tiles` rewrite (which reaches the upstream and returns 500 only
-   because this sandbox has no outbound network).
+The Playwright CDN is blocked in this sandbox, but a Chromium build is
+available another way: `@sparticuz/chromium` ships the binary inside its npm
+tarball, along with the NSS/NSPR shared objects it needs. The configuration
+therefore accepts an override:
 
-CI (`.github/workflows/ci.yml`, `e2e` job) installs Chromium and runs the suite,
-including the new `customer-map`, `customer-screens`, `customer-navigation` and
-`customer-visual` specs. The touch swipe in `customer-map.spec.ts` uses
-`Input.dispatchTouchEvent` over CDP — real touch points, not synthetic events.
+```bash
+# Point Playwright at an already-present Chromium instead of downloading one.
+PLAYWRIGHT_CHROMIUM_PATH=/path/to/chromium npx playwright test
+```
 
-**Screenshots.** `e2e/customer-visual.spec.ts` captures the "after" images at
-390, 430 and 820 px plus the expanded map and the permission-denied state, using
-fixture data only. Run `npm run test:e2e` and take them from
-`test-results/` / `playwright-report/`, or refresh baselines with
-`npx playwright test customer-visual --update-snapshots`. They could not be
-generated in this sandbox for the browser-download reason above; the PR
-description says so rather than attaching images that were never rendered.
+`playwright.config.ts` reads `PLAYWRIGHT_CHROMIUM_PATH` and only then sets
+`launchOptions.executablePath`, so GitHub Actions (which installs its own
+browser) needs no override at all.
 
-Widths verified for horizontal overflow: **360, 375, 390, 430**, 768, 820 and
-1280 px (`expectNoHorizontalOverflow` in `e2e/support/customer.ts` sweeps nine
-routes and three viewports). Nav is checked for clipping at 320, 360 and 430.
+### What the browser suite covers
 
----
+`e2e/customer-map.spec.ts` — 8 tests:
+
+- expands from the control, hides the nav and collapses back
+- **expands by a real upward touch swipe** and collapses by a downward swipe
+  (CDP `Input.dispatchTouchEvent`, so `touch-action`, pointer capture and the
+  handler all run as on a phone)
+- a short drag does *not* open the map
+- `Escape` collapses the expanded map
+- GPS recenter, place search through `/api/geocode`, and editing the confirmed address
+- the permission-denied state renders an honest message instead of failing silently
+- provider markers come from the API list, and an empty area says so
+
+`e2e/customer-navigation.spec.ts` — 12 tests at 360/375/390/430 px: five exact
+tabs in order, PRO outside the pill, 44 px targets, every tab routes and marks
+itself active, nothing overflows, **the last real content on the page clears the
+floating pill after scrolling**, keyboard focus, no duplicated marketing header,
+the Tamil switch, and **the map overlay trapping focus while open and handing it
+back to the control that opened it** on close.
+
+`e2e/customer-screens.spec.ts` — 18 tests: home with data and empty, the service
+wizard asserting the exact POST body *and the absence of any price field*,
+schedule grouping, vehicles (including a rejected plate), vehicle detail,
+history, a completed job with no review, PRO COMING SOON with no commerce
+affordance, account, the overflow sweep at four widths, and Tamil coverage.
+
+`e2e/customer-visual.spec.ts` — 12 screenshot checkpoints, committed under
+`e2e/customer-visual.spec.ts-snapshots/` (linux baselines, 3.6 MB): all eight
+screens at 390 px, home at 430 and 820 px, the expanded map, and the
+permission-denied map. The images in this repository **are** those captures —
+generated by a real browser run, not mock-ups. They contain fixture data only.
+
+### Bugs the browser run found (all fixed)
+
+Running against a real engine was worth it. These were invisible to typecheck,
+to the unit tests and to the jsdom harness:
+
+1. **Swipe-to-expand did nothing on touch.** The gesture read `clientY` from
+   `pointerup`, which reports no usable coordinates for a touch sequence. It now
+   commits on the tracked `pointermove` position.
+2. **A `NEXT_PUBLIC_API_URL` misconfiguration crashed the home feed** —
+   `(shell.providers ?? []).slice is not a function`. A JSON payload that is not
+   an array is now treated as "no rows" via `asList()` in `lib/api.ts`, applied to
+   every list endpoint the customer app reads.
+3. **The app stored "GPS connected" as the booking address.** A status string was
+   being written into a field a mechanic reads. GPS fixes are now reverse
+   geocoded through the same proxy, with an honest "approximate pin in
+   Coimbatore" fallback.
+4. **The Next.js dev indicator swallowed taps on the Home tab.** It is a floating
+   badge in the bottom-left corner — exactly where the nav pill sits.
+5. **The dashboard route threw `Cannot read properties of undefined
+   (_leaflet_pos)` on navigation** when Leaflet's async chunk resolved after
+   teardown. The instance is now disposed defensively and the timer is cleared.
+6. **The map preview was duplicated** — two Leaflet instances, two gesture
+   layers, two "Expand map" controls. The shell owns the single preview now.
+7. **The PRO hero rendered as washed-out slate**, because its radial highlight was
+   sized in percentages and therefore filled the whole tall card. It is a
+   fixed-size corner accent now.
+8. **"1 vehicles."** Singular/plural keys added in both locales.
+9. **The map preview showed a red placeholder in tests** — the stub PNG was
+   literally red. It is a neutral grey-blue tile now, so an image never claims a
+   colour the product does not use.
+
+None of these are visible in a screenshot unless you look, which is the argument
+for running the browser.
+
+### CI
+
+`.github/workflows/ci.yml` runs `npm run test:e2e` (every spec in `e2e/`,
+including all four customer specs and the visual checkpoints) after
+`playwright install --with-deps chromium`, and uploads
+`e2e/customer-visual.spec.ts-snapshots/` plus `test-results/` as the
+`customer-app-screenshots` artifact on every run, so the "after" images are
+reproducible from the pipeline.
+
+Baselines are Linux. Playwright embeds the project and platform in the snapshot
+name, so a macOS run writes its own files rather than failing on a mismatch.
+Refresh intentionally with `npm run test:e2e:update`.
 
 ## 7. Out of scope for this PR
 

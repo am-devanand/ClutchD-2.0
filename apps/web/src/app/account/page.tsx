@@ -12,7 +12,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { api, errorMessage } from "@/lib/api";
+import { api, asList, errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { useSession } from "@/lib/session";
 import { formatDateTime } from "@/lib/format";
@@ -80,6 +80,7 @@ function AccountScreen() {
     api
       .get<SessionRow[]>("/api/v1/me/sessions")
       .then((list) => {
+        list = asList<SessionRow>(list);
         if (active) setSessions(list);
       })
       .catch((caught) => {
@@ -91,7 +92,7 @@ function AccountScreen() {
     api
       .get<NotificationRow[]>("/api/v1/me/notifications?limit=20")
       .then((list) => {
-        if (active) setNotifications(list);
+        if (active) setNotifications(asList<NotificationRow>(list));
       })
       .catch((caught) => {
         if (active) {

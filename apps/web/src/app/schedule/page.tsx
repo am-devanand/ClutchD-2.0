@@ -14,7 +14,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import type { Booking, Vehicle } from "@clutchd/contracts";
 import { bookingStatusLabel } from "@clutchd/domain";
-import { api } from "@/lib/api";
+import { api, asList } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { formatDateTime } from "@/lib/format";
 import { isActiveBooking } from "@/lib/booking";
@@ -54,8 +54,8 @@ function ScheduleScreen() {
     let active = true;
     setError(null);
     Promise.all([
-      api.get<Booking[]>("/api/v1/bookings?as_role=customer&limit=50"),
-      api.get<Vehicle[]>("/api/v1/vehicles").catch(() => [] as Vehicle[]),
+      api.get<Booking[]>("/api/v1/bookings?as_role=customer&limit=50").then(asList<Booking>),
+      api.get<Vehicle[]>("/api/v1/vehicles").then(asList<Vehicle>).catch(() => [] as Vehicle[]),
     ])
       .then(([list, vehicleList]) => {
         if (!active) return;

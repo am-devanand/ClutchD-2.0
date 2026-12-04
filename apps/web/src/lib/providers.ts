@@ -11,7 +11,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ProviderMatch, ProviderKind } from "@clutchd/contracts";
-import { api } from "./api";
+import { api, asList } from "./api";
 import type { Coords } from "./location";
 
 export interface NearbyProvidersOptions {
@@ -27,6 +27,11 @@ export interface NearbyProvidersResult {
   providers: ProviderMatch[] | null;
   error: unknown | null;
   loading: boolean;
+  /**
+   * Force a refetch — used by "Try again", by a confirmed address change and by
+   * a route change. It bypasses the in-flight join below so a forced refresh is
+   * never swallowed by a request that was already running.
+   */
   reload: () => void;
 }
 
@@ -45,24 +50,34 @@ export function useNearbyProviders(
   const [loading, setLoading] = useState(false);
   const [nonce, setNonce] = useState(0);
   const requestId = useRef(0);
+  // `lat,lon` of the request currently in flight. The shell mounts several
+  // consumers that ask for the same list on the same tick; without this the
+  // route-change reload and the first data fetch both hit the endpoint.
+  const inFlight = useRef<string | null>(null);
 
   const lat = coords ? coords.lat.toFixed(4) : null;
   const lon = coords ? coords.lon.toFixed(4) : null;
 
   useEffect(() => {
     if (!enabled || lat === null || lon === null) return;
-    const current = ++requestId.current;
-    setLoading(true);
-    setError(null);
     const params = new URLSearchParams({ lat, lon, limit: String(limit) });
     if (kind) params.set("kind", kind);
     if (issueTag) params.set("issue_tag", issueTag);
+    const key = params.toString();
+    // A duplicate of the request already running for this exact place: keep the
+    // existing promise instead of issuing a second round trip.
+    if (inFlight.current === key) return;
+    inFlight.current = key;
+
+    const current = ++requestId.current;
+    setLoading(true);
+    setError(null);
 
     api
       .get<ProviderMatch[]>(`/api/v1/providers/search?${params.toString()}`)
       .then((list) => {
         if (requestId.current !== current) return;
-        setProviders(list);
+        setProviders(asList<ProviderMatch>(list));
       })
       .catch((caught) => {
         if (requestId.current !== current) return;
@@ -70,12 +85,17 @@ export function useNearbyProviders(
         setProviders([]);
       })
       .finally(() => {
+        if (inFlight.current === key) inFlight.current = null;
         if (requestId.current !== current) return;
         setLoading(false);
       });
   }, [lat, lon, kind, issueTag, limit, enabled, nonce]);
 
-  const reload = useCallback(() => setNonce((value) => value + 1), []);
+  const reload = useCallback(() => {
+    // A forced refresh must reach the network even if a request is running.
+    inFlight.current = null;
+    setNonce((value) => value + 1);
+  }, []);
 
   return { providers, error, loading, reload };
 }
@@ -99,7 +119,7 @@ export function useProvidersOnce(coords: Coords, enabled: boolean) {
     api
       .get<ProviderMatch[]>(`/api/v1/providers/search?${params.toString()}`)
       .then((list) => {
-        if (active) setProviders(list);
+        if (active) setProviders(asList<ProviderMatch>(list));
       })
       .catch((caught) => {
         if (active) {

@@ -19,7 +19,7 @@ import { useSession } from "@/lib/session";
 import { formatDateTime, formatDistance, formatMoney, formatPaiseRange } from "@/lib/format";
 import { bookingAmountPaise, isActiveBooking } from "@/lib/booking";
 import { nextReminder } from "@/lib/maintenance";
-import { CustomerScreen, AppMapPreview, useAppShell } from "@/components/app/app-shell";
+import { CustomerScreen, useAppShell } from "@/components/app/app-shell";
 import {
   BookingCard,
   ProviderCard,
@@ -45,7 +45,6 @@ import {
   CarIcon,
   CheckIcon,
   ClockIcon,
-  MapIcon,
   PinIcon,
   PlusIcon,
   ShieldIcon,
@@ -131,22 +130,14 @@ function HomeScreen() {
 
   return (
     <div className="app-width space-y-5 py-4">
-      {/* Location + map preview */}
-      <section aria-labelledby="home-location" className="animate-rise space-y-2.5">
-        <div className="flex items-center justify-between gap-3">
-          <h1 id="home-location" className="text-[17px] font-semibold leading-tight text-ink">
-            {t("home.app.location")}
-          </h1>
-          <button
-            type="button"
-            onClick={shell.openMap}
-            className="inline-flex min-h-8 items-center gap-1 rounded-full bg-white/70 px-2.5 text-[11px] font-semibold text-royal ring-1 ring-line-strong/60 transition-colors hover:bg-white"
-          >
-            <MapIcon className="size-3.5" /> {t("map.expand")}
-          </button>
-        </div>
-        <AppMapPreview height={186} />
-      </section>
+      {/*
+        The map preview and its "Expand map" control live in the app shell,
+        directly under the header — see `AppMapPreview` in
+        `components/app/app-shell.tsx`. It is deliberately not repeated here:
+        two previews meant two Leaflet instances, two gesture layers and the
+        same control twice on one screen.
+      */}
+      <h1 className="sr-only">{t("home.app.location")}</h1>
 
       {/* Live job */}
       {activeJob && (
@@ -224,7 +215,9 @@ function HomeScreen() {
             </Link>
           }
         />
-        <div className="snap-row no-scrollbar -mx-4 px-4">
+        {/* Horizontal rail with its own padded scroll area, so the first tile is
+            not tucked under the section title and the last one is reachable. */}
+        <div className="snap-row no-scrollbar -mx-4 grid grid-flow-col grid-rows-2 gap-2 overflow-x-auto px-4 pb-1">
           {QUICK_ISSUES.map((id) => {
             const tag = getIssueTag(id);
             if (!tag) return null;
@@ -248,7 +241,11 @@ function HomeScreen() {
           hint={
             shell.vehicles === null
               ? undefined
-              : `${shell.vehicles.length} ${t("garage.vehicleCount")}`
+              : `${shell.vehicles.length} ${t(
+                  shell.vehicles.length === 1
+                    ? "garage.vehicleCountOne"
+                    : "garage.vehicleCount",
+                )}`
           }
           action={
             <Link

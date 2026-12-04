@@ -201,6 +201,7 @@ export const ta: Record<TranslationKey, string> = {
   "garage.empty.body": "விவரங்களை மீண்டும் தட்டச்சு செய்யாமல் சேவை பதிவு செய்ய முதல் வாகனத்தைச் சேர்க்கவும்.",
   "garage.delete.confirm": "இந்த வாகனத்தை கேரேஜிலிருந்து நீக்கவா?",
   "garage.vehicleCount": "வாகனங்கள்",
+  "garage.vehicleCountOne": "வாகனம்",
   "garage.added": "வாகனம் சேர்க்கப்பட்டது.",
   "garage.physical.title": "பணிமனை தேடுகிறீர்களா?",
   "garage.physical.body":
@@ -777,6 +778,8 @@ export const ta: Record<TranslationKey, string> = {
   "map.chooseLocation": "முகவரியை அமைக்க தட்டுங்கள்",
   "map.useMyLocation": "என் இருப்பிடத்தைப் பயன்படுத்து",
   "map.gpsActive": "GPS இணைந்தது",
+  "map.locatingAddress": "முகவரி தேடப்படுகிறது…",
+  "map.approxAddress": "{city} அருகே தோராயமான இடம்",
   "map.gpsIdle": "GPS அணைக்கப்பட்டது",
   "map.permissionDenied": "இருப்பிட அனுமதி மறுக்கப்பட்டது. பின்னை இழுக்கவும் அல்லது தேடவும்.",
   "map.permissionUnsupported": "இந்த உலாவி இருப்பிடத்தைப் பகிர முடியாது. பின்னை இழுக்கவும் அல்லது தேடவும்.",

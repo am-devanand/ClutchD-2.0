@@ -66,7 +66,7 @@ export interface MockApiOptions {
   vehicles?: Vehicle[];
   /** Every customer booking, newest first. */
   bookings?: import("./data").Booking[];
-  /** Bookings returned for `as_role=provider`. */
+  /** Rows returned by `GET /api/v1/providers/search` (a list, not an object). */
   providerMatches?: import("./data").ProviderMatch[];
   notifications?: NotificationRow[];
   sessions?: SessionRow[];
@@ -305,8 +305,16 @@ async function defaultHandler(
     return json(route, []);
   }
 
+  // `/providers/search` is a collection endpoint and must be resolved before
+  // this single-provider route, otherwise the regex swallows it and every
+  // caller receives one object where it expects a list.
   const providerMatch = path.match(/^\/api\/v1\/providers\/([^/]+)$/);
-  if (method === "GET" && providerMatch && providerMatch[1] !== "me") {
+  if (
+    method === "GET" &&
+    providerMatch &&
+    providerMatch[1] !== "me" &&
+    providerMatch[1] !== "search"
+  ) {
     const id = providerMatch[1];
     const found = (options.providers ?? []).find((item) => item.id === id);
     return json(route, found ?? providerFixture({ id }));

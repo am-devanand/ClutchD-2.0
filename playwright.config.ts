@@ -26,7 +26,15 @@ export default defineConfig({
   // parallel run deterministic on a cold cache instead of racing compilation.
   workers: 2,
   timeout: 45_000,
-  expect: { timeout: 10_000 },
+  expect: {
+    timeout: 10_000,
+    // Visual checkpoints: allow sub-pixel antialiasing drift across machines,
+    // but nothing structural.
+    toHaveScreenshot: { maxDiffPixelRatio: 0.02, animations: "allow", caret: "hide", scale: "css" },
+  },
+  // `npm run test:e2e:update` refreshes the visual baselines. The default
+  // snapshot path template is kept: it embeds the project name and platform, so
+  // a baseline captured on Linux CI is never compared to a macOS run.
   reporter: [
     ["list"],
     ["html", { open: "never", outputFolder: "playwright-report" }],
@@ -45,6 +53,13 @@ export default defineConfig({
       use: {
         ...devices["Desktop Chrome"],
         viewport: { width: 1280, height: 900 },
+        // Sandboxes and air-gapped CI images cannot reach the Playwright
+        // browser CDN but often already have a Chromium build. Point at it
+        // instead of re-downloading. Unset in GitHub Actions, which installs
+        // its own browser and needs no override.
+        ...(process.env.PLAYWRIGHT_CHROMIUM_PATH
+          ? { launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH } }
+          : {}),
       },
     },
   ],

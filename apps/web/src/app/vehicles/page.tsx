@@ -13,6 +13,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import type { Vehicle } from "@clutchd/contracts";
 import {
+  canonicalPlate,
   formatPlateLive,
   fuelTypes,
   isValidIndianPlate,
@@ -166,7 +167,9 @@ function VehiclesScreen() {
           make: draft.make.trim(),
           model: draft.model.trim(),
           year: year.value,
-          plate: draft.plate.trim(),
+          // The input formats as it types ("TN-38-CD-4321"); the API stores and
+          // validates the canonical form ("TN38CD4321").
+          plate: canonicalPlate(draft.plate),
           fuel_type: draft.fuel_type || null,
           transmission: draft.transmission || null,
           nickname: draft.nickname.trim() || null,
@@ -426,7 +429,13 @@ function VehiclesScreen() {
         </span>
         <div className="min-w-0">
           <p className="text-[12px] font-semibold text-ink">
-            {vehicles ? `${vehicles.length} ${t("garage.vehicleCount")}` : "—"}
+            {vehicles
+              ? `${vehicles.length} ${t(
+                  vehicles.length === 1
+                    ? "garage.vehicleCountOne"
+                    : "garage.vehicleCount",
+                )}`
+              : "—"}
           </p>
           <p className="text-[10.5px] text-ink-faint">{t("garage.subtitle")}</p>
         </div>

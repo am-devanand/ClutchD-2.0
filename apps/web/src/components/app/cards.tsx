@@ -325,7 +325,9 @@ export function QuickIssueTile({
   return (
     <Link
       href={href}
-      className="glass-strong flex w-[7.6rem] flex-col gap-2 rounded-2xl p-3 transition-transform duration-200 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 active:scale-[0.98]"
+      // `h-full` so a two-row grid gives every tile the same height regardless
+      // of whether its label wraps.
+      className="glass-strong flex h-full w-[7.6rem] flex-col gap-2 rounded-2xl p-3 transition-transform duration-200 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 active:scale-[0.98]"
     >
       <span className="grid size-9 place-items-center rounded-xl bg-electric-soft text-electric">
         <Icon className="size-5" />

@@ -25,6 +25,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ErrorInfo,
   type ReactNode,
@@ -48,7 +49,7 @@ import { greetingKey } from "@/lib/app-nav";
 import { MapSheet } from "@/components/map/map-sheet";
 import { AppNav } from "@/components/app/app-nav";
 import { LoadingBlock } from "@/components/ui";
-import { PinIcon, UserIcon } from "@/components/icons";
+import { MapIcon, PinIcon, UserIcon } from "@/components/icons";
 
 export interface AppShellContextValue {
   vehicles: Vehicle[] | null;
@@ -57,6 +58,8 @@ export interface AppShellContextValue {
 
   location: ServiceLocation;
   setLocation: (next: ServiceLocation) => void;
+  /** True while a GPS fix is being turned into a street address. */
+  resolvingAddress: boolean;
 
   center: Coords;
   setCenter: (next: Coords) => void;
@@ -103,6 +106,11 @@ export function AppShell({
   const [center, setCenter] = useState<Coords>(DEFAULT_LOCATION);
   const [device, setDevice] = useState<Coords | null>(null);
   const [locationState, setLocationState] = useState<GeolocationState>("idle");
+  const [resolvingAddress, setResolvingAddress] = useState(false);
+  // The mount effect below runs once, so it reads the current location through
+  // a ref rather than a stale closure.
+  const locationRef = useRef(location);
+  locationRef.current = location;
   const [mapMode, setMapMode] = useState<"closed" | "expanded">("closed");
   const [selectedProvider, setSelectedProvider] = useState<ProviderMatch | null>(null);
 
@@ -133,6 +141,36 @@ export function AppShell({
 
   const reloadVehicles = useCallback(() => setVehicleNonce((value) => value + 1), []);
 
+  /**
+   * Turn a GPS fix into something a mechanic can drive to.
+   *
+   * A coordinate pair is not an address, and "GPS connected" is a status, not a
+   * place — storing it would put a meaningless string on a real booking. The
+   * reverse geocoder returns a street-level label when it can; when it cannot,
+   * the honest fallback names the city and says the pin is approximate, so the
+   * customer knows to add a landmark before confirming.
+   */
+  const resolveAddress = useCallback(
+    async (coords: Coords): Promise<string> => {
+      setResolvingAddress(true);
+      try {
+        const response = await fetch(
+          `/api/geocode?lat=${coords.lat}&lon=${coords.lon}`,
+          { headers: { Accept: "application/json" } },
+        );
+        if (!response.ok) throw new Error("reverse_failed");
+        const payload = (await response.json()) as { address?: string | null };
+        if (payload.address) return payload.address;
+      } catch {
+        // Handled by the fallback below; the pin is still usable.
+      } finally {
+        setResolvingAddress(false);
+      }
+      return t("map.approxAddress", { city: DEFAULT_CITY });
+    },
+    [t],
+  );
+
   const locateDevice = useCallback(async () => {
     setLocationState("locating");
     const result = await requestDeviceLocation();
@@ -143,14 +181,21 @@ export function AppShell({
     setDevice(result.coords);
     setLocationState("granted");
     setCenter(result.coords);
+    // Show the coordinates immediately, then replace them with a real address.
     setLocation({
       lat: result.coords.lat,
       lon: result.coords.lon,
-      address: t("map.gpsActive"),
+      address: t("map.locatingAddress"),
       fromDevice: true,
     });
+    const address = await resolveAddress(result.coords);
+    setLocation((current) =>
+      current.fromDevice && sameCoord(current, result.coords)
+        ? { ...current, address }
+        : current,
+    );
     return result.coords;
-  }, [t]);
+  }, [resolveAddress, t]);
 
   // One silent location attempt on first mount. A denial is rendered as a
   // notice, never as a blocking modal, and never repeats on every route.
@@ -163,19 +208,25 @@ export function AppShell({
       if (result.ok) {
         setDevice(result.coords);
         setLocationState("granted");
+        const first = sameCoord(locationRef.current, DEFAULT_LOCATION);
         setCenter((current) =>
           sameCoord(current, DEFAULT_LOCATION) ? result.coords : current,
         );
-        setLocation((current) =>
-          sameCoord(current, DEFAULT_LOCATION)
-            ? {
-                lat: result.coords.lat,
-                lon: result.coords.lon,
-                address: t("map.gpsActive"),
-                fromDevice: true,
-              }
-            : current,
-        );
+        if (first) {
+          setLocation({
+            lat: result.coords.lat,
+            lon: result.coords.lon,
+            address: t("map.locatingAddress"),
+            fromDevice: true,
+          });
+          const address = await resolveAddress(result.coords);
+          if (!active) return;
+          setLocation((current) =>
+            current.fromDevice && sameCoord(current, result.coords)
+              ? { ...current, address }
+              : current,
+          );
+        }
       } else {
         setLocationState(result.state);
       }
@@ -204,13 +255,24 @@ export function AppShell({
   const handleCenterChange = useCallback(
     (next: Coords) => {
       setCenter(next);
-      setLocation((current) =>
-        current.fromDevice || sameCoord(current, DEFAULT_LOCATION)
-          ? { lat: next.lat, lon: next.lon, address: current.address, fromDevice: false }
-          : { ...current, lat: next.lat, lon: next.lon },
-      );
+      setLocation((current) => {
+        // Nothing has been typed yet: the pin moved, so an old label no longer
+        // describes this point. Say the pin is approximate instead of keeping
+        // an address that belongs to somewhere else.
+        if (current.fromDevice || sameCoord(current, DEFAULT_LOCATION)) {
+          return {
+            lat: next.lat,
+            lon: next.lon,
+            address: current.fromDevice
+              ? current.address
+              : t("map.approxAddress", { city: DEFAULT_CITY }),
+            fromDevice: false,
+          };
+        }
+        return { ...current, lat: next.lat, lon: next.lon };
+      });
     },
-    [],
+    [t],
   );
 
   const value = useMemo<AppShellContextValue>(
@@ -225,6 +287,7 @@ export function AppShell({
       device,
       locationState,
       locateDevice,
+      resolvingAddress,
       providers: nearby.providers,
       providersLoading: nearby.loading,
       providersError: nearby.error,
@@ -259,11 +322,33 @@ export function AppShell({
           <AppHeader
             onOpenMap={openMap}
             locationLabel={location.address ?? DEFAULT_CITY}
+            resolvingAddress={resolvingAddress}
             locale={locale}
             setLocale={setLocale}
             userName={user?.full_name ?? null}
           />
         )}
+        {showHeader && pathname === "/dashboard" ? (
+          // The location hero belongs to Home. The map is mounted once per page
+          // and hangs off the shell so the preview and the full-screen overlay
+          // share a single instance and a single gesture layer.
+          <div className="app-width animate-rise space-y-2.5 pt-3">
+            <div className="flex items-center justify-between gap-3">
+              <h1 className="text-[17px] font-semibold leading-tight text-ink">
+                {t("home.app.location")}
+              </h1>
+              <button
+                type="button"
+                onClick={openMap}
+                data-map-opener
+                className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-full bg-white/70 px-3 text-[11px] font-semibold text-royal ring-1 ring-line-strong/60 transition-colors hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2"
+              >
+                <MapIcon className="size-3.5" /> {t("map.expand")}
+              </button>
+            </div>
+            <AppMapPreview height={186} />
+          </div>
+        ) : null}
         <main className="flex-1 app-bottom-space">{children}</main>
         {mapMode === "expanded" ? null : <AppNav />}
       </div>
@@ -378,12 +463,14 @@ export function CustomerScreen({
 function AppHeader({
   onOpenMap,
   locationLabel,
+  resolvingAddress,
   userName,
   locale,
   setLocale,
 }: {
   onOpenMap: () => void;
   locationLabel: string;
+  resolvingAddress: boolean;
   userName: string | null;
   locale: "en" | "ta";
   setLocale: (locale: "en" | "ta") => void;
@@ -404,7 +491,7 @@ function AppHeader({
           C
         </Link>
 
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 pe-1">
           <p className="truncate text-[11px] font-semibold text-ink-faint">
             {firstName ? `${greeting}, ${firstName}` : greeting}
           </p>
@@ -416,8 +503,12 @@ function AppHeader({
             data-testid="header-location"
           >
             <PinIcon className="size-3.5 shrink-0 text-electric" />
-            <span className="truncate text-[13px] font-semibold text-royal">{locationLabel}</span>
-            <span className="text-[11px] font-semibold text-electric opacity-80 group-hover:underline">
+            {/* One truncating line: a resolved street address can be long, and
+                it must never push the language switch or account link. */}
+            <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-royal">
+              {resolvingAddress ? t("map.locatingAddress") : locationLabel}
+            </span>
+            <span className="shrink-0 text-[11px] font-semibold text-electric opacity-80 group-hover:underline">
               {t("home.app.locationChange")}
             </span>
           </button>

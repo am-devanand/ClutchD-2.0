@@ -12,11 +12,16 @@
  * Escape key press, or a downward swipe on the grabber or the sheet header.
  *
  * Gesture handling is deliberately simple and predictable:
+ *  - a swipe is measured on `pointermove` and committed on release, because a
+ *    touch `pointerup` reports no usable coordinates of its own,
  *  - a swipe only counts after 56px of travel in one direction,
  *  - the map keeps its own drag when the gesture starts on the map body, so
  *    panning the map never accidentally opens the sheet,
  *  - the grabber/header strip and the preview's swipe layer are the only
- *    surfaces that carry the open/close gesture.
+ *    surfaces that carry the open/close gesture, so a sheet drag never fights
+ *    a map pan,
+ *  - a gesture that travels less than the threshold, or lasts longer than a
+ *    second, does nothing at all.
  */
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -137,6 +142,9 @@ export function MapSheet({
   const [addressDraft, setAddressDraft] = useState(address);
   const [editingAddress, setEditingAddress] = useState(false);
   const gestureStart = useRef<{ y: number; ts: number } | null>(null);
+  /** Latest pointer position during a swipe; see `onGestureEnd`. */
+  const gestureLast = useRef<number | null>(null);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setAddressDraft(address);
@@ -155,11 +163,59 @@ export function MapSheet({
   useEffect(() => {
     if (!expanded) return;
     function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") onCollapse();
+      if (event.key === "Escape") {
+        onCollapse();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      // The overlay is a modal surface over the whole app: keep Tab inside it,
+      // so a keyboard user never lands on the page underneath.
+      const root = overlayRef.current;
+      if (!root) return;
+      const focusable = Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+      if (focusable.length === 0) return;
+      const first = focusable[0]!;
+      const last = focusable[focusable.length - 1]!;
+      const active = document.activeElement;
+      if (event.shiftKey) {
+        if (active === first || !root.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !root.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [expanded, onCollapse]);
+
+  // Move focus into the overlay when it opens, and hand it back to whatever
+  // opened it (the "Expand map" control) when it closes.
+  useEffect(() => {
+    if (!expanded) return;
+    // The preview's own expand buttons are the natural place to hand focus back
+    // to; `document.activeElement` is not reliable here because the preview
+    // unmounts while the overlay is open.
+    const opener =
+      document.querySelector<HTMLElement>("[data-map-opener]") ??
+      (document.activeElement as HTMLElement | null);
+    const root = overlayRef.current;
+    if (root) {
+      const target =
+        root.querySelector<HTMLElement>("[data-map-initial-focus]") ??
+        root.querySelector<HTMLElement>("button");
+      target?.focus();
+    }
+    return () => {
+      if (opener && typeof opener.focus === "function") opener.focus();
+    };
+  }, [expanded]);
 
   const runSearch = useCallback(
     async (raw: string) => {
@@ -225,9 +281,23 @@ export function MapSheet({
   }
 
   // ── Swipe gestures (touch + pen) ──────────────────────────────────────
+  //
+  // `pointerdown` starts the record; every `pointermove` updates the latest
+  // point; release decides. Reading `clientY` from `pointerup` is not reliable
+  // for touch — browsers may report 0 there — which made a real swipe silently
+  // do nothing.
+  const SWIPE_COMMIT_PX = 56;
+  const SWIPE_MAX_MS = 900;
+
   function onGestureStart(event: React.PointerEvent) {
     if (event.pointerType === "mouse") return;
     gestureStart.current = { y: event.clientY, ts: Date.now() };
+    gestureLast.current = event.clientY;
+  }
+
+  function onGestureMove(event: React.PointerEvent) {
+    if (event.pointerType === "mouse") return;
+    if (gestureStart.current) gestureLast.current = event.clientY;
   }
 
   function onGestureEnd(event: React.PointerEvent) {
@@ -235,11 +305,14 @@ export function MapSheet({
     const start = gestureStart.current;
     gestureStart.current = null;
     if (!start) return;
-    const dy = event.clientY - start.y;
+    // Prefer the tracked move position; fall back to the release point.
+    const end = gestureLast.current ?? event.clientY;
+    gestureLast.current = null;
+    const dy = end - start.y;
     const dt = Date.now() - start.ts;
-    if (dt > 900) return;
-    if (dy < -56 && !expanded) onExpand();
-    if (dy > 56 && expanded) onCollapse();
+    if (dt > SWIPE_MAX_MS) return;
+    if (dy <= -SWIPE_COMMIT_PX && !expanded) onExpand();
+    if (dy >= SWIPE_COMMIT_PX && expanded) onCollapse();
   }
 
   const permissionNotice =
@@ -279,9 +352,11 @@ export function MapSheet({
           style={{ height: previewHeight }}
           className="relative touch-none"
           onPointerDown={onGestureStart}
+          onPointerMove={onGestureMove}
           onPointerUp={onGestureEnd}
           onPointerCancel={() => {
             gestureStart.current = null;
+            gestureLast.current = null;
           }}
           data-testid="map-preview"
         >
@@ -309,6 +384,7 @@ export function MapSheet({
               type="button"
               onClick={onExpand}
               aria-label={t("map.expand")}
+              data-map-opener
               className="grid size-10 place-items-center rounded-full bg-white/92 text-royal shadow-[var(--shadow-float)] backdrop-blur transition-transform active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2"
             >
               <ExpandIcon className="size-4" />
@@ -343,6 +419,7 @@ export function MapSheet({
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
+      ref={overlayRef}
       data-testid="map-overlay"
       className="fixed inset-0 z-[70] animate-fade bg-royal-deep"
     >
@@ -445,7 +522,12 @@ export function MapSheet({
             }
           }}
           onPointerDown={onGestureStart}
+          onPointerMove={onGestureMove}
           onPointerUp={onGestureEnd}
+          onPointerCancel={() => {
+            gestureStart.current = null;
+            gestureLast.current = null;
+          }}
           className="mx-auto flex w-full touch-none cursor-grab flex-col items-center gap-1 pt-2.5"
         >
           <span className="h-1.5 w-11 rounded-full bg-ink/20" aria-hidden />
@@ -473,7 +555,12 @@ export function MapSheet({
                     placeholder={t("book.placeholder.address")}
                     className="min-h-10 w-full rounded-xl border border-line-strong bg-white px-3 text-sm focus:border-electric focus:outline-none"
                   />
-                  <Button size="sm" onClick={saveAddress} type="button">
+                  <Button
+                    size="sm"
+                    onClick={saveAddress}
+                    type="button"
+                    aria-label={t("common.save")}
+                  >
                     <CheckIcon className="size-4" />
                   </Button>
                 </div>

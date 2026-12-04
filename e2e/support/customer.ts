@@ -44,15 +44,20 @@ export async function stubGeolocationDenied(page: Page): Promise<void> {
 }
 
 /**
- * Serve a 1×1 transparent PNG for every map tile.
+ * Serve a 1×1 pale-grey map tile for every tile request.
  *
- * Playwright cannot fetch OpenStreetMap from CI, and a missing tile is a real
- * (correct) degraded state. Stubbing the tiles keeps the suite offline while
- * still exercising Leaflet's marker, pan and marker-render code paths.
+ * Playwright cannot fetch OpenStreetMap from CI, and a failed tile is a real
+ * (correct) degraded state. Stubbing keeps the suite offline while still
+ * exercising Leaflet's tile, marker and pan code paths.
+ *
+ * The pixel is a light neutral (#E8EEF6) rather than transparent, so a
+ * screenshot shows what the map chrome actually looks like on a loaded tile
+ * instead of the page background bleeding through. It is a placeholder tint,
+ * not a rendered map — the real tiles are asserted only for their origin.
  */
 export async function stubTiles(page: Page): Promise<void> {
   const png = Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mN48e4bAAWOAs32eF51AAAAAElFTkSuQmCC",
     "base64",
   );
   await page.route("**/api/map-tiles/**", (route) =>
@@ -72,6 +77,23 @@ export async function stubGeocoder(
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({ results }),
+    }),
+  );
+}
+
+/**
+ * Deterministic reverse geocoding, so a screenshot never catches the header
+ * mid-resolve and the map label shows a real street instead of a spinner text.
+ */
+export async function stubReverseGeocode(
+  page: Page,
+  address = "Cross Cut Road, Ram Nagar, Coimbatore",
+): Promise<void> {
+  await page.route("**/api/geocode?lat=**", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ address }),
     }),
   );
 }

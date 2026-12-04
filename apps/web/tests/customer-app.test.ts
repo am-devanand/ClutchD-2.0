@@ -208,13 +208,55 @@ test("the map is a real Leaflet map, not a static image", () => {
 
 test("the map supports expand by control and by swipe, and collapse by three routes", () => {
   const sheet = read("src/components/map/map-sheet.tsx");
-  assert.match(sheet, /if \(dy < -56 && !expanded\) onExpand\(\)/);
-  assert.match(sheet, /if \(dy > 56 && expanded\) onCollapse\(\)/);
+  // The gesture commits on the tracked move position, not on the release point:
+  // a touch `pointerup` reports no usable coordinates, so reading them there
+  // silently disabled swipe-to-expand in real browsers.
+  assert.match(sheet, /const dy = end - start\.y/);
+  assert.match(sheet, /onPointerMove=\{onGestureMove\}/);
+  assert.match(sheet, /if \(dy <= -SWIPE_COMMIT_PX && !expanded\) onExpand\(\)/);
+  assert.match(sheet, /if \(dy >= SWIPE_COMMIT_PX && expanded\) onCollapse\(\)/);
+  assert.doesNotMatch(
+    sheet,
+    /const dy = event\.clientY - start\.y/,
+    "release-point coordinates are unreliable for touch",
+  );
   assert.match(sheet, /event\.key === "Escape"/);
   assert.match(sheet, /onClick=\{onCollapse\}/);
   // The navigation hides while the map is expanded.
   const shell = read("src/components/app/app-shell.tsx");
   assert.match(shell, /\{mapMode === "expanded" \? null : <AppNav \/>\}/);
+  // Only one Leaflet instance may ever be alive: the preview suspends itself
+  // while the overlay owns the surface.
+  assert.match(sheet, /suspended \? /);
+  assert.match(shell, /suspended=\{shell\.mapMode === "expanded"\}/);
+});
+
+test("a GPS fix is turned into an address, never a status string", () => {
+  const shell = read("src/components/app/app-shell.tsx");
+  // "GPS connected" is a status, not a place. Storing it would print a
+  // meaningless string on a real booking.
+  assert.doesNotMatch(shell, /address: t\("map\.gpsActive"\)/);
+  assert.match(shell, /\/api\/geocode\?lat=/);
+  assert.match(shell, /t\("map\.approxAddress"/);
+});
+
+test("the geocoder proxy bounds input, times out and stays same-origin", () => {
+  const route = read("src/app/api/geocode/route.ts");
+  // Both search and reverse are served from this origin.
+  assert.match(route, /SEARCH_UPSTREAM/);
+  assert.match(route, /REVERSE_UPSTREAM/);
+  assert.match(route, /SERVICE_AREA/);
+  assert.match(route, /AbortSignal\.timeout\(6_000\)/);
+  assert.match(route, /User-Agent/);
+  // A degraded upstream is an answer, not an error page.
+  assert.match(route, /degraded: true/);
+});
+
+test("pluralised counts are grammatical", () => {
+  const home = read("src/app/dashboard/page.tsx");
+  assert.match(home, /garage\.vehicleCountOne/);
+  assert.match(read("src/locales/en.ts"), /"garage\.vehicleCountOne": "vehicle"/);
+  assert.match(read("src/locales/ta.ts"), /"garage\.vehicleCountOne": "வாகனம்"/);
 });
 
 test("the PRO store is labelled COMING SOON and has no commerce code", () => {
