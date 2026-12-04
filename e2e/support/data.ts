@@ -282,8 +282,8 @@ export function booking(overrides: Partial<Booking> = {}): Booking {
     vehicle_id: VEHICLE_ID,
     provider_id: PROVIDER_ID,
     status: "payment_pending",
-    issue_tag: "brakes",
-    service_id: "brake_service",
+    issue_tag: "brake_issue",
+    service_id: null,
     description: "Front brake pads are squealing.",
     location_lat: 11.0168,
     location_lon: 76.9558,
@@ -352,7 +352,7 @@ export function provider(overrides: Partial<Provider> = {}): Provider {
     upi_id: "kovai@upi",
     description: null,
     expertise: ["brakes", "engine"],
-    services: ["brake_service"],
+    services: [],
     created_at: CREATED_AT,
     ...overrides,
   };
@@ -494,5 +494,170 @@ export function intentFor(method: PaymentMethod): PaymentIntent {
     gateway_order_id: method === "razorpay" ? "order_test_existing" : null,
     razorpay_key_id: null,
     upi_uri: null,
+  };
+}
+
+/* ── Customer application fixtures ─────────────────────────────────────── */
+
+export const UPCOMING_BOOKING_ID = "11111111-1111-4111-8111-222222222222";
+export const HISTORY_BOOKING_ID = "11111111-1111-4111-8111-333333333333";
+export const SECOND_VEHICLE_ID = "88888888-8888-4888-8888-999999999999";
+
+export interface Vehicle {
+  id: string;
+  make: string;
+  model: string;
+  year: number | null;
+  fuel_type: string | null;
+  transmission: string | null;
+  colour: string | null;
+  plate: string;
+  odometer_km: number | null;
+  nickname: string | null;
+  created_at: string;
+}
+
+export interface Review {
+  id: string;
+  booking_id: string;
+  provider_id: string;
+  rating: number;
+  comment: string | null;
+  created_at: string;
+}
+
+/**
+ * Relative to the run, not to a fixed date: "upcoming" is a product rule, so a
+ * pinned timestamp would start failing the moment the fixture aged past it.
+ */
+function isoDaysFromNow(days: number): string {
+  return new Date(Date.now() + days * 86_400_000).toISOString();
+}
+
+export function vehicle(overrides: Partial<Vehicle> = {}): Vehicle {
+  return {
+    id: VEHICLE_ID,
+    make: "Maruti Suzuki",
+    model: "Swift",
+    year: 2021,
+    fuel_type: "petrol",
+    transmission: "manual",
+    colour: "Pearl white",
+    plate: "TN38AB1234",
+    odometer_km: 41_250,
+    nickname: "The blue one",
+    created_at: CREATED_AT,
+    ...overrides,
+  };
+}
+
+export const secondVehicle = (): Vehicle =>
+  vehicle({
+    id: SECOND_VEHICLE_ID,
+    make: "Tata",
+    model: "Nexon EV",
+    year: 2023,
+    fuel_type: "electric",
+    transmission: "automatic",
+    colour: "Teal",
+    plate: "TN38EV9876",
+    odometer_km: null,
+    nickname: null,
+  });
+
+/**
+ * A booking the customer already scheduled in the future. It stays open-ended
+ * ("assigned", not "payment_pending") so opening its detail page does not pull
+ * the payment fixtures into an unrelated assertion.
+ */
+export const upcomingBooking = (): Booking =>
+  booking({
+    id: UPCOMING_BOOKING_ID,
+    status: "assigned",
+    issue_tag: "flat_tire",
+    service_id: null,
+    description: "Rear tyre keeps losing pressure.",
+    scheduled_at: isoDaysFromNow(3),
+    total_paise: 0,
+  });
+
+/** A closed booking with an invoice, used by the History screen. */
+export const historyBooking = (): Booking =>
+  booking({
+    id: HISTORY_BOOKING_ID,
+    status: "completed",
+    issue_tag: "brake_issue",
+    service_id: null,
+    completed_at: CREATED_AT,
+    scheduled_at: null,
+  });
+
+export interface ProviderMatch extends Provider {
+  distance_m: number;
+  score: number;
+}
+
+export function providerMatch(overrides: Partial<ProviderMatch> = {}): ProviderMatch {
+  return {
+    ...provider(),
+    distance_m: 4_200,
+    score: 3.5,
+    ...overrides,
+  };
+}
+
+export function review(overrides: Partial<Review> = {}): Review {
+  return {
+    id: "99999999-9999-4999-8999-999999999999",
+    booking_id: HISTORY_BOOKING_ID,
+    provider_id: PROVIDER_ID,
+    rating: 5,
+    comment: "Done in one visit.",
+    created_at: CREATED_AT,
+    ...overrides,
+  };
+}
+
+export interface NotificationRow {
+  id: string;
+  type: string;
+  title: string;
+  body: string | null;
+  booking_id: string | null;
+  read: boolean;
+  created_at: string;
+}
+
+export function notification(overrides: Partial<NotificationRow> = {}): NotificationRow {
+  return {
+    id: "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa",
+    type: "booking.assigned",
+    title: "A provider accepted your request",
+    body: "Kovai Motor Works is on the way.",
+    booking_id: BOOKING_ID,
+    read: false,
+    created_at: CREATED_AT,
+    ...overrides,
+  };
+}
+
+export interface SessionRow {
+  id: string;
+  current: boolean;
+  user_agent: string | null;
+  ip_address: string | null;
+  created_at: string;
+  expires_at: string;
+}
+
+export function session(overrides: Partial<SessionRow> = {}): SessionRow {
+  return {
+    id: "bbbbbbbb-1111-4111-8111-bbbbbbbbbbbb",
+    current: true,
+    user_agent: "Playwright Chromium",
+    ip_address: "127.0.0.1",
+    created_at: CREATED_AT,
+    expires_at: isoDaysFromNow(30),
+    ...overrides,
   };
 }

@@ -3,7 +3,8 @@ import { cookies } from "next/headers";
 import { LOCALE_COOKIE } from "@/lib/config";
 import { I18nProvider } from "@/lib/i18n";
 import { SessionProvider } from "@/lib/session";
-import { SiteFooter, SiteHeader } from "@/components/site-chrome";
+import { AppChrome } from "@/components/site-chrome";
+import "leaflet/dist/leaflet.css";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -28,11 +29,7 @@ export default async function RootLayout({
       <body>
         <I18nProvider initialLocale={initialLocale}>
           <SessionProvider>
-            <div className="flex min-h-screen flex-col">
-              <SiteHeader />
-              <main className="flex-1">{children}</main>
-              <SiteFooter />
-            </div>
+            <AppChrome>{children}</AppChrome>
           </SessionProvider>
         </I18nProvider>
       </body>

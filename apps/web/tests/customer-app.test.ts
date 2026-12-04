@@ -1,0 +1,315 @@
+/**
+ * Pure-logic guards for the customer app.
+ *
+ * The map gestures, navigation active state, maintenance reminders and greeting
+ * buckets are the pieces that cannot be proved by a type-check alone and are
+ * cheap to pin down here without a DOM.
+ */
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  DEFAULT_LOCATION,
+  coordLabel,
+  roundCoord,
+  sameCoord,
+} from "../src/lib/location.ts";
+import {
+  SOON_THRESHOLD_KM,
+  nextReminder,
+  remindersFor,
+  servicesForVehicle,
+} from "../src/lib/maintenance.ts";
+import { APP_NAV_ITEMS, greetingKey, isAppNavActive } from "../src/lib/app-nav.ts";
+import { isCustomerAppRoute } from "../src/lib/navigation.ts";
+
+const webRoot = fileURLToPath(new URL("..", import.meta.url));
+const read = (relative: string) => readFileSync(join(webRoot, relative), "utf8");
+
+// ── Navigation ────────────────────────────────────────────────────────────
+
+test("the floating navigation has exactly five primary tabs in order", () => {
+  assert.deepEqual(
+    APP_NAV_ITEMS.map((item) => item.key),
+    ["home", "service", "schedule", "vehicles", "history"],
+  );
+  assert.deepEqual(
+    APP_NAV_ITEMS.map((item) => item.href),
+    ["/dashboard", "/service", "/schedule", "/vehicles", "/history"],
+  );
+});
+
+test("the Parts Store is never a primary tab", () => {
+  for (const item of APP_NAV_ITEMS) {
+    assert.doesNotMatch(item.href, /store|shop|parts/i);
+    assert.doesNotMatch(item.labelKey, /store|parts/i);
+  }
+  const source = read("src/components/app/app-nav.tsx");
+  assert.doesNotMatch(source, /APP_NAV_ITEMS[\s\S]*?\/store/);
+  assert.match(source, /href="\/pro"/);
+});
+
+test("a tab stays active for its own nested routes but not a sibling", () => {
+  const service = APP_NAV_ITEMS.find((item) => item.key === "service")!;
+  const vehicles = APP_NAV_ITEMS.find((item) => item.key === "vehicles")!;
+  const history = APP_NAV_ITEMS.find((item) => item.key === "history")!;
+
+  assert.equal(isAppNavActive("/service", service), true);
+  assert.equal(isAppNavActive("/book", service), true);
+  assert.equal(isAppNavActive("/providers", service), true);
+  assert.equal(isAppNavActive("/vehicles", service), false);
+
+  assert.equal(isAppNavActive("/vehicles/abc", vehicles), true);
+  assert.equal(isAppNavActive("/garage", vehicles), true);
+  assert.equal(isAppNavActive("/history", vehicles), false);
+
+  assert.equal(isAppNavActive("/history", history), true);
+  assert.equal(isAppNavActive("/vehicles", history), false);
+});
+
+test("the app nav marks the current page and exposes a localised label", () => {
+  const source = read("src/components/app/app-nav.tsx");
+  assert.match(source, /aria-current=\{active \? "page" : undefined\}/);
+  assert.match(source, /aria-label=\{t\("app\.nav\.primaryLabel"\)\}/);
+  assert.match(source, /min-h-12/);
+  assert.match(source, /focus-visible:outline-2/);
+  // A separate circular PRO control, not a sixth item in the pill.
+  assert.match(source, /data-testid="nav-pro"/);
+  assert.match(source, /rounded-full/);
+});
+
+test("customer app routes are excluded from the marketing chrome", () => {
+  for (const path of [
+    "/dashboard",
+    "/service",
+    "/service?issue=flat_tire",
+    "/schedule",
+    "/vehicles",
+    "/vehicles/abc",
+    "/history",
+    "/pro",
+    "/account",
+    "/providers",
+  ]) {
+    assert.equal(isCustomerAppRoute(path), true, `${path} should use the app shell`);
+  }
+  for (const path of ["/", "/garages", "/garage", "/book", "/admin", "/provider", "/login"]) {
+    assert.equal(isCustomerAppRoute(path), false, `${path} should keep the site chrome`);
+  }
+});
+
+// ── Location ──────────────────────────────────────────────────────────────
+
+test("coordinates are rounded to six decimals and compared to one metre", () => {
+  assert.equal(roundCoord(11.0168001234), 11.0168);
+  assert.equal(coordLabel({ lat: 11.016812, lon: 76.955811 }), "11.0168, 76.9558");
+  assert.equal(sameCoord({ lat: 11.0168, lon: 76.9558 }, { lat: 11.0168001, lon: 76.9558 }), true);
+  assert.equal(sameCoord({ lat: 11.0168, lon: 76.9558 }, { lat: 11.02, lon: 76.9558 }), false);
+  assert.equal(sameCoord(null, DEFAULT_LOCATION), false);
+  assert.equal(DEFAULT_LOCATION.fromDevice, false);
+});
+
+// ── Maintenance ───────────────────────────────────────────────────────────
+
+test("reminders use the next interval after the entered odometer", () => {
+  const list = remindersFor(41_250);
+  const oil = list.find((item) => item.id === "oil")!;
+  assert.equal(oil.dueAtKm, 50_000);
+  assert.equal(oil.remainingKm, 8_750);
+  assert.equal(oil.status, "ok");
+});
+
+test("a reading exactly on an interval is due now, not already passed", () => {
+  const list = remindersFor(50_000);
+  const oil = list.find((item) => item.id === "oil")!;
+  assert.equal(oil.dueAtKm, 60_000);
+  assert.equal(oil.status, "ok");
+
+  const onBoundary = remindersFor(49_999);
+  assert.equal(onBoundary.find((item) => item.id === "oil")!.dueAtKm, 50_000);
+});
+
+test("due-soon uses a fixed threshold and never guesses without an odometer", () => {
+  const list = remindersFor(49_000);
+  const oil = list.find((item) => item.id === "oil")!;
+  assert.equal(oil.remainingKm, 1_000);
+  assert.equal(oil.status, "soon");
+  assert.ok(oil.remainingKm! <= SOON_THRESHOLD_KM);
+
+  for (const empty of [null, undefined, Number.NaN]) {
+    const unknown = remindersFor(empty as number | null | undefined);
+    assert.ok(unknown.every((item) => item.status === "unknown"));
+    assert.ok(unknown.every((item) => item.remainingKm === null));
+  }
+  assert.equal(nextReminder(null), null);
+  assert.equal(nextReminder(0)?.id, "oil");
+});
+
+test("nextReminder picks the most urgent interval", () => {
+  const reminder = nextReminder(29_500);
+  assert.ok(reminder);
+  assert.equal(reminder!.id, "oil");
+  assert.equal(reminder!.remainingKm, 500);
+});
+
+test("service history only counts closed bookings for that vehicle", () => {
+  const bookings = [
+    { id: "a", vehicle_id: "v1", status: "completed" },
+    { id: "b", vehicle_id: "v1", status: "searching" },
+    { id: "c", vehicle_id: "v1", status: "cancelled" },
+    { id: "d", vehicle_id: "v2", status: "completed" },
+  ];
+  assert.deepEqual(
+    servicesForVehicle(bookings, "v1").map((item) => item.id),
+    ["a", "c"],
+  );
+  assert.equal(servicesForVehicle(null, "v1").length, 0);
+});
+
+// ── Greeting ──────────────────────────────────────────────────────────────
+
+test("the greeting bucket has no gaps across a day", () => {
+  const seen = new Set<string>();
+  for (let hour = 0; hour < 24; hour += 1) {
+    const key = greetingKey(hour);
+    assert.ok(key.startsWith("home.app.greeting."), `${hour} produced ${key}`);
+    seen.add(key);
+  }
+  assert.deepEqual([...seen].sort(), [
+    "home.app.greeting.afternoon",
+    "home.app.greeting.evening",
+    "home.app.greeting.morning",
+    "home.app.greeting.night",
+  ]);
+  assert.equal(greetingKey(9), "home.app.greeting.morning");
+  assert.equal(greetingKey(14), "home.app.greeting.afternoon");
+  assert.equal(greetingKey(19), "home.app.greeting.evening");
+  assert.equal(greetingKey(2), "home.app.greeting.night");
+});
+
+// ── Honesty guards ────────────────────────────────────────────────────────
+
+test("the map is a real Leaflet map, not a static image", () => {
+  const engine = read("src/components/map/map-engine.tsx");
+  assert.match(engine, /await import\("leaflet"\)/);
+  assert.match(engine, /L\.tileLayer\(/);
+  assert.match(engine, /L\.marker\(/);
+  // Tiles are proxied through this origin, not referenced cross-origin.
+  assert.match(engine, /TILE_URL = "\/api\/map-tiles\//);
+
+  const sheet = read("src/components/map/map-sheet.tsx");
+  assert.match(sheet, /role="dialog"/);
+  assert.match(sheet, /aria-modal="true"/);
+  assert.doesNotMatch(sheet, /<img[^>]+src="[^"]*staticmap/);
+});
+
+test("the map supports expand by control and by swipe, and collapse by three routes", () => {
+  const sheet = read("src/components/map/map-sheet.tsx");
+  assert.match(sheet, /if \(dy < -56 && !expanded\) onExpand\(\)/);
+  assert.match(sheet, /if \(dy > 56 && expanded\) onCollapse\(\)/);
+  assert.match(sheet, /event\.key === "Escape"/);
+  assert.match(sheet, /onClick=\{onCollapse\}/);
+  // The navigation hides while the map is expanded.
+  const shell = read("src/components/app/app-shell.tsx");
+  assert.match(shell, /\{mapMode === "expanded" \? null : <AppNav \/>\}/);
+});
+
+test("the PRO store is labelled COMING SOON and has no commerce code", () => {
+  const source = read("src/app/pro/page.tsx");
+  assert.match(source, /pro\.parts\.status/);
+  assert.match(source, /pro\.parts\.noCatalogue/);
+  assert.doesNotMatch(source, /addToCart|createOrder|razorpay\.open|razorpay\.checkout/);
+  assert.match(source, /window\.localStorage/);
+  assert.match(source, /pro\.waitlist\.localOnly/);
+});
+
+test("the customer booking flow sends no money fields and uses the shared API client", () => {
+  const source = read("src/app/service/page.tsx");
+  assert.match(source, /api\.post<Booking>\("\/api\/v1\/bookings"/);
+  assert.doesNotMatch(source, /total_paise|service_paise|amount_paise/);
+  assert.match(source, /issue_tag/);
+  assert.match(source, /vehicle_id/);
+  assert.match(source, /scheduled_at/);
+});
+
+test("reminders and nearby providers are derived, never hardcoded lists", () => {
+  const home = read("src/app/dashboard/page.tsx");
+  // Home renders whatever the shell fetched; it never embeds a provider list.
+  assert.match(home, /shell\.providers/);
+  assert.match(read("src/lib/providers.ts"), /\/api\/v1\/providers\/search/);
+  assert.doesNotMatch(home, /"Kovai Motor Works"|"RS Puram Auto Care"/);
+  assert.match(home, /useAppShell\(\)/);
+
+  const providers = read("src/app/providers/page.tsx");
+  assert.match(providers, /api\/v1\/providers\/search/);
+  assert.doesNotMatch(providers, /display_name: "[A-Z]/);
+});
+
+test("the floating navigation and map respect reduced motion", () => {
+  const css = read("src/app/globals.css");
+  assert.match(css, /prefers-reduced-motion: reduce/);
+  assert.match(css, /animation-duration: 0\.001ms !important/);
+  assert.match(css, /transition-duration: 0\.001ms !important/);
+});
+
+test("customer screens reuse the shared design-system components", () => {
+  for (const page of [
+    "src/app/dashboard/page.tsx",
+    "src/app/service/page.tsx",
+    "src/app/schedule/page.tsx",
+    "src/app/vehicles/page.tsx",
+    "src/app/history/page.tsx",
+    "src/app/pro/page.tsx",
+  ]) {
+    const source = read(page);
+    assert.match(source, /from "@\/components\/ui"/, `${page} should use shared UI`);
+    assert.match(source, /CustomerScreen/, `${page} should render inside the app shell`);
+  }
+});
+
+// ── Geocoder proxy ──────────────────────────────────────────────────────────
+
+test("place search goes through a same-origin proxy, never a third party", () => {
+  const sheet = read("src/components/map/map-sheet.tsx");
+  // The browser must not call the geocoder directly: the query is customer
+  // input and the public service forbids browser-side autocomplete.
+  assert.ok(!/https?:\/\/nominatim/.test(sheet), "map-sheet must not call a third party");
+  assert.match(sheet, /`\/api\/geocode\?q=\$\{encodeURIComponent\(q\)\}`/);
+
+  const route = read("src/app/api/geocode/route.ts");
+  assert.match(route, /User-Agent/);
+  assert.match(route, /AbortSignal\.timeout/);
+  // Failure is soft: a missing geocoder must not break the map.
+  assert.match(route, /degraded: true/);
+  assert.match(route, /status: 200/);
+  // The proxy must not touch the product API.
+  assert.ok(!route.includes("/api/v1"), "geocoder proxy must not call the product API");
+});
+
+test("the map tile upstream is configurable and not hard-coded into the browser", () => {
+  const config = read("next.config.ts");
+  assert.match(config, /MAP_TILE_UPSTREAM/);
+
+  const engine = read("src/components/map/map-engine.tsx");
+  assert.ok(!/https?:\/\/tile\./.test(engine));
+});
+
+test("glass surfaces give way to opaque, high-contrast panels on request", () => {
+  const css = read("src/app/globals.css");
+  const block = css.slice(css.indexOf("@media (prefers-contrast: more)"));
+  assert.ok(block.length > 0, "a prefers-contrast rule must exist");
+  assert.match(block, /\.glass[\s\S]*?background: #ffffff/);
+  assert.match(block, /backdrop-filter: none/);
+  assert.match(block, /--color-ink-faint: #33456b/);
+});
+
+test("an unknown provider kind never prints a raw enum", () => {
+  const sheet = read("src/components/map/map-sheet.tsx");
+  assert.ok(
+    !/return humanise\(kind\)/.test(sheet),
+    "falling back to humanise() would show physical_garage on a Tamil screen",
+  );
+});

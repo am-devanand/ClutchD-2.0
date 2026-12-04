@@ -4,7 +4,7 @@ import { useEffect, useRef } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useI18n } from "@/lib/i18n";
-import { isActiveNav } from "@/lib/navigation";
+import { isActiveNav, isCustomerAppRoute } from "@/lib/navigation";
 import type { Locale } from "@clutchd/domain";
 import { useSession } from "@/lib/session";
 
@@ -207,5 +207,30 @@ export function SiteFooter() {
         </p>
       </div>
     </footer>
+  );
+}
+
+/**
+ * Chooses the chrome for the current route.
+ *
+ * The public site and the provider/admin consoles render the marketing header
+ * and footer. Customer application routes render nothing here — `AppShell`
+ * supplies their header, navigation and PRO control — so there is exactly one
+ * navigation on every screen.
+ */
+export function AppChrome({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const app = isCustomerAppRoute(pathname);
+
+  if (app) {
+    return <div className="flex min-h-dvh flex-col">{children}</div>;
+  }
+
+  return (
+    <div className="flex min-h-screen flex-col">
+      <SiteHeader />
+      <main className="flex-1">{children}</main>
+      <SiteFooter />
+    </div>
   );
 }

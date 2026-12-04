@@ -18,7 +18,7 @@ const INTENTS_PATH = /\/api\/v1\/payments\/bookings\/[^/]+$/;
 
 function paymentSetup(
   payments: Payment[],
-  overrides: Parameters<typeof mockApi>[1]["overrides"] = [],
+  overrides: NonNullable<Parameters<typeof mockApi>[1]>["overrides"] = [],
 ) {
   return {
     user: user(),

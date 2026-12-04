@@ -13,19 +13,26 @@ import {
   investigationPage,
   payment as paymentFixture,
   provider as providerFixture,
+  providerMatch as providerMatchFixture,
   qrPending,
+  notification,
+  session,
   user as userFixture,
+  vehicle as vehicleFixture,
   type AdminBooking,
   type Booking,
   type InvestigationPage,
   type Payment,
   type PaymentIntent,
   type PaymentMethod,
+  type NotificationRow,
   type Provider,
   type QrPendingPayment,
   type ReconciliationOutbox,
   type ReconciliationPayment,
+  type SessionRow,
   type User,
+  type Vehicle,
 } from "./data";
 
 export interface RecordedRequest {
@@ -55,6 +62,15 @@ export interface RouteOverride {
 
 export interface MockApiOptions {
   user?: User | null;
+  /** Customer garage. Defaults to one vehicle so home/booking screens render. */
+  vehicles?: Vehicle[];
+  /** Every customer booking, newest first. */
+  bookings?: import("./data").Booking[];
+  /** Bookings returned for `as_role=provider`. */
+  providerMatches?: import("./data").ProviderMatch[];
+  notifications?: NotificationRow[];
+  sessions?: SessionRow[];
+  reviews?: import("./data").Review[];
   booking?: Booking;
   payments?: Payment[];
   providers?: Provider[];
@@ -251,7 +267,33 @@ async function defaultHandler(
     if (url.searchParams.get("as_role") === "provider") {
       return json(route, options.providerJobs ?? []);
     }
+    if (options.bookings) return json(route, options.bookings);
     return json(route, options.booking ? [options.booking] : []);
+  }
+
+  if (method === "GET" && /^\/api\/v1\/bookings\/[^/]+\/review$/.test(path)) {
+    const bookingId = path.split("/")[4]!;
+    const found = (options.reviews ?? []).find((item) => item.booking_id === bookingId);
+    if (!found) return apiError(route, 404, "not_found", "No review yet");
+    return json(route, found);
+  }
+
+  if (method === "POST" && path === "/api/v1/bookings") {
+    const payload = (body ?? {}) as Record<string, unknown>;
+    return json(
+      route,
+      bookingFixture({
+        id: BOOKING_ID,
+        status: "searching",
+        issue_tag: (payload.issue_tag as string | null) ?? null,
+        service_id: (payload.service_id as string | null) ?? null,
+        vehicle_id: String(payload.vehicle_id ?? ""),
+        address: (payload.address as string | null) ?? null,
+        scheduled_at: (payload.scheduled_at as string | null) ?? null,
+        total_paise: 0,
+      }),
+      201,
+    );
   }
 
   const bookingMatch = path.match(/^\/api\/v1\/bookings\/([^/]+)$/);
@@ -271,7 +313,67 @@ async function defaultHandler(
   }
 
   if (method === "GET" && path === "/api/v1/vehicles") {
-    return json(route, []);
+    return json(route, options.vehicles ?? [vehicleFixture()]);
+  }
+
+  if (method === "POST" && path === "/api/v1/vehicles") {
+    const payload = (body ?? {}) as Record<string, unknown>;
+    return json(
+      route,
+      vehicleFixture({
+        id: "88888888-8888-4888-8888-000000000001",
+        make: String(payload.make ?? "Maruti Suzuki"),
+        model: String(payload.model ?? "Swift"),
+        plate: String(payload.plate ?? "TN38AB1234"),
+      }),
+      201,
+    );
+  }
+
+  const vehicleMatch = path.match(/^\/api\/v1\/vehicles\/([^/]+)$/);
+  if (vehicleMatch && method === "PATCH") {
+    const id = vehicleMatch[1];
+    const found = (options.vehicles ?? []).find((item) => item.id === id);
+    return json(route, { ...(found ?? vehicleFixture()), ...(body as object), id });
+  }
+  if (vehicleMatch && method === "DELETE") {
+    return route.fulfill({ status: 204, body: "" });
+  }
+
+  if (method === "GET" && path === "/api/v1/providers/search") {
+    return json(
+      route,
+      options.providerMatches ?? [
+        providerMatchFixture(),
+        providerMatchFixture({
+          id: "33333333-3333-4333-8333-444444444444",
+          display_name: "RS Puram Auto Care",
+          kind: "mechanic",
+          rating: 4.6,
+          distance_m: 1_800,
+        }),
+      ],
+    );
+  }
+
+  if (method === "GET" && path === "/api/v1/me/notifications") {
+    return json(route, options.notifications ?? [notification()]);
+  }
+
+  if (method === "POST" && /^\/api\/v1\/me\/notifications\/[^/]+\/read$/.test(path)) {
+    return route.fulfill({ status: 204, body: "" });
+  }
+
+  if (method === "POST" && path === "/api/v1/me/notifications/read-all") {
+    return route.fulfill({ status: 204, body: "" });
+  }
+
+  if (method === "GET" && path === "/api/v1/me/sessions") {
+    return json(route, options.sessions ?? [session()]);
+  }
+
+  if (method === "DELETE" && /^\/api\/v1\/me\/sessions\/[^/]+$/.test(path)) {
+    return route.fulfill({ status: 204, body: "" });
   }
 
   const paymentsMatch = path.match(/^\/api\/v1\/payments\/bookings\/([^/]+)$/);
