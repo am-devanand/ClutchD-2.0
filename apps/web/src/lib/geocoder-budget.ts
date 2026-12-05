@@ -41,8 +41,9 @@
  *   `corrupt` and the request is refused.
  *
  * Everything fails closed: no Redis, an unusable value, or a Redis error means
- * `allowed: false` with `degraded: true`, and the caller answers the documented
- * `429`/degraded shape rather than calling the provider.
+ * `allowed: false` with `degraded: true`. The caller then answers `503`
+ * unavailable — never an ordinary `429` rate-limit wait — because treating an
+ * infrastructure failure as a one-second pause would be dishonest.
  *
  * The budget is also strictly stronger than the provider needs: the timestamp
  * is stamped in Redis's own clock (`TIME`), never in a caller's clock, so two
@@ -81,6 +82,12 @@ export const BUDGET_SCRIPT = `-- Canonical copy of the geocoder-budget script.
 -- Only a missing key is first use. Any present value must be a plain,
 -- non-negative integer stamp; NaN, infinity, negative timestamps, decimals,
 -- exponents, signs, whitespace and other malformed text fail closed.
+--
+-- A stamp more than one configured interval ahead of Redis's own clock is
+-- treated as corrupt. It is structurally numeric but cannot be a real grant,
+-- and accepting it would turn a bad value into an arbitrarily long retry.
+-- A stamp within that one-interval window is tolerated for modest clock skew
+-- and yields a bounded wait (at most twice the interval).
 local last = redis.call('GET', KEYS[1])
 if last then
   if not string.match(last, '^%d+$') or #last > 16 then
@@ -90,10 +97,17 @@ if last then
   if not stamp or stamp ~= stamp or stamp == math.huge or stamp == -math.huge then
     return redis.error_reply('CORRUPT')
   end
+  local interval = tonumber(ARGV[1])
+  if not interval or interval < 1 then
+    return redis.error_reply('CORRUPT')
+  end
   local clock = redis.call('TIME')
   local now = (tonumber(clock[1]) * 1000) + math.floor(tonumber(clock[2]) / 1000)
-  if (now - stamp) < tonumber(ARGV[1]) then
-    local wait = stamp + tonumber(ARGV[1]) - now
+  if stamp - now > interval then
+    return redis.error_reply('CORRUPT')
+  end
+  if (now - stamp) < interval then
+    local wait = stamp + interval - now
     if wait < 1 then wait = 1 end
     return wait
   end
@@ -137,6 +151,33 @@ export interface BudgetClient {
 }
 
 export const budgetKey = (bucket: string = UPSTREAM_BUCKET): string => `${KEY_PREFIX}${bucket}`;
+
+/**
+ * Refusals are classified for the transport layer.
+ *
+ * A genuine rate limit is a short, expected wait; a degraded budget is an
+ * infrastructure failure and must not be shown as one. Keeping this decision
+ * pure makes it testable without a request or a Redis connection.
+ */
+export type BudgetRefusal = "limited" | "unavailable";
+
+export function budgetRefusal(decision: BudgetDecision): BudgetRefusal | null {
+  if (decision.allowed) return null;
+  return decision.degraded ? "unavailable" : "limited";
+}
+
+/**
+ * Emit a structured, location-free event when the shared budget cannot be
+ * consulted. Operators alert on this event; it never contains a query, a
+ * coordinate, a key value or a raw exception.
+ */
+function reportDegraded(corrupt: boolean): void {
+  console.warn("geocoder_budget_degraded", {
+    event: "geocoder_budget_degraded",
+    reason: corrupt ? "corrupt" : "unavailable",
+    path: "/api/geocode",
+  });
+}
 
 /**
  * Clamp the configured interval to the policy floor.
@@ -232,11 +273,13 @@ export async function reserveSlot(options: BudgetOptions = {}): Promise<BudgetDe
       // No shared budget configured. Production always has one (compose sets
       // REDIS_URL for both tiers); refusing is the only safe answer, because
       // guessing with a local timer is exactly the bug this module replaces.
+      reportDegraded(false);
       return { allowed: false, retryAfterMs: interval, degraded: true };
     }
     try {
       client = await connect(url);
     } catch {
+      reportDegraded(false);
       return { allowed: false, retryAfterMs: interval, degraded: true };
     }
   }
@@ -245,13 +288,20 @@ export async function reserveSlot(options: BudgetOptions = {}): Promise<BudgetDe
     const raw = await client.eval(BUDGET_SCRIPT, { keys: [key], arguments: [String(interval)] });
     const value = Number(raw);
     if (!Number.isFinite(value) || value < 0) {
+      reportDegraded(false);
       return { allowed: false, retryAfterMs: interval, degraded: true };
     }
     if (value === 0) return { allowed: true, retryAfterMs: 0 };
-    return { allowed: false, retryAfterMs: Math.max(1, Math.ceil(value)) };
+    // The script already rejects an implausible future stamp, but clamp here
+    // too: a stale deployed script or a hostile Redis must not turn a refusal
+    // into an enormous Retry-After. A skewed-but-valid stamp can wait at most
+    // two intervals (one future window plus one interval).
+    const bounded = Math.min(Math.ceil(value), interval * 2);
+    return { allowed: false, retryAfterMs: Math.max(1, bounded) };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const corrupt = message.includes("CORRUPT");
+    reportDegraded(corrupt);
     return { allowed: false, retryAfterMs: interval, degraded: true, corrupt };
   }
 }

@@ -27,13 +27,14 @@ import {
  *
  * The clock is frozen (see `VISUAL_NOW`) so the real greeting cannot make the
  * baselines time-dependent. Rendering still depends on the fonts the browser
- * resolves, so regenerate baselines in a CI-matching environment (the
- * `mcr.microsoft.com/playwright:v1.65.2-noble` image, or an Ubuntu host whose
- * fontconfig prefers DejaVu Sans as GitHub's runner does). A host that falls
- * back to a different sans (for example Noto) will differ across the whole
- * page even though every assertion is unchanged.
+ * resolves, so update baselines only through
+ * `scripts/update-visual-baselines.sh` — it runs the pinned
+ * `mcr.microsoft.com/playwright:v<lockfile-version>-noble` image and refuses to
+ * write host-font snapshots. A host that falls back to a different sans (for
+ * example Noto instead of DejaVu) will differ across the whole page even though
+ * every assertion is unchanged.
  *
- *   npm run test:e2e:update   # refresh the baselines after an intentional change
+ *   npm run test:e2e:update   # refresh inside the canonical image
  */
 
 /**

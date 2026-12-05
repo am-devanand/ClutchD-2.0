@@ -208,6 +208,7 @@ MALFORMED_STAMPS = [
     "+123",
     "0x10",
     "not-a-number",
+    "9999999999999999",  # structurally numeric but implausibly far in the future
     "12345678901234567890",  # longer than any valid millisecond stamp
 ]
 
@@ -241,3 +242,65 @@ async def test_the_stamp_comes_from_redis_clock(redis_client) -> None:
     seconds, micros = await redis_client.time()
     now_ms = int(seconds) * 1000 + int(micros) // 1000
     assert abs(now_ms - stamp) < 5_000
+
+
+# ── Future timestamps and absurd retry bounds ───────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_stamp_within_one_interval_ahead_is_a_bounded_wait(
+    redis_client,
+) -> None:
+    seconds, micros = await redis_client.time()
+    now_ms = int(seconds) * 1000 + int(micros) // 1000
+    # Modest future skew is legitimate: accept it, but never turn it into an
+    # unbounded wait.
+    await redis_client.set(budget_key(), str(now_ms + 500))
+
+    decision = await reserve_slot(_settings(), min_interval_ms=1_000, client=redis_client)
+
+    assert decision.allowed is False
+    assert decision.corrupt is False
+    assert 1 <= decision.retry_after_ms <= 2_000
+
+
+@pytest.mark.asyncio
+async def test_a_stamp_more_than_one_interval_ahead_is_corrupt(
+    redis_client,
+) -> None:
+    seconds, micros = await redis_client.time()
+    now_ms = int(seconds) * 1000 + int(micros) // 1000
+    await redis_client.set(budget_key(), str(now_ms + 6_000))  # 5s beyond a 1s window
+
+    decision = await reserve_slot(_settings(), min_interval_ms=1_000, client=redis_client)
+
+    assert decision.allowed is False
+    assert decision.corrupt is True
+    assert decision.retry_after_ms <= DEFAULT_MIN_INTERVAL_MS
+
+
+@pytest.mark.asyncio
+async def test_an_absurd_future_stamp_never_becomes_an_enormous_retry(
+    redis_client,
+) -> None:
+    await redis_client.set(budget_key(), "9999999999999999")
+
+    decision = await reserve_slot(_settings(), min_interval_ms=1_000, client=redis_client)
+
+    assert decision.allowed is False
+    assert decision.corrupt is True
+    assert decision.retry_after_ms <= DEFAULT_MIN_INTERVAL_MS
+
+
+@pytest.mark.asyncio
+async def test_a_caller_clamps_an_oversized_value() -> None:
+    """Defence in depth: a stale deployed script must not bypass the bound."""
+
+    class Oversized:
+        async def eval(self, *_args):
+            return "9999999999999999"
+
+    decision = await reserve_slot(_settings(), min_interval_ms=2_000, client=Oversized())
+
+    assert decision.allowed is False
+    assert decision.retry_after_ms <= 4_000

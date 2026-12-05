@@ -205,11 +205,15 @@ class GeocodingService:
 
         slot = await self._reserve()
         if not slot.allowed:
+            if slot.degraded:
+                # An unreachable or corrupt budget is an infrastructure
+                # failure, not a one-second rate limit. It must be answered as
+                # unavailable so the customer is not told to retry in a moment.
+                return {"results": [], "unavailable": True, "degraded": True}
             return {
                 "results": [],
                 "limited": True,
                 "retryAfterMs": slot.retry_after_ms,
-                "degraded": slot.degraded,
             }
 
         try:
@@ -268,11 +272,14 @@ class GeocodingService:
 
         slot = await self._reserve()
         if not slot.allowed:
+            if slot.degraded:
+                # Same distinction as search: the shared budget being
+                # unavailable is not a short rate-limit wait.
+                return {"address": None, "unavailable": True, "degraded": True}
             return {
                 "address": None,
                 "limited": True,
                 "retryAfterMs": slot.retry_after_ms,
-                "degraded": slot.degraded,
             }
 
         try:

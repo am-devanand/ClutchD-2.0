@@ -106,11 +106,24 @@ test("a rate-limited answer is its own state with a wait", () => {
 
 test("a degraded or unconfigured geocoder keeps the local matches", () => {
   const local = matchLocalProviders("kovai", providers);
-  for (const payload of [{ degraded: true }, { notConfigured: true }, { degraded: true, notConfigured: true }]) {
+  for (const payload of [
+    { degraded: true },
+    { notConfigured: true },
+    { unavailable: true },
+    { unavailable: true, degraded: true },
+    { degraded: true, notConfigured: true },
+  ]) {
     const outcome = interpretSearchResponse(payload, local);
     assert.equal(outcome.status, "degraded");
     assert.deepEqual(outcome.places, local);
   }
+});
+
+test("an unavailable budget is never reported as a short rate-limit wait", () => {
+  const outcome = interpretSearchResponse({ unavailable: true, retryAfterMs: 0 }, []);
+  assert.equal(outcome.status, "degraded");
+  assert.equal(outcome.retryAfterSeconds, 0);
+  assert.notEqual(outcome.status, "limited");
 });
 
 test("a too-short answer returns the box to idle instead of claiming emptiness", () => {

@@ -22,8 +22,10 @@ import {
   DEFAULT_MIN_INTERVAL_MS,
   UPSTREAM_BUCKET,
   budgetKey,
+  budgetRefusal,
   policyInterval,
   reserveSlot,
+  type BudgetClient,
 } from "../src/lib/geocoder-budget.ts";
 
 const REDIS_URL = process.env.GEOCODER_TEST_REDIS_URL ?? "redis://127.0.0.1:6399/0";
@@ -207,6 +209,7 @@ const MALFORMED_STAMPS = [
   "+123",
   "0x10",
   "not-a-number",
+  "9999999999999999", // structurally numeric but implausibly far in the future
   "12345678901234567890", // longer than any valid millisecond stamp
 ];
 
@@ -245,4 +248,76 @@ test("the stored stamp comes from Redis's clock, not the caller's", async (t) =>
     assert.ok(Number.isFinite(stamp));
     assert.ok(Math.abs(redisMs - stamp) < 5_000, "the stamp is Redis's own time");
   });
+});
+
+// ── Future timestamps and absurd retry bounds ───────────────────────────────
+
+test("a stamp within one interval ahead is a bounded wait, not corrupt", async (t) => {
+  await withRedis(t, async (client) => {
+    const [seconds, micros] = await client.time();
+    const nowMs = Number(seconds) * 1000 + Math.floor(Number(micros) / 1000);
+    // Modest future skew is legitimate: accept it, but never turn it into an
+    // unbounded wait.
+    await client.set(budgetKey(), String(nowMs + 500));
+
+    const decision = await reserveSlot({ client, minIntervalMs: 1_000 });
+
+    assert.equal(decision.allowed, false);
+    assert.equal(decision.corrupt, undefined);
+    assert.ok(decision.retryAfterMs >= 1);
+    assert.ok(decision.retryAfterMs <= 2_000, "a skewed stamp waits at most two intervals");
+  });
+});
+
+test("a stamp more than one interval ahead is corrupt, not a long retry", async (t) => {
+  await withRedis(t, async (client) => {
+    const [seconds, micros] = await client.time();
+    const nowMs = Number(seconds) * 1000 + Math.floor(Number(micros) / 1000);
+    await client.set(budgetKey(), String(nowMs + 6_000)); // 5s beyond a 1s window
+
+    const decision = await reserveSlot({ client, minIntervalMs: 1_000 });
+
+    assert.equal(decision.allowed, false);
+    assert.equal(decision.corrupt, true);
+    assert.ok(
+      decision.retryAfterMs <= DEFAULT_MIN_INTERVAL_MS,
+      "a corrupt stamp must not produce an enormous Retry-After",
+    );
+  });
+});
+
+test("an absurd future stamp never becomes an enormous retry", async (t) => {
+  await withRedis(t, async (client) => {
+    await client.set(budgetKey(), "9999999999999999");
+
+    const decision = await reserveSlot({ client, minIntervalMs: 1_000 });
+
+    assert.equal(decision.allowed, false);
+    assert.equal(decision.corrupt, true);
+    assert.ok(decision.retryAfterMs <= DEFAULT_MIN_INTERVAL_MS);
+  });
+});
+
+test("a caller clamps an oversized value even if Redis returns one", async () => {
+  // Defence in depth: a stale deployed script must not bypass the caller's
+  // bound. This is a stand-in client, not a Redis replacement.
+  const client: BudgetClient = {
+    eval: async () => "9999999999999999",
+  };
+  const decision = await reserveSlot({ client, minIntervalMs: 2_000 });
+  assert.equal(decision.allowed, false);
+  assert.ok(decision.retryAfterMs <= 4_000, "the caller clamps to two intervals");
+});
+
+test("a genuine refusal is limited; an infrastructure failure is unavailable", () => {
+  assert.equal(
+    budgetRefusal({ allowed: false, retryAfterMs: 1_000, degraded: true }),
+    "unavailable",
+  );
+  assert.equal(
+    budgetRefusal({ allowed: false, retryAfterMs: 1_000, degraded: true, corrupt: true }),
+    "unavailable",
+  );
+  assert.equal(budgetRefusal({ allowed: false, retryAfterMs: 1_000 }), "limited");
+  assert.equal(budgetRefusal({ allowed: true, retryAfterMs: 0 }), null);
 });

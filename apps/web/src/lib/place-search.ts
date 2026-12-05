@@ -50,6 +50,8 @@ export function matchLocalProviders(
 export interface RemoteSearchPayload {
   results?: Array<{ display_name?: string; lat?: string; lon?: string }>;
   degraded?: boolean;
+  /** The shared budget or the provider is unavailable (HTTP 503/degraded). */
+  unavailable?: boolean;
   limited?: boolean;
   notConfigured?: boolean;
   tooShort?: boolean;
@@ -104,7 +106,7 @@ export function interpretSearchResponse(
       retryAfterSeconds: Math.max(1, Math.ceil((payload.retryAfterMs ?? 1_000) / 1_000)),
     };
   }
-  if (payload.notConfigured || payload.degraded) {
+  if (payload.notConfigured || payload.unavailable || payload.degraded) {
     return { places: local, status: "degraded", retryAfterSeconds: 0 };
   }
   if (merged.length === 0) {
