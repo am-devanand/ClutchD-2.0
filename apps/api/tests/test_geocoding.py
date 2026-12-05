@@ -13,9 +13,11 @@ from typing import Any
 
 import httpx
 import pytest
+from fastapi import Response
 
+from app.api.v1 import geocode as geocode_route
 from app.core.config import Settings
-from app.core.geocoder_budget import reserve_slot
+from app.core.geocoder_budget import BudgetDecision, reserve_slot
 from app.core.geocoding import (
     GeocodingService,
     contact_user_agent,
@@ -254,3 +256,106 @@ def test_an_unusable_shared_budget_fails_closed() -> None:
     )
     assert unconfigured.allowed is False
     assert unconfigured.degraded is True
+
+
+# ── Degraded budget vs genuine rate limiting ────────────────────────────────
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_a_degraded_budget_is_unavailable_not_a_rate_limit(
+    monkeypatch, corrupt: bool
+) -> None:
+    recorder = Recorder()
+    service = recorder.service(_settings())
+
+    async def degraded(*_args, **_kwargs):
+        return BudgetDecision(
+            allowed=False, retry_after_ms=1_000, degraded=True, corrupt=corrupt
+        )
+
+    monkeypatch.setattr("app.core.geocoding.reserve_slot", degraded)
+
+    result = asyncio.run(service.search("Gandhipuram"))
+
+    assert result["unavailable"] is True
+    assert result["degraded"] is True
+    assert "limited" not in result, "infrastructure failure is not a short wait"
+    assert "corrupt" not in result, "never expose Redis internals to the customer"
+    assert recorder.calls == [], "a degraded budget must not reach the provider"
+
+
+def test_a_degraded_budget_keeps_reverse_lookups_unavailable(monkeypatch) -> None:
+    recorder = Recorder()
+    service = recorder.service(_settings())
+
+    async def degraded(*_args, **_kwargs):
+        return BudgetDecision(allowed=False, retry_after_ms=1_000, degraded=True)
+
+    monkeypatch.setattr("app.core.geocoding.reserve_slot", degraded)
+
+    result = asyncio.run(service.reverse(11.0168, 76.9558))
+
+    assert result["unavailable"] is True
+    assert "limited" not in result
+    assert recorder.calls == []
+
+
+class _FakeGeocoding:
+    def __init__(self, result: dict) -> None:
+        self._result = result
+
+    async def search(self, _query: str) -> dict:
+        return self._result
+
+    async def reverse(self, _lat: float, _lon: float) -> dict:
+        return self._result
+
+
+def test_the_route_answers_an_unavailable_budget_with_503(monkeypatch) -> None:
+    monkeypatch.setattr(
+        geocode_route,
+        "get_geocoding_service",
+        lambda: _FakeGeocoding({"results": [], "unavailable": True, "degraded": True}),
+    )
+    response = Response()
+
+    body = asyncio.run(geocode_route.geocode(response=response, q="x", lat=None, lon=None))
+
+    assert response.status_code == 503
+    assert body["unavailable"] is True
+    headers = {key.lower(): value for key, value in response.headers.items()}
+    assert headers["cache-control"] == "no-store"
+    assert "retry-after" not in headers, "an outage is not a timed rate limit"
+
+
+def test_the_route_keeps_a_genuine_rate_limit_as_429(monkeypatch) -> None:
+    monkeypatch.setattr(
+        geocode_route,
+        "get_geocoding_service",
+        lambda: _FakeGeocoding({"results": [], "limited": True, "retryAfterMs": 1_800}),
+    )
+    response = Response()
+
+    body = asyncio.run(geocode_route.geocode(response=response, q="x", lat=None, lon=None))
+
+    assert response.status_code == 429
+    assert body["limited"] is True
+    headers = {key.lower(): value for key, value in response.headers.items()}
+    assert headers["retry-after"] == "2"
+    assert headers["cache-control"] == "no-store"
+
+
+def test_the_route_returns_a_normal_answer_with_private_cache(monkeypatch) -> None:
+    monkeypatch.setattr(
+        geocode_route,
+        "get_geocoding_service",
+        lambda: _FakeGeocoding({"results": [{"label": "Gandhipuram", "lat": 11.0, "lon": 76.9}]}),
+    )
+    response = Response()
+
+    body = asyncio.run(geocode_route.geocode(response=response, q="x", lat=None, lon=None))
+
+    assert response.status_code == 200
+    assert body["results"][0]["label"] == "Gandhipuram"
+    headers = {key.lower(): value for key, value in response.headers.items()}
+    assert headers["cache-control"] == "private, max-age=60"

@@ -311,6 +311,23 @@ pushes status updates. Clients send a heartbeat every 25 s. Close codes: `4401` 
 
 The manager is in-process; multi-worker fan-out is a roadmap item.
 
+### 2.11 Geocoding — `/api/v1/geocode`
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET | `/geocode?q=` | forward search; same policy as the web `/api/geocode` |
+| GET | `/geocode?lat=&lon=` | reverse lookup for a GPS fix |
+
+Both tiers share one Redis budget key (`clutchd:geocoder:budget:upstream`) and
+one atomic Lua script, so they cannot double the provider's one-request-per-
+second policy. Refusals are explicit: a **genuine rate limit** is `429` with
+`Retry-After` and `{ limited: true, retryAfterMs }`; an **unavailable or corrupt
+budget** is `503` with `{ unavailable: true, degraded: true }` and no
+`Retry-After`, because an infrastructure outage is not a one-second wait. An
+upstream provider failure stays `200 { degraded: true }` so local provider
+matches and the map remain usable. The operator runbook is
+`docs/GEOCODER-OPERATIONS.md`.
+
 ---
 
 ## 3. Contract types

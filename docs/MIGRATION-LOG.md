@@ -787,6 +787,61 @@ repair, concurrency races and evidence preservation.
 
 ---
 
+## 2026-12-05 — Post-PR#4 engineering hardening
+
+### Changed
+- Added a dedicated `postgres-concurrency` CI job (PostGIS 16-3.4 service,
+  `TEST_POSTGRES_URL`, `REQUIRE_POSTGRES=1`) so the 30 payment-concurrency tests
+  execute instead of skipping. The migrations job also fails when
+  `TEST_POSTGRES_URL` is absent.
+- Geocoder refusals are now distinct: genuine rate limits stay `429` +
+  `Retry-After`; an unavailable or corrupt Redis budget answers `503`
+  `{ unavailable: true, degraded: true }` with no `Retry-After`. The customer
+  sees the localised `map.searchUnavailable` copy while local provider matches
+  and the map keep working.
+- The Lua budget script rejects a stored stamp more than one interval in the
+  future (`CORRUPT`) and both callers clamp any wait to two intervals.
+- Added `docs/GEOCODER-OPERATIONS.md` (exact key, fail-closed behaviour, safe
+  inspection/repair, persistence/eviction, structured `geocoder_budget_degraded`
+  events, honest "no alert is provisioned" note).
+- `npm run test:e2e:update` now runs in the lockfile-matched
+  `mcr.microsoft.com/playwright:v<version>-noble` image and fails clearly on the
+  host instead of writing font-dependent baselines.
+
+### Why
+- PostgreSQL-only tests were silently skipped in CI.
+- Infrastructure failure was presented to customers as an ordinary rate-limit
+  wait.
+- A structurally numeric but absurd future stamp could produce an enormous
+  `Retry-After`.
+- Visual checkpoints are font-stack dependent (10/12 fail on a Noto host).
+
+### Verified
+| Command | Result |
+| --- | --- |
+| `pytest -q` (SQLite + local PG 16/PostGIS 3.5 + Redis 7) | 236 passed |
+| `pytest -q tests/test_migrations_postgres.py` | 9 passed |
+| `pytest -q tests/test_payments_postgres_concurrency.py` | 30 passed |
+| `GEOCODER_TEST_REDIS_URL=… pytest -q tests/test_geocoder_budget*.py tests/test_geocoding.py` | 61 passed |
+| `npm --workspace @clutchd/web run test` | 173 passed |
+| `node --test tests/geocoder-budget.test.ts` (real Redis) | 18 passed |
+| `npm --workspace @clutchd/domain run test` | 32 passed |
+| `npx playwright test <all non-visual specs>` | 76 passed |
+| `npx playwright test e2e/customer-visual.spec.ts` (Noto host) | 10 expected font failures, 2 passed; baselines unchanged |
+| `ruff check app tests` | clean |
+| `npm run typecheck` | clean |
+| `npm run build` | success |
+| `bash scripts/scan-secrets.sh` | clean |
+| Lua copies byte-identical (3-way) | verified |
+
+### Open
+- The visual checkpoint update must be run in the pinned Playwright image; this
+  host has no Docker access, so the committed baselines were left untouched.
+- No metrics backend or alert rule is provisioned; section 7 of
+  `docs/GEOCODER-OPERATIONS.md` documents the structured events to wire up.
+
+---
+
 ## Template for future entries
 
 ```

@@ -40,9 +40,10 @@ test reads, and a test asserts all three are byte-identical.
 ## Failing closed
 
 Every failure — no Redis URL configured, connection error, timeout, unusable
-value — returns ``allowed=False``. The caller then answers the documented
-``429`` / degraded shape instead of calling the provider. A budget that cannot
-be consulted must never quietly stop limiting.
+value — returns ``allowed=False``. A genuine rate refusal becomes ``429``; an
+unavailable or corrupt budget becomes ``503``, because an infrastructure
+failure must not be shown as a one-second wait. Either way the provider is not
+called. A budget that cannot be consulted must never quietly stop limiting.
 """
 
 from __future__ import annotations
@@ -76,6 +77,12 @@ BUDGET_SCRIPT = """-- Canonical copy of the geocoder-budget script.
 -- Only a missing key is first use. Any present value must be a plain,
 -- non-negative integer stamp; NaN, infinity, negative timestamps, decimals,
 -- exponents, signs, whitespace and other malformed text fail closed.
+--
+-- A stamp more than one configured interval ahead of Redis's own clock is
+-- treated as corrupt. It is structurally numeric but cannot be a real grant,
+-- and accepting it would turn a bad value into an arbitrarily long retry.
+-- A stamp within that one-interval window is tolerated for modest clock skew
+-- and yields a bounded wait (at most twice the interval).
 local last = redis.call('GET', KEYS[1])
 if last then
   if not string.match(last, '^%d+$') or #last > 16 then
@@ -85,10 +92,17 @@ if last then
   if not stamp or stamp ~= stamp or stamp == math.huge or stamp == -math.huge then
     return redis.error_reply('CORRUPT')
   end
+  local interval = tonumber(ARGV[1])
+  if not interval or interval < 1 then
+    return redis.error_reply('CORRUPT')
+  end
   local clock = redis.call('TIME')
   local now = (tonumber(clock[1]) * 1000) + math.floor(tonumber(clock[2]) / 1000)
-  if (now - stamp) < tonumber(ARGV[1]) then
-    local wait = stamp + tonumber(ARGV[1]) - now
+  if stamp - now > interval then
+    return redis.error_reply('CORRUPT')
+  end
+  if (now - stamp) < interval then
+    local wait = stamp + interval - now
     if wait < 1 then wait = 1 end
     return wait
   end
@@ -163,6 +177,22 @@ def _redis_client(url: str):
     )
 
 
+def _report_degraded(*, corrupt: bool) -> None:
+    """Emit one structured, location-free event for operators.
+
+    The event is a fixed code and a coarse reason only: no query, coordinate,
+    key value or exception text reaches the log.
+    """
+    logger.warning(
+        "geocoder_budget_degraded",
+        extra={
+            "event": "geocoder_budget_degraded",
+            "reason": "corrupt" if corrupt else "unavailable",
+            "path": "/api/v1/geocode",
+        },
+    )
+
+
 async def reserve_slot(
     settings: Settings,
     *,
@@ -197,19 +227,23 @@ async def reserve_slot(
         )
         value = int(str(raw))
         if value < 0:
+            _report_degraded(corrupt=False)
             return BudgetDecision(allowed=False, retry_after_ms=interval, degraded=True)
         if value == 0:
             return BudgetDecision(allowed=True)
-        return BudgetDecision(allowed=False, retry_after_ms=max(1, value))
+        # The script already rejects an implausible future stamp, but clamp here
+        # too: a stale deployed script or a hostile Redis must not turn a
+        # refusal into an enormous Retry-After. A skewed-but-valid stamp can
+        # wait at most two intervals (one future window plus one interval).
+        return BudgetDecision(
+            allowed=False, retry_after_ms=max(1, min(value, interval * 2))
+        )
     except TimeoutError:
+        _report_degraded(corrupt=False)
         return BudgetDecision(allowed=False, retry_after_ms=interval, degraded=True)
     except Exception as error:  # noqa: BLE001 - every failure must fail closed
         corrupt = "CORRUPT" in str(error).upper()
-        if not corrupt:
-            logger.warning(
-                "geocoder budget unavailable",
-                extra={"path": "/api/v1/geocode", "reason": type(error).__name__},
-            )
+        _report_degraded(corrupt=corrupt)
         return BudgetDecision(
             allowed=False, retry_after_ms=interval, degraded=True, corrupt=corrupt
         )

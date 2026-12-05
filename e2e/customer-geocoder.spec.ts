@@ -154,16 +154,22 @@ test.describe("geocoder policy", () => {
     expect(hits.length).toBe(1);
   });
 
-  test("a degraded geocoder leaves the map usable and keeps local matches", async ({
+  test("an unavailable geocoder leaves the map usable, keeps local matches and retries", async ({
     page,
+    consoleGuard,
   }) => {
-    await page.route("**/api/geocode?q=**", (route) =>
-      route.fulfill({
-        status: 200,
+    // A 503 is the infrastructure state under test, not an accident: Chromium
+    // logs every non-2xx response as a console error.
+    consoleGuard.allow(/status of 503/);
+    const hits: string[] = [];
+    await page.route("**/api/geocode?q=**", (route) => {
+      hits.push(route.request().url());
+      void route.fulfill({
+        status: 503,
         contentType: "application/json",
-        body: JSON.stringify({ results: [], degraded: true }),
-      }),
-    );
+        body: JSON.stringify({ results: [], unavailable: true, degraded: true }),
+      });
+    });
     await openMap(page);
 
     const search = page.getByRole("textbox", { name: en["map.searchLabel"] });
@@ -177,6 +183,12 @@ test.describe("geocoder policy", () => {
     await page.getByTestId("map-search-results").getByRole("button", { name: /Kovai/ }).click();
     await expect(page.getByTestId("map-sheet")).toContainText("Kovai");
     await expect(page.getByTestId("map-canvas")).toBeVisible();
+
+    // An outage is not cached as a completed search: the next explicit submit
+    // must try again rather than silently doing nothing.
+    await search.fill("Kovai Motor Works");
+    await page.getByRole("button", { name: en["map.searchSubmit"], exact: true }).click();
+    await expect.poll(() => hits.length).toBe(2);
   });
 
   test("the location notice is shown next to search and makes no false promise", async ({

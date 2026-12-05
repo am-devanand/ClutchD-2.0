@@ -387,10 +387,12 @@ test("every geocoder request goes through the one shared budget", () => {
   // application, so two buckets would let the pair double the rate.
   assert.match(budget, /UPSTREAM_BUCKET = "upstream"/);
   assert.equal((lib.match(/bucket: UPSTREAM_BUCKET/g) ?? []).length, 2);
-  // The budget is claimed before the upstream call and a refusal is a 429,
-  // never a silent bypass.
-  assert.match(lib, /if \(!slot\.allowed\)/);
+  // The budget is claimed before the upstream call and a refusal is either a
+  // genuine 429 or an infrastructure 503 — never a silent bypass, and never an
+  // outage disguised as a short wait.
+  assert.match(lib, /budgetRefusal\(slot\)/);
   assert.match(lib, /status: 429/);
+  assert.match(lib, /status: 503/);
   assert.match(lib, /retry-after/);
   // The claim is one atomic Redis script, not a lock file: no filesystem
   // lease, no stale-lock reclaim, nothing to release.

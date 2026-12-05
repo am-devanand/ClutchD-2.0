@@ -8,6 +8,12 @@
 -- Only a missing key is first use. Any present value must be a plain,
 -- non-negative integer stamp; NaN, infinity, negative timestamps, decimals,
 -- exponents, signs, whitespace and other malformed text fail closed.
+--
+-- A stamp more than one configured interval ahead of Redis's own clock is
+-- treated as corrupt. It is structurally numeric but cannot be a real grant,
+-- and accepting it would turn a bad value into an arbitrarily long retry.
+-- A stamp within that one-interval window is tolerated for modest clock skew
+-- and yields a bounded wait (at most twice the interval).
 local last = redis.call('GET', KEYS[1])
 if last then
   if not string.match(last, '^%d+$') or #last > 16 then
@@ -17,10 +23,17 @@ if last then
   if not stamp or stamp ~= stamp or stamp == math.huge or stamp == -math.huge then
     return redis.error_reply('CORRUPT')
   end
+  local interval = tonumber(ARGV[1])
+  if not interval or interval < 1 then
+    return redis.error_reply('CORRUPT')
+  end
   local clock = redis.call('TIME')
   local now = (tonumber(clock[1]) * 1000) + math.floor(tonumber(clock[2]) / 1000)
-  if (now - stamp) < tonumber(ARGV[1]) then
-    local wait = stamp + tonumber(ARGV[1]) - now
+  if stamp - now > interval then
+    return redis.error_reply('CORRUPT')
+  end
+  if (now - stamp) < interval then
+    local wait = stamp + interval - now
     if wait < 1 then wait = 1 end
     return wait
   end

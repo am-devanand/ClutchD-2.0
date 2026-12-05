@@ -107,6 +107,25 @@ test("the late-capture copy never promises an automatic refund", () => {
   assert.ok(ta["booking.pay.lateCaptureBody"].includes("தானாக"));
 });
 
+test("geocoder failure copy separates a real wait from an outage", () => {
+  const limited = "map.searchLimited" as const;
+  const unavailable = "map.searchUnavailable" as const;
+
+  for (const key of [limited, unavailable]) {
+    assert.ok(en[key].trim().length > 0, `${key} is empty in English`);
+    assert.ok(ta[key].trim().length > 0, `${key} is empty in Tamil`);
+    assert.notEqual(ta[key], en[key], `${key} is still English in Tamil`);
+    assert.match(ta[key], /[\u0B80-\u0BFF]/u, `${key} lacks Tamil script`);
+  }
+
+  // A genuine rate limit names the wait; an outage must not pretend a short
+  // pause fixes it.
+  assert.match(en[limited], /\{seconds\}/);
+  assert.match(ta[limited], /\{seconds\}/);
+  assert.doesNotMatch(en[unavailable], /\{seconds\}/);
+  assert.notEqual(en[limited], en[unavailable]);
+});
+
 test("the password maximum is localised and matches the API limit", () => {
   assert.match(en["auth.error.passwordMax"], /128/);
   assert.match(ta["auth.error.passwordMax"], /128/);

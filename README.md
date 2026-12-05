@@ -98,6 +98,29 @@ GitHub Actions runs the same suite in an isolated `e2e` job with Node 22,
 no API process, credentials or Razorpay access, and a failure blocks the check;
 the HTML report and failure traces upload only when the job fails.
 
+### Updating the visual checkpoints
+
+The 12 committed screenshots in `e2e/customer-visual.spec.ts-snapshots/` are
+font-sensitive. DejaVu Sans and Noto Sans have different glyph metrics, so an
+update made on an arbitrary host produces baselines that CI cannot match.
+
+Update them only through the pinned official image:
+
+```bash
+npm run test:e2e:update
+```
+
+The script reads the exact `@playwright/test` version from `package-lock.json`,
+runs `mcr.microsoft.com/playwright:v<version>-noble`, installs dependencies and
+regenerates the snapshots inside that environment. It fails with a clear error
+when Docker is unavailable or when it is invoked from an unpinned Playwright
+install; it never silently writes host-font snapshots. Normal
+`npm run test:e2e` remains a host command — only the baselines are pinned.
+
+The Playwright image tag must match the lockfile exactly. When the dependency is
+upgraded, update the image by running the script again; a mismatch is reported
+rather than guessed.
+
 ## Money and pricing
 
 - All money crossing the API is integer paise (`₹1 = 100 paise`).
@@ -134,6 +157,13 @@ docker compose -f infra/docker-compose.yml up --build -d
 Production requires `APP_ENV=production`, a 48+ character `JWT_SECRET`,
 `PAYMENT_GATEWAY=razorpay` with real keys, `COOKIE_SECURE=true`, and
 `AUTH_DEBUG_CODES=false`. The API refuses to boot otherwise.
+
+The geocoder's shared Redis budget has its own operational runbook:
+[`docs/GEOCODER-OPERATIONS.md`](docs/GEOCODER-OPERATIONS.md). It covers the exact
+key, fail-closed behaviour, safe inspection and repair, persistence/eviction,
+and the structured log events to alert on. Both web and API must reach the same
+Redis with an eviction policy that cannot drop
+`clutchd:geocoder:budget:upstream`.
 
 Alternative: `infra/systemd/` contains hardened units for a VM install.
 

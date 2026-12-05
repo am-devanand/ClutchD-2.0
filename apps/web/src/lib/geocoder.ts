@@ -32,7 +32,12 @@
  */
 
 import { type NextRequest, NextResponse } from "next/server";
-import { policyInterval, reserveSlot, UPSTREAM_BUCKET } from "@/lib/geocoder-budget";
+import {
+  budgetRefusal,
+  policyInterval,
+  reserveSlot,
+  UPSTREAM_BUCKET,
+} from "@/lib/geocoder-budget";
 
 export const runtime = "nodejs";
 export const revalidate = 0;
@@ -181,12 +186,24 @@ async function search(params: URLSearchParams): Promise<NextResponse> {
     // the endpoint, so a reverse lookup and a search must not each get a slot.
     bucket: UPSTREAM_BUCKET,
   });
-  if (!slot.allowed) {
+  const refusal = budgetRefusal(slot);
+  if (refusal === "unavailable") {
+    // Redis is unreachable or its stored stamp is corrupt. This is not a
+    // one-second rate limit; say so honestly and keep local matches working.
+    return payload(
+      { results: [], unavailable: true, degraded: true },
+      { status: 503, headers: { "cache-control": "no-store" } },
+    );
+  }
+  if (refusal === "limited") {
     return payload(
       { results: [], limited: true, retryAfterMs: slot.retryAfterMs },
       {
         status: 429,
-        headers: { "retry-after": String(Math.max(1, Math.ceil(slot.retryAfterMs / 1000))) },
+        headers: {
+          "cache-control": "no-store",
+          "retry-after": String(Math.max(1, Math.ceil(slot.retryAfterMs / 1000))),
+        },
       },
     );
   }
@@ -261,12 +278,22 @@ async function reverse(lat: number, lon: number): Promise<NextResponse> {
     minIntervalMs: minIntervalMs(),
     bucket: UPSTREAM_BUCKET,
   });
-  if (!slot.allowed) {
+  const refusal = budgetRefusal(slot);
+  if (refusal === "unavailable") {
+    return payload(
+      { address: null, unavailable: true, degraded: true },
+      { status: 503, headers: { "cache-control": "no-store" } },
+    );
+  }
+  if (refusal === "limited") {
     return payload(
       { address: null, limited: true, retryAfterMs: slot.retryAfterMs },
       {
         status: 429,
-        headers: { "retry-after": String(Math.max(1, Math.ceil(slot.retryAfterMs / 1000))) },
+        headers: {
+          "cache-control": "no-store",
+          "retry-after": String(Math.max(1, Math.ceil(slot.retryAfterMs / 1000))),
+        },
       },
     );
   }

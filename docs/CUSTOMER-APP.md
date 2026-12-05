@@ -183,10 +183,24 @@ Details:
   There is deliberately no local-timer or lock-file fallback. If
   `GEOCODER_REDIS_URL` is unset, the Redis call fails, or the stored value is
   unreadable, the result is a refusal carrying `degraded: true` — a limiter that
-  cannot see the shared budget must not invent one. A refused request gets `429`
-  with `retry-after` and a `{ limited: true, retryAfterMs }` body; it is never
-  queued and never silently allowed. `GEOCODER_MIN_INTERVAL_MS` is floored at
-  1000 in both tiers, so no deployment can configure its way under the policy.
+  cannot see the shared budget must not invent one. The transport now keeps the
+  two refusals distinct:
+
+  - a **genuine rate limit** is `429` with `retry-after` and a
+    `{ limited: true, retryAfterMs }` body;
+  - an **unavailable or corrupt budget** is `503` with a
+    `{ unavailable: true, degraded: true }` body and no `retry-after`, because a
+    Redis outage is not a one-second wait. The customer sees the localised
+    `map.searchUnavailable` message while local provider matches and the map
+    keep working.
+
+  Neither is ever queued or silently allowed. The stored stamp is Redis's own
+  clock. A stamp more than one configured interval in the future is rejected as
+  `CORRUPT` instead of becoming an enormous retry, and both tiers clamp any
+  returned wait to two intervals as defence in depth. `GEOCODER_MIN_INTERVAL_MS`
+  is floored at 1000 in both tiers, so no deployment can configure its way under
+  the policy. The operator runbook is
+  [GEOCODER-OPERATIONS.md](GEOCODER-OPERATIONS.md).
 
   The cross-language guarantee is tested under real contention, not with mocks:
   `apps/api/tests/test_geocoder_budget_cross_language.py` starts genuine

@@ -274,7 +274,9 @@ export function MapSheet({
         // 429 is a policy refusal with a usable body, not a crash.
         const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
         const outcome = interpretSearchResponse(body, local);
-        lastSearched.current = q;
+        // A degraded/unavailable answer is not a successful search: leaving it
+        // as "last searched" would suppress the retry that recovers the map.
+        if (outcome.status !== "degraded") lastSearched.current = q;
         lastStatus.current = outcome.status;
         retryAfter.current = outcome.retryAfterSeconds;
         setResults(outcome.places);
