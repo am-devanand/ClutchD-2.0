@@ -219,8 +219,9 @@ Details:
 - **States.** Loading skeletons on the sheet, a permission-denied panel, an
   empty-area panel, and an error panel with retry. No silent failure.
 
-**Screenshots.** The expanded map, the permission-denied state and all eight
-screens are captured by `e2e/customer-visual.spec.ts` and committed under
+**Screenshots.** Twelve checkpoints — eight screens, the expanded map, the
+permission-denied state, and home at 430 / 820 px — are captured by
+`e2e/customer-visual.spec.ts` and committed under
 `e2e/customer-visual.spec.ts-snapshots/`. They are real browser captures with
 fixture data. Tiles in a capture are a neutral grey placeholder (the network is
 stubbed in CI), so the image shows the map *chrome* faithfully but not the
