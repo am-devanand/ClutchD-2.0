@@ -94,7 +94,10 @@ test.describe("customer app visual checkpoints", () => {
     await page.goto("/dashboard");
     await page.getByRole("button", { name: /expand map/i }).first().click();
     await expect(page.getByTestId("map-sheet")).toBeVisible();
-    // Tiles are stubbed to a 1×1 PNG; the markers and sheet are the assertion.
+    // The sheet slides in and the search field holds focus; wait for both, or
+    // the checkpoint catches a focus ring or a half-open sheet.
+    await settle(page);
+    await page.locator("#map-search").blur();
     await settle(page);
     await expect(page).toHaveScreenshot("map-expanded-390.png", SNAPSHOT);
   });

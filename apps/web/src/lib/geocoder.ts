@@ -11,9 +11,11 @@
  *    per keystroke. The client enforces this too (a Search button / Enter), and
  *    this layer refuses to be used as an autocomplete backend by rejecting
  *    single-character queries and by refusing requests flagged as partial.
- * 2. **One per second, globally.** The shared gate in `geocoder-gate.ts` is
- *    consulted before every upstream call; if the budget is exhausted the
- *    request is refused with `retryAfterMs`, not queued.
+ * 2. **One per second, application-wide.** The shared Redis budget in
+ *    `geocoder-budget.ts` is claimed before every upstream call; if the budget
+ *    is exhausted the request is refused with `retryAfterMs`, not queued. The
+ *    same key and the same Lua script serve the FastAPI tier, so the two
+ *    cannot each spend their own second.
  * 3. **Cache before gate.** A repeated query is served from the 60-second cache
  *    and never touches the gate or the upstream. Cache hits are therefore not
  *    rate-limited — they cost Nominatim nothing.
@@ -30,7 +32,7 @@
  */
 
 import { type NextRequest, NextResponse } from "next/server";
-import { DEFAULT_MIN_INTERVAL_MS, reserveUpstreamSlot } from "@/lib/geocoder-gate";
+import { policyInterval, reserveSlot, UPSTREAM_BUCKET } from "@/lib/geocoder-budget";
 
 export const runtime = "nodejs";
 export const revalidate = 0;
@@ -104,19 +106,20 @@ function writeCache(map: Map<string, CacheEntry>, key: string, body: unknown): v
 }
 
 /**
- * The single rate-limit bucket every outbound geocoder call shares.
+ * The shared budget's connection string.
  *
- * Nominatim's policy is one request per second for the whole application, so
- * search and reverse are the same budget — not two. Separate buckets would let
- * a search and a reverse lookup fire 100 ms apart and quietly double the rate.
+ * `GEOCODER_REDIS_URL` wins so a deployment can point geocoding at a separate
+ * Redis, but the default is the application's own `REDIS_URL` — the same
+ * instance the API uses for its limiter, which docker-compose already provides
+ * to both tiers. An empty value means no shared budget is configured, and the
+ * proxy then refuses to call out rather than falling back to a per-process
+ * timer.
  */
-const UPSTREAM_BUCKET = "upstream";
+const budgetUrl = (): string =>
+  (process.env.GEOCODER_REDIS_URL ?? process.env.REDIS_URL ?? "").trim();
 
-const gateDir = (): string => process.env.GEOCODER_GATE_DIR ?? "/var/lib/clutchd";
-const minIntervalMs = (): number => {
-  const raw = Number(process.env.GEOCODER_MIN_INTERVAL_MS);
-  return Number.isFinite(raw) && raw >= 1_000 ? raw : DEFAULT_MIN_INTERVAL_MS;
-};
+/** `GEOCODER_MIN_INTERVAL_MS`, clamped to the provider's policy floor. */
+const minIntervalMs = (): number => policyInterval(process.env.GEOCODER_MIN_INTERVAL_MS);
 
 const SERVICE_AREA = { minLat: 10.7, maxLat: 11.4, minLon: 76.5, maxLon: 77.4 };
 
@@ -171,12 +174,12 @@ async function search(params: URLSearchParams): Promise<NextResponse> {
     return payload({ results: [], notConfigured: true, degraded: true });
   }
 
-  const slot = await reserveUpstreamSlot({
-    dir: gateDir(),
+  const slot = await reserveSlot({
+    url: budgetUrl(),
     minIntervalMs: minIntervalMs(),
     // One bucket for both endpoints: the provider meters the application, not
     // the endpoint, so a reverse lookup and a search must not each get a slot.
-    key: UPSTREAM_BUCKET,
+    bucket: UPSTREAM_BUCKET,
   });
   if (!slot.allowed) {
     return payload(
@@ -253,10 +256,10 @@ async function reverse(lat: number, lon: number): Promise<NextResponse> {
     return payload({ address: null, notConfigured: true, degraded: true });
   }
 
-  const slot = await reserveUpstreamSlot({
-    dir: gateDir(),
+  const slot = await reserveSlot({
+    url: budgetUrl(),
     minIntervalMs: minIntervalMs(),
-    key: UPSTREAM_BUCKET,
+    bucket: UPSTREAM_BUCKET,
   });
   if (!slot.allowed) {
     return payload(

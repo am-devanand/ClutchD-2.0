@@ -150,6 +150,16 @@ function ServiceScreen() {
       setSubmitError(t("service.error.schedule"));
       return;
     }
+    // The address and the coordinates must describe one confirmed point. While
+    // a lookup is in flight the label belongs to the previous pin, so a booking
+    // created now would carry the wrong place; after a failed lookup with no
+    // label at all there is nothing to send. Both refuse, in the customer's
+    // language, instead of posting a placeholder or a mismatched pair.
+    const readiness = shell.readiness;
+    if (!readiness.ready) {
+      setSubmitError(t(readiness.reason));
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -158,9 +168,12 @@ function ServiceScreen() {
         issue_tag: issueTag || null,
         service_id: serviceId || null,
         description: description.trim() || null,
-        lat: shell.location.lat,
-        lon: shell.location.lon,
-        address: shell.location.address?.trim() || null,
+        // Read from the same snapshot the guard above validated: `readiness`
+        // carries the location it approved, so the coordinates and the address
+        // cannot drift apart between the check and the request.
+        lat: readiness.location.lat,
+        lon: readiness.location.lon,
+        address: readiness.location.address?.trim() || null,
         scheduled_at:
           scheduleMode === "later" && scheduledAt
             ? new Date(scheduledAt).toISOString()
@@ -380,12 +393,15 @@ function ServiceScreen() {
             <button
               type="button"
               onClick={shell.openMap}
+              data-testid="service-location"
               className="mt-2.5 flex w-full items-center gap-2 rounded-2xl border border-line/80 bg-white/60 px-3 py-2.5 text-left"
             >
               <PinIcon className="size-4 shrink-0 text-electric" />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[12.5px] font-semibold text-ink">
-                  {shell.location.address || t("map.chooseLocation")}
+                  {shell.location.status === "resolving"
+                    ? t("map.locatingAddress")
+                    : shell.location.address || t("map.chooseLocation")}
                 </span>
                 <span className="metric block text-[10.5px] text-ink-faint">
                   {shell.location.lat.toFixed(4)}, {shell.location.lon.toFixed(4)}
@@ -455,7 +471,11 @@ function ServiceScreen() {
               />
               <SummaryRow
                 label={t("service.review.location")}
-                value={shell.location.address || t("map.chooseLocation")}
+                value={
+                  shell.location.status === "resolving"
+                    ? t("map.locatingAddress")
+                    : shell.location.address || t("map.chooseLocation")
+                }
               />
               <SummaryRow
                 label={t("service.step.details")}
@@ -504,10 +524,15 @@ function ServiceScreen() {
             size="md"
             className="flex-1"
             onClick={() => void submit()}
+            data-testid="service-submit"
             loading={submitting}
-            disabled={!vehicleId || shell.vehicles?.length === 0}
+            disabled={!vehicleId || shell.vehicles?.length === 0 || !shell.readiness.ready}
           >
-            {submitting ? t("service.submitting") : t("service.submit")}
+            {submitting
+              ? t("service.submitting")
+              : shell.readiness.ready
+                ? t("service.submit")
+                : t(shell.readiness.reason)}
             <ArrowIcon className="size-4" />
           </Button>
         ) : (

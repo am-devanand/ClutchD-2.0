@@ -17,6 +17,16 @@ export async function grantLocation(page: Page, coords = COIMBATORE): Promise<vo
   await page.context().setGeolocation(coords);
 }
 
+/** Watch the browser console and every same-origin API request, for diagnosis. */
+export async function tracePage(page: Page, sink: string[]): Promise<void> {
+  page.on("console", (message) => sink.push(`[${message.type()}] ${message.text()}`));
+  page.on("pageerror", (error) => sink.push(`[pageerror] ${error.message}`));
+  page.on("request", (request) => {
+    const url = request.url();
+    if (url.includes("/api/")) sink.push(`[req] ${request.method()} ${url}`);
+  });
+}
+
 /**
  * Deterministic denial. `clearPermissions` only means "not yet", which still
  * shows the browser prompt; overriding the API returns PERMISSION_DENIED.
@@ -165,4 +175,134 @@ export async function swipe(
     touchPoints: [],
   });
   await client.detach();
+}
+
+/**
+ * Move the map pin by panning the map.
+ *
+ * A customer moves the pin by dragging the map, so the test does a real touch
+ * drag through the DevTools protocol (the same path as `swipe`). Leaflet's own
+ * pan machinery then emits `moveend`, which is what the app listens to — a
+ * synthetic call into a callback would prove nothing about the wiring.
+ *
+ * The drag starts above the sheet and away from the search bar, and ends far
+ * enough to change the centre by roughly 500 m at this zoom.
+ */
+export async function panMap(page: Page, delta = { x: -140, y: -110 }): Promise<void> {
+  // Wait for the engine to exist first: the overlay animates open, so a caller
+  // that has only awaited visibility can still catch Leaflet before mount.
+  await page.locator(".leaflet-container").first().waitFor({ state: "visible" });
+  const box = (await page.locator(".leaflet-container").first().boundingBox())!;
+  const from = { x: box.x + box.width / 2, y: box.y + box.height * 0.34 };
+  await swipe(page, from, { x: from.x + delta.x, y: from.y + delta.y }, 10);
+  await page.waitForTimeout(400);
+}
+
+/** Read the confirmed address label the map sheet is showing. */
+export async function confirmedAddress(page: Page): Promise<string> {
+  return (await page.getByTestId("map-address").innerText()).trim();
+}
+
+/** A reverse geocoder whose responses are resolved by the test, in any order. */
+export interface DeferredReverse {
+  /** Coordinates seen so far, in arrival order. */
+  seen: Array<{ lat: string; lon: string }>;
+  /** Resolve the request for these coordinates with this address. */
+  resolve: (lat: string, lon: string, address: string) => void;
+  /** Resolve the oldest unanswered request. */
+  resolveOldest: (address: string) => void;
+  /** Number of requests still unanswered. */
+  pending: () => number;
+}
+
+/**
+ * Intercept `GET /api/geocode?lat=&lon=` and hold every response open.
+ *
+ * Out-of-order resolution is the interesting case — two lookups, the newer
+ * answering first — and it cannot be produced with a route handler that replies
+ * immediately. Search requests are answered separately so a test can use both.
+ */
+export async function deferReverseGeocode(
+  page: Page,
+  options: { holdFirst?: boolean } = {},
+): Promise<DeferredReverse> {
+  const queue: Array<{ lat: string; lon: string; route: import("@playwright/test").Route }> = [];
+  const seen: Array<{ lat: string; lon: string }> = [];
+
+  await page.route("**/api/geocode?lat=**", async (route) => {
+    const url = new URL(route.request().url());
+    const lat = url.searchParams.get("lat") ?? "";
+    const lon = url.searchParams.get("lon") ?? "";
+    seen.push({ lat, lon });
+    if (!options.holdFirst || seen.length > 1) {
+      queue.push({ lat, lon, route });
+    } else {
+      // The first lookup (the silent GPS fix on load) answers normally so the
+      // app is in a usable state before the test starts moving the pin.
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ address: "Cross Cut Road, Ram Nagar, Coimbatore" }),
+      });
+    }
+  });
+
+  const answer = (entry: { lat: string; lon: string; route: import("@playwright/test").Route }, address: string) => {
+    void entry.route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ address }),
+    });
+  };
+
+  return {
+    seen,
+    resolve: (lat, lon, address) => {
+      const index = queue.findIndex((entry) => entry.lat === lat && entry.lon === lon);
+      if (index < 0) throw new Error(`no pending reverse request for ${lat},${lon}`);
+      const [entry] = queue.splice(index, 1);
+      answer(entry!, address);
+    },
+    resolveOldest: (address) => {
+      const entry = queue.shift();
+      if (!entry) throw new Error("no pending reverse request");
+      answer(entry, address);
+    },
+    pending: () => queue.length,
+  };
+}
+
+/**
+ * Count the requests the page makes to the booking endpoint and answer them
+ * with a created booking, so a test can assert on the exact POST body.
+ */
+export async function recordBookingPost(page: Page): Promise<Array<Record<string, unknown>>> {
+  const bodies: Array<Record<string, unknown>> = [];
+  await page.route("**/api/v1/bookings", async (route) => {
+    const request = route.request();
+    if (request.method() !== "POST") return route.fallback();
+    bodies.push(JSON.parse(request.postData() ?? "{}") as Record<string, unknown>);
+    await route.fulfill({
+      status: 201,
+      contentType: "application/json",
+      body: JSON.stringify({
+        id: "11111111-1111-4111-8111-111111111111",
+        customer_id: "66666666-6666-4666-8666-666666666666",
+        vehicle_id: "88888888-8888-4888-8888-888888888888",
+        provider_id: null,
+        status: "searching",
+        issue_tag: "brake_issue",
+        service_id: null,
+        description: null,
+        lat: 11.0168,
+        lon: 76.9558,
+        address: null,
+        scheduled_at: null,
+        total_paise: 118000,
+        created_at: "2026-12-01T09:30:00Z",
+        updated_at: "2026-12-01T09:30:00Z",
+      }),
+    });
+  });
+  return bodies;
 }

@@ -788,6 +788,9 @@ export const en = {
     "Nothing here is anonymised by passing through ClutchD: the provider still receives the query. You can type the address yourself instead of using search, and you can deny location access and pick a spot on the map.",
   "map.privacyNote":
     "Place search sends the text you type, and labelling your GPS pin sends those coordinates, to a map data provider outside ClutchD. Proxying keeps the request same-origin; it does not anonymise it.",
+  "map.addressRetry": "Try again",
+  "map.locationResolving": "Finding the address for this pin…",
+  "map.locationNeeded": "Set a service location first.",
   "map.approxAddress": "Approximate pin in {city}",
   "map.gpsIdle": "GPS off",
   "map.permissionDenied": "Location permission was denied. Drag the pin or search instead.",

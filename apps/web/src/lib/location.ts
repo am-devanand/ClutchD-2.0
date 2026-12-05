@@ -5,9 +5,11 @@
  * "where is the customer, and what did they pick?". Keeping it here means the
  * map is the single source of truth and no screen silently invents a point.
  *
- * Nothing is cached or persisted: a fresh permission result always wins, and a
- * denied permission falls back to the configured city centre so the app stays
- * usable rather than blocking the customer.
+ * Nothing here is cached or persisted: a fresh permission result always wins,
+ * and a denied permission falls back to the configured city centre so the app
+ * stays usable rather than blocking the customer. Remembering a *confirmed*
+ * point for the session belongs to `lib/service-location.tsx`, not to these
+ * helpers.
  */
 
 import { DEFAULT_CITY, DEFAULT_LAT, DEFAULT_LON } from "./config.ts";
@@ -17,18 +19,17 @@ export interface Coords {
   lon: number;
 }
 
-export interface ServiceLocation extends Coords {
-  /** Human label for the point, e.g. "RS Puram, Coimbatore". */
-  address: string | null;
-  /** True when the point came from the device GPS rather than a manual pick. */
-  fromDevice: boolean;
-}
-
-export const DEFAULT_LOCATION: ServiceLocation = {
+/**
+ * The default service point: the configured city centre.
+ *
+ * The *confirmed* location — with its address, provenance and resolution state
+ * — is `ServiceLocation` in `lib/service-location.tsx`, which is mounted above
+ * the router so it survives navigation. This file stays the pure, dependency
+ * free half (coordinates, geolocation, formatting) that unit tests import.
+ */
+export const DEFAULT_LOCATION: Coords = {
   lat: DEFAULT_LAT,
   lon: DEFAULT_LON,
-  address: DEFAULT_CITY,
-  fromDevice: false,
 };
 
 export type GeolocationState =

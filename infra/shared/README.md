@@ -6,13 +6,13 @@ either process's memory.
 
 Each file is documented at its use site:
 
-- `geocoder-tokens/` — the cross-process lease that keeps outbound geocoder
-  traffic inside the configured budget. Read and written by both the Next.js
-  server (`apps/web/src/lib/geocoder-gate.ts`) and the FastAPI process
-  (`apps/api/app/core/geocoding.py`), which share one bucket so search and
-  reverse cannot each spend their own second. In compose this path is the
-  `geocoder-gate` volume mounted into `web` and `api`; `GEOCODER_GATE_DIR`
-  points at it.
+- The geocoder budget now lives in **Redis**, not on a shared filesystem: one
+  key (`clutchd:geocoder:budget:upstream`) is reserved atomically by
+  `scripts/geocoder-budget.lua`, executed by both the Next.js server
+  (`apps/web/src/lib/geocoder-budget.ts`) and the FastAPI process
+  (`apps/api/app/core/geocoder_budget.py`). Search and reverse share the bucket,
+  so they cannot each spend their own second. `GEOCODER_REDIS_URL` points at the
+  instance. Nothing in this directory is needed for it any more.
 
 Rules for anything added here:
 

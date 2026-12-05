@@ -116,6 +116,26 @@ Details:
 - **Swipe detection** uses Pointer Events with `touch-action: none` on the drag
   surfaces, an 8 px movement threshold before the gesture is claimed, a 56 px
   commit distance and a velocity escape hatch. A short drag does not navigate.
+- **One location, for the whole session.** The confirmed point is owned by
+  `apps/web/src/lib/service-location.tsx`, mounted **above** the router in
+  `app/layout.tsx`. Every customer screen — Home, Service, Schedule, Vehicles,
+  History, Account, Providers — reads the same value, so navigating never resets
+  it, and the header, the map, the wizard and the posted booking all describe
+  one place. A direct deep link has no prior selection, so the provider starts
+  from the configured city and the page renders normally. The point is also
+  written to `sessionStorage` (`clutchd_service_location`, codec in
+  `service-location-storage.ts`) so a phone reload mid-booking does not lose it;
+  a malformed or unknown entry is ignored rather than trusted.
+- **Address and coordinates always describe the same point.** Moving the pin
+  drops the previous label and marks the point `resolving`; a search result is
+  applied with its own label in one step; a typed landmark is `manual` and
+  belongs to the coordinates it was typed for. Every reverse lookup carries a
+  request id, so two lookups that answer out of order can never leave an older
+  answer on a newer pin. The wizard refuses to submit while the pair is
+  inconsistent (button disabled, label is the localised reason) and posts the
+  exact snapshot it validated — never "Finding your address…", never old
+  coordinates with a new address. A failed lookup is submittable only under the
+  honest `map.approxAddress` label, with a retry beside it.
 - **Current location.** A GPS control recentres on the device and drops a
   pulsing "you are here" dot. Permission-denied, timeout and unsupported states
   each render an honest message plus a retry, and the map falls back to the
@@ -151,22 +171,28 @@ Details:
   200 entries per direction), so a repeated query costs the provider nothing.
   Anything that does reach the gate shares a single bucket: the provider meters
   the *application*, not the endpoint, so search and reverse are one budget, not
-  two. The gate is a lease file, not an in-memory timer —
-  `apps/web/src/lib/geocoder-gate.ts` and `apps/api/app/core/geocoding.py` read
-  and write the same `<GEOCODER_GATE_DIR>/geocoder-<bucket>.stamp` under an
-  `O_EXCL` lock, so two web workers, or the web tier and the API, cannot each
-  spend a separate second. A refused request gets `429` with `retry-after` and a
-  `{ limited: true, retryAfterMs }` body; it is never queued and never silently
-  allowed. `GEOCODER_MIN_INTERVAL_MS` is floored at 1000 in both tiers, so no
-  deployment can configure its way under the policy.
+  two. The reservation is **atomic** and lives in the Redis instance the stack
+  already runs for caching — one Lua script, executed with `EVAL`, in
+  `scripts/geocoder-budget.lua`, which
+  `apps/web/src/lib/geocoder-budget.ts` and
+  `apps/api/app/core/geocoder_budget.py` both drive. The script compares the
+  stored timestamp and writes the new one in the same round trip, so two web
+  workers, or the web tier and the API, cannot each spend a separate second, and
+  no process can read a stale value and then overwrite a newer reservation.
 
-  Honest limits of that design: it is cross-*process*, not distributed
-  consensus. It is sound on a POSIX filesystem shared by containers on one host
-  (the compose file mounts one `geocoder-gate` volume into `web` and `api`). On
-  storage that does not honour `O_EXCL`, or across hosts with unsynchronised
-  clocks, it degrades to "approximately one per second". Every read failure
-  **fails closed** — a gate that cannot be read refuses traffic rather than
-  quietly stopping the limit. If you need a hard guarantee across hosts, run a
+  There is deliberately no local-timer or lock-file fallback. If
+  `GEOCODER_REDIS_URL` is unset, the Redis call fails, or the stored value is
+  unreadable, the result is a refusal carrying `degraded: true` — a limiter that
+  cannot see the shared budget must not invent one. A refused request gets `429`
+  with `retry-after` and a `{ limited: true, retryAfterMs }` body; it is never
+  queued and never silently allowed. `GEOCODER_MIN_INTERVAL_MS` is floored at
+  1000 in both tiers, so no deployment can configure its way under the policy.
+
+  The cross-language guarantee is tested under real contention, not with mocks:
+  `apps/api/tests/test_geocoder_budget_cross_language.py` starts genuine
+  Node and Python workers against one Redis and asserts that a burst of
+  concurrent reservations from both runtimes is spaced by the interval. If you
+  need a hard guarantee that survives Redis itself being replaced, run a
   self-hosted geocoder (below) rather than stretching this one.
 
   **The contact value is not invented.** Nominatim requires a User-Agent that

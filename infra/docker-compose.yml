@@ -70,15 +70,15 @@ services:
       SYNC_DATABASE_URL: postgresql://${POSTGRES_USER:-clutchd}:${POSTGRES_PASSWORD:-clutchd}@db:5432/${POSTGRES_DB:-clutchd}
       REDIS_URL: redis://redis:6379/0
       # Geocoder: the API serves /api/v1/geocode for deployments that route
-      # /api/* here. It shares one outbound budget with the web tier through
-      # the geocoder-gate volume below. Empty URLs = this tier does not geocode.
+      # /api/* here. It shares one outbound budget with the web tier by claiming
+      # the same Redis key with the same atomic script, so `redis` above is the
+      # one thing both tiers must reach. Empty URLs = this tier does not geocode.
       GEOCODER_UPSTREAM: ${GEOCODER_UPSTREAM:-}
       GEOCODER_REVERSE_UPSTREAM: ${GEOCODER_REVERSE_UPSTREAM:-}
       GEOCODER_USER_AGENT: ${GEOCODER_USER_AGENT:-}
       GEOCODER_CONTACT_URL: ${GEOCODER_CONTACT_URL:-}
-      GEOCODER_GATE_DIR: /var/lib/clutchd/geocoder-tokens
-    volumes:
-      - geocoder-gate:/var/lib/clutchd/geocoder-tokens
+      GEOCODER_REDIS_URL: redis://redis:6379/0
+      GEOCODER_MIN_INTERVAL_MS: ${GEOCODER_MIN_INTERVAL_MS:-1000}
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -106,6 +106,8 @@ services:
     depends_on:
       api:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
       NODE_ENV: production
       PORT: "3000"
@@ -116,14 +118,17 @@ services:
       GEOCODER_REVERSE_UPSTREAM: ${GEOCODER_REVERSE_UPSTREAM:-https://nominatim.openstreetmap.org/reverse}
       GEOCODER_USER_AGENT: ${GEOCODER_USER_AGENT:-}
       GEOCODER_CONTACT_URL: ${GEOCODER_CONTACT_URL:-}
-      GEOCODER_GATE_DIR: /var/lib/clutchd/geocoder-tokens
+      # The shared budget. Both tiers claim `clutchd:geocoder:budget:upstream`
+      # with one atomic Lua script, so the one-request-per-second rule is an
+      # application budget rather than a per-process timer that multiplies with
+      # workers. Without a reachable Redis the proxy refuses to call out.
+      REDIS_URL: redis://redis:6379/0
+      GEOCODER_REDIS_URL: redis://redis:6379/0
       GEOCODER_MIN_INTERVAL_MS: ${GEOCODER_MIN_INTERVAL_MS:-1000}
       MAP_TILE_UPSTREAM: ${MAP_TILE_UPSTREAM:-https://tile.openstreetmap.org}
-    volumes:
-      # One lease directory mounted into both containers: this is what makes
-      # the one-request-per-second rule an application budget instead of a
-      # per-process timer that doubles under load.
-      - geocoder-gate:/var/lib/clutchd/geocoder-tokens
+    depends_on:
+      redis:
+        condition: service_healthy
 
   caddy:
     image: caddy:2-alpine
@@ -142,7 +147,6 @@ services:
       - api
 
 volumes:
-  geocoder-gate:
   pgdata:
   redisdata:
   caddydata:

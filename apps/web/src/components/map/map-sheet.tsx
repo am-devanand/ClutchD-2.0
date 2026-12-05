@@ -67,7 +67,21 @@ export interface MapSheetProps {
 
   service: Coords;
   address: string;
+  /**
+   * How well `address` describes `service`. `resolving` means a lookup is in
+   * flight and the label is stale by definition, so the sheet says so instead
+   * of printing a label that belongs to the previous pin.
+   */
+  addressStatus?: "resolved" | "manual" | "approximate" | "resolving";
   onAddressChange: (address: string) => void;
+  /** Retry a lookup that failed; the pin itself is still valid. */
+  onRetryAddress?: () => void;
+  /**
+   * A suggestion was chosen. Coordinates and label are applied atomically by
+   * the location store, so a suggestion can never end up paired with a
+   * different pin or an older reverse-geocoded address.
+   */
+  onPlaceSelect?: (place: { lat: number; lon: number; label: string }) => void;
 
   device: Coords | null;
   locationState: GeolocationState;
@@ -100,6 +114,9 @@ export function MapSheet({
   service,
   address,
   onAddressChange,
+  addressStatus = "resolved",
+  onRetryAddress,
+  onPlaceSelect,
   device,
   locationState,
   onLocate,
@@ -283,8 +300,23 @@ export function MapSheet({
   );
 
   function chooseResult(result: PlaceResult) {
-    onCenterChange({ lat: result.lat, lon: result.lon });
-    onAddressChange(result.label.split(",").slice(0, 3).join(", "));
+    // The geocoder's display name is comma separated with spaces after the
+    // separators; trim each part so the label never carries a double space.
+    const label = result.label
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .slice(0, 3)
+      .join(", ");
+    // Coordinates and their label must be applied as one step. Calling the
+    // pin-move callback first would start a reverse lookup for the new point
+    // whose answer would then overwrite the label the customer just chose.
+    if (onPlaceSelect) {
+      onPlaceSelect({ lat: result.lat, lon: result.lon, label });
+    } else {
+      onCenterChange({ lat: result.lat, lon: result.lon });
+      onAddressChange(label);
+    }
     setQuery("");
     setResults([]);
     setEditingAddress(false);
@@ -353,7 +385,9 @@ export function MapSheet({
       devicePoint={device}
       providers={providers}
       interactive={expanded}
-      onCenterChange={onCenterChange}
+      // The preview is a non-interactive card: it cannot be panned, so its
+      // layout and recentring must never move the customer's confirmed point.
+      onCenterChange={expanded ? onCenterChange : undefined}
       onProviderSelect={(provider) => onProviderSelect?.(provider)}
       className={expanded ? "" : "pointer-events-none"}
     />
@@ -637,14 +671,37 @@ export function MapSheet({
                 <button
                   type="button"
                   onClick={() => setEditingAddress(true)}
-                  className="mt-0.5 block max-w-full truncate text-left text-[15px] font-semibold text-ink underline-offset-4 hover:underline"
+                  className="mt-0.5 flex w-full min-w-0 items-center text-left text-[15px] font-semibold text-ink underline-offset-4 hover:underline"
+                  data-testid="map-address"
+                  data-address-status={addressStatus}
                 >
-                  {address || t("map.chooseLocation")}
+                  {/* The row must truncate, not widen: a resolved street
+                      address is longer than a 360 px phone and used to push
+                      past the card edge. */}
+                  <span className="min-w-0 truncate">
+                    {addressStatus === "resolving"
+                      ? t("map.locatingAddress")
+                      : address || t("map.chooseLocation")}
+                  </span>
                 </button>
               )}
               <p className="metric mt-0.5 text-[11px] text-ink-faint">
                 {coordLabel(service)}
               </p>
+              {/* An approximate label is an honest one, but it is worth saying
+                  out loud so the customer can add a landmark before booking. */}
+              {addressStatus === "approximate" && onRetryAddress ? (
+                <button
+                  type="button"
+                  onClick={onRetryAddress}
+                  data-testid="map-address-retry"
+                  // A 36 px tall target: this is a real action on a phone, not
+                  // a footnote, and it sits next to the address it repairs.
+                  className="mt-1 inline-flex min-h-9 items-center gap-1 py-1 text-[11px] font-semibold text-electric underline underline-offset-2"
+                >
+                  {t("map.addressRetry")}
+                </button>
+              ) : null}
             </div>
           </div>
 

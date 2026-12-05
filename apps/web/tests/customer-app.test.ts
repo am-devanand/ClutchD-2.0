@@ -17,6 +17,8 @@ import {
   roundCoord,
   sameCoord,
 } from "../src/lib/location.ts";
+import { DEFAULT_ADDRESS } from "../src/lib/config.ts";
+import { DEFAULT_CITY, DEFAULT_LAT, DEFAULT_LON } from "../src/lib/config.ts";
 import {
   SOON_THRESHOLD_KM,
   nextReminder,
@@ -109,7 +111,11 @@ test("coordinates are rounded to six decimals and compared to one metre", () => 
   assert.equal(sameCoord({ lat: 11.0168, lon: 76.9558 }, { lat: 11.0168001, lon: 76.9558 }), true);
   assert.equal(sameCoord({ lat: 11.0168, lon: 76.9558 }, { lat: 11.02, lon: 76.9558 }), false);
   assert.equal(sameCoord(null, DEFAULT_LOCATION), false);
-  assert.equal(DEFAULT_LOCATION.fromDevice, false);
+  // The default is the configured city centre; the *confirmed* location (with
+  // its address and resolution state) lives above the router in
+  // lib/service-location.tsx, so it survives navigation.
+  assert.deepEqual(DEFAULT_LOCATION, { lat: DEFAULT_LAT, lon: DEFAULT_LON });
+  assert.equal(DEFAULT_ADDRESS, DEFAULT_CITY);
 });
 
 // ── Maintenance ───────────────────────────────────────────────────────────
@@ -232,12 +238,17 @@ test("the map supports expand by control and by swipe, and collapse by three rou
 });
 
 test("a GPS fix is turned into an address, never a status string", () => {
-  const shell = read("src/components/app/app-shell.tsx");
+  // The reverse lookup and its label live in the session-wide location store;
+  // the shell consumes that store rather than keeping its own copy.
+  const store = read("src/lib/service-location.tsx");
   // "GPS connected" is a status, not a place. Storing it would print a
   // meaningless string on a real booking.
-  assert.doesNotMatch(shell, /address: t\("map\.gpsActive"\)/);
-  assert.match(shell, /\/api\/geocode\?lat=/);
-  assert.match(shell, /t\("map\.approxAddress"/);
+  assert.doesNotMatch(store, /address: t\("map\.gpsActive"\)/);
+  assert.match(store, /`\/api\/geocode\?lat=\$\{coords\.lat\}&lon=\$\{coords\.lon\}`/);
+  assert.match(store, /t\("map\.approxAddress"/);
+
+  const shell = read("src/components/app/app-shell.tsx");
+  assert.match(shell, /useServiceLocation/);
 });
 
 test("the geocoder proxy bounds input, times out and stays same-origin", () => {
@@ -369,36 +380,55 @@ test("an unknown provider kind never prints a raw enum", () => {
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
 const readRepo = (relative: string) => readFileSync(join(repoRoot, relative), "utf8");
 
-test("every geocoder request goes through the shared, cross-process gate", () => {
+test("every geocoder request goes through the one shared budget", () => {
   const lib = read("src/lib/geocoder.ts");
-  // One bucket for search and reverse: the provider meters the application.
-  assert.match(lib, /UPSTREAM_BUCKET = "upstream"/);
-  assert.equal((lib.match(/key: UPSTREAM_BUCKET/g) ?? []).length, 2);
-  // The gate is consulted before the upstream call and a refusal is a 429,
+  const budget = read("src/lib/geocoder-budget.ts");
+  // Search and reverse claim the same bucket: the provider meters the whole
+  // application, so two buckets would let the pair double the rate.
+  assert.match(budget, /UPSTREAM_BUCKET = "upstream"/);
+  assert.equal((lib.match(/bucket: UPSTREAM_BUCKET/g) ?? []).length, 2);
+  // The budget is claimed before the upstream call and a refusal is a 429,
   // never a silent bypass.
   assert.match(lib, /if \(!slot\.allowed\)/);
   assert.match(lib, /status: 429/);
   assert.match(lib, /retry-after/);
+  // The claim is one atomic Redis script, not a lock file: no filesystem
+  // lease, no stale-lock reclaim, nothing to release.
+  assert.match(budget, /eval\(BUDGET_SCRIPT/);
+  assert.doesNotMatch(budget, /unlink|rename|O_EXCL/);
   // Configuration cannot go below the policy floor.
-  assert.match(lib, /raw >= 1_000/);
+  assert.match(budget, /DEFAULT_MIN_INTERVAL_MS = 1_000/);
+  assert.match(budget, /value < DEFAULT_MIN_INTERVAL_MS/);
   // No query or coordinate is logged.
   assert.doesNotMatch(lib, /console\.(log|info|warn|error)/);
 });
 
-test("the API twin shares the same lease directory and bucket", () => {
+test("the API tier claims the same key with byte-identical script text", () => {
   const api = readRepo("apps/api/app/core/geocoding.py");
-  assert.match(api, /UPSTREAM_BUCKET = "upstream"/);
-  assert.match(api, /geocoder-\{digest\}/);
-  assert.match(api, /O_EXCL/);
+  const apiBudget = readRepo("apps/api/app/core/geocoder_budget.py");
+  assert.match(apiBudget, /UPSTREAM_BUCKET = "upstream"/);
+  assert.match(apiBudget, /KEY_PREFIX = "clutchd:geocoder:budget:"/);
+  assert.match(apiBudget, /eval\(BUDGET_SCRIPT, 1, key/);
+  // A corrupt value is refused, never read as first use.
+  assert.match(apiBudget, /CORRUPT/);
+  // No filesystem lease remains: the only mention of one is the docstring that
+  // explains what was replaced and why.
+  const code = apiBudget
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith("``") && !line.trimStart().startsWith("#"))
+    .join("\n");
+  assert.doesNotMatch(code, /os\.open|os\.unlink|st_mtime|LOCK_STALE/);
   // The configured interval is floored at the policy value in both tiers.
   assert.match(
     readRepo("apps/api/app/core/config.py"),
     /geocoder_min_interval_ms: int = Field\(default=1_000, ge=1_000\)/,
   );
   assert.doesNotMatch(api, /logger\.(info|warning|error)\([^)]*query/);
+  // The claim is never made through a lock file in the service either.
+  assert.doesNotMatch(api, /reserve_upstream_slot|geocoder_gate_dir/);
 });
 
-test("production routing and compose keep /api/geocode on the web tier", () => {
+test("production routing and compose give both tiers the same Redis budget", () => {
   const caddy = readRepo("infra/Caddyfile");
   const geocodeAt = caddy.indexOf("@geocode path /api/geocode");
   const apiAt = caddy.indexOf("@api path /api/*");
@@ -406,10 +436,10 @@ test("production routing and compose keep /api/geocode on the web tier", () => {
   assert.ok(geocodeAt < apiAt, "the /api/geocode matcher must precede /api/*");
 
   const compose = readRepo("infra/docker-compose.yml");
-  // One volume, mounted into both tiers: this is what makes the limit global
-  // instead of per process.
-  assert.equal((compose.match(/geocoder-gate:\/var\/lib\/clutchd\/geocoder-tokens/g) ?? []).length, 2);
-  assert.match(compose, /GEOCODER_GATE_DIR: \/var\/lib\/clutchd\/geocoder-tokens/);
+  // One Redis instance, reachable by both tiers: this is what makes the limit
+  // application-wide instead of per process. The old shared volume is gone.
+  assert.equal((compose.match(/GEOCODER_REDIS_URL: redis:\/\/redis:6379\/0/g) ?? []).length, 2);
+  assert.doesNotMatch(compose, /geocoder-gate|GEOCODER_GATE_DIR/);
 });
 
 test("no deployment default invents a contact address", () => {

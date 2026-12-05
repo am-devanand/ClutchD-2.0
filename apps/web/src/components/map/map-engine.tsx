@@ -78,6 +78,27 @@ export function MapEngine({
   const providerLayer = useRef<LayerGroup | null>(null);
   const centerRef = useRef(center);
   const onCenterChangeRef = useRef(onCenterChange);
+  /**
+   * The centre a view change requested by the app itself is expected to land on.
+   *
+   * A move the app requested (`setView` from `center`, a zoom, a relayout) is
+   * not the customer moving the pin: the confirmed address still describes that
+   * point, and reporting the move back would invalidate a selection the
+   * customer just made — or erase the address entirely during the first
+   * layout. Matching against the *expected* centre rather than using a boolean
+   * flag means a stray or missing `moveend` cannot swallow the next real drag.
+   */
+  const programmaticCenter = useRef<{ lat: number; lon: number } | null>(null);
+  /**
+   * True between a customer's own gesture starting and its `moveend`.
+   *
+   * `moveend` alone does not say *why* the map moved: an animated pan that is
+   * interrupted — the overlay closing, a layout change, an animation being
+   * cancelled — reports the half-way point, which is not a place the customer
+   * chose. A move is only a pin move when a genuine gesture (pointer, touch,
+   * wheel or key) started it.
+   */
+  const userGesture = useRef(false);
   const onProviderSelectRef = useRef(onProviderSelect);
   const onTilesRef = useRef(onTilesAvailable);
   const [ready, setReady] = useState(false);
@@ -148,12 +169,46 @@ export function MapEngine({
       serviceLayer.current = L.layerGroup().addTo(map);
       providerLayer.current = L.layerGroup().addTo(map);
 
+      // A real gesture — pointer, touch, wheel or key — is what makes a move
+      // the customer's own. See `userGesture`.
+      const container = map.getContainer();
+      const gestureStart = () => {
+        userGesture.current = true;
+      };
+      container.addEventListener("pointerdown", gestureStart, { passive: true });
+      container.addEventListener("touchstart", gestureStart, { passive: true });
+      container.addEventListener("wheel", gestureStart, { passive: true });
+      container.addEventListener("keydown", gestureStart);
+
       map.on("moveend", () => {
+        // Only a move the customer asked for is a pin move; see `userGesture`.
         const point = map!.getCenter();
+        const expected = programmaticCenter.current;
+        // Swallow the echo of our own recentring/zoom/relayout. The expected
+        // centre is kept (not consumed) because one `setView` can emit several
+        // `moveend` events — an animated pan plus a relayout, or React's
+        // development-mode double effect — and every one of them must be
+        // ignored. A gesture that ends more than ~10 m away is the customer's,
+        // and falls through to the check below.
+        if (
+          expected &&
+          Math.abs(expected.lat - point.lat) < 1.5e-4 &&
+          Math.abs(expected.lon - point.lng) < 1.5e-4
+        ) {
+          return;
+        }
+        const fromCustomer = userGesture.current;
+        userGesture.current = false;
+        programmaticCenter.current = null;
+        if (!fromCustomer) return;
         onCenterChangeRef.current?.({ lat: Number(point.lat.toFixed(6)), lon: Number(point.lng.toFixed(6)) });
       });
 
       dispose = () => {
+        container.removeEventListener("pointerdown", gestureStart);
+        container.removeEventListener("touchstart", gestureStart);
+        container.removeEventListener("wheel", gestureStart);
+        container.removeEventListener("keydown", gestureStart);
         try {
           map?.remove();
         } catch {
@@ -166,7 +221,13 @@ export function MapEngine({
       setReady(true);
       // The container is sized by a sheet/overlay that may animate open.
       invalidateTimer = window.setTimeout(() => {
-        if (!cancelled) map?.invalidateSize();
+        if (cancelled) return;
+        // A relayout fires `moveend`; it is not a customer gesture either.
+        if (map) {
+          const current = map.getCenter();
+          programmaticCenter.current = { lat: current.lat, lon: current.lng };
+          map.invalidateSize();
+        }
       }, 180);
     })();
 
@@ -209,12 +270,15 @@ export function MapEngine({
     const moved =
       Math.abs(current.lat - center.lat) > 1e-5 || Math.abs(current.lng - center.lon) > 1e-5;
     if (!moved) return;
+    programmaticCenter.current = { lat: center.lat, lon: center.lon };
     map.setView([center.lat, center.lon], map.getZoom(), { animate: true, duration: 0.45 });
   }, [center.lat, center.lon]);
 
   useEffect(() => {
     const map = mapRef.current;
     if (!map || map.getZoom() === zoom) return;
+    const current = map.getCenter();
+    programmaticCenter.current = { lat: current.lat, lon: current.lng };
     map.setZoom(zoom, { animate: true });
   }, [zoom]);
 

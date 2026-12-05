@@ -1,4 +1,4 @@
-"""Geocoding policy and the shared outbound-request gate.
+"""Geocoding policy, built on the shared Redis budget.
 
 ## Why this module exists
 
@@ -10,31 +10,29 @@ process, so it cannot be enforced by a per-process timer.
 
 ClutchD can answer geocoding from two places:
 
-  1. the Next.js server (`/api/geocode`) — the canonical path the browser uses;
-  2. this FastAPI service (`/api/v1/geocode`), for deployments that route
-     `/api/*` straight to the API.
+  1. the Next.js server (``/api/geocode``) — the canonical path the browser
+     uses;
+  2. this FastAPI service (``/api/v1/geocode``), for deployments that route
+     ``/api/*`` straight to the API.
 
-Both processes consult the **same lease file** in ``GEOCODER_GATE_DIR`` (the
-compose file mounts one volume into both containers), and both use the **same
-bucket name**, so search and reverse share a single second-by-second budget.
-The TypeScript twin of this rule is ``apps/web/src/lib/geocoder-gate.ts``; the
-file format is deliberately tiny so the two implementations can share it:
-
-    <dir>/geocoder-<sha1(bucket)[:16]>.stamp   last permitted request (epoch ms)
-    <dir>/geocoder-<sha1(bucket)[:16]>.lock    held while reserving a slot
+Both tiers claim the **same Redis key with the same atomic Lua script**
+(``app/core/geocoder_budget.py`` and, on the web side,
+``apps/web/src/lib/geocoder-budget.ts``), and both use the **same bucket**, so
+search and reverse share one second-by-second budget application-wide. See
+``geocoder_budget`` for why a lock file could not provide that guarantee.
 
 ## Guarantees and honest limits
 
-- Enforced **across processes** sharing a POSIX filesystem; the winner writes
-  its own stamp while holding an ``O_EXCL`` lock, so two simultaneous callers
-  cannot both be told "go".
-- Not distributed consensus. On a filesystem without ``O_EXCL`` semantics, or
-  across hosts with unsynchronised clocks, it degrades to approximately one per
-  second. A caller that cannot reserve a slot is **refused**, which is the safe
-  direction.
-- Only the application that *can* call upstream needs to run this: when a tier
-  has no ``GEOCODER_*_UPSTREAM``, it does not serve geocoding and never takes a
-  slot.
+- Exactly one reservation can be granted inside the window, across processes,
+  containers, languages and hosts: Redis executes the claim atomically.
+- There is no lease to own and nothing to release, so no caller can ever delete
+  or release another caller's reservation.
+- A corrupted stored value is reported and refused; it is never read as
+  "first use".
+- Every failure (no URL, connection error, timeout) **fails closed**: the
+  request is refused, not allowed without a limit.
+- Only a tier that *can* call upstream needs a budget: when a tier has no
+  ``GEOCODER_*_UPSTREAM``, it does not serve geocoding and never takes a slot.
 - Requested queries and coordinates are never logged. Only counts and
   decisions are.
 
@@ -48,134 +46,24 @@ request or remove the external processing. See ``docs/CUSTOMER-APP.md``.
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
-import hashlib
 import logging
-import os
 import time
-from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
 import httpx
 
 from app.core.config import Settings
+from app.core.geocoder_budget import (
+    UPSTREAM_BUCKET,
+    BudgetDecision,
+    reserve_slot,
+)
 
 logger = logging.getLogger("clutchd.geocoding")
 
-#: One bucket for both directions: the provider meters the application, not the
-#: endpoint, so search and reverse must not each get their own slot.
-UPSTREAM_BUCKET = "upstream"
-
 DEFAULT_MIN_INTERVAL_MS = 1_000
-LOCK_STALE_SECONDS = 2.0
-LOCK_WAIT_SECONDS = 0.3
 MAX_QUERY_LENGTH = 120
 MAX_RESULTS = 4
-
-
-@dataclass(frozen=True)
-class GateDecision:
-    """The outcome of asking for an outbound slot."""
-
-    allowed: bool
-    retry_after_ms: int = 0
-    degraded: bool = False
-
-
-def _bucket_name(bucket: str) -> str:
-    digest = hashlib.sha1(bucket.encode("utf-8")).hexdigest()[:16]
-    return f"geocoder-{digest}"
-
-
-def _reserve_sync(directory: Path, base: str, interval: int) -> GateDecision:
-    """The lease logic. Synchronous so it can run off the event loop.
-
-    The files are tiny and local (a shared volume), but a lock wait is a sleep:
-    doing either on the event loop would stall every other request in the
-    worker for the duration of the wait.
-    """
-
-    stamp = directory / f"{base}.stamp"
-    lock = directory / f"{base}.lock"
-
-    try:
-        directory.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        return GateDecision(allowed=False, retry_after_ms=interval, degraded=True)
-
-    deadline = time.monotonic() + LOCK_WAIT_SECONDS
-    fd: int | None = None
-    while fd is None:
-        try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            # A writer died mid-reservation; reclaim its lock so a crash cannot
-            # wedge the gate permanently. `missing_ok` covers the race where the
-            # lock vanishes between the stat and the unlink.
-            try:
-                stale = time.time() - lock.stat().st_mtime > LOCK_STALE_SECONDS
-            except OSError:
-                continue  # lock vanished: retry immediately
-            if stale:
-                lock.unlink(missing_ok=True)
-                continue
-            if time.monotonic() > deadline:
-                return GateDecision(allowed=False, retry_after_ms=interval)
-            time.sleep(0.025)
-        except OSError:
-            return GateDecision(allowed=False, retry_after_ms=interval, degraded=True)
-
-    try:
-        os.write(fd, str(os.getpid()).encode("utf-8"))
-    except OSError:
-        return GateDecision(allowed=False, retry_after_ms=interval, degraded=True)
-    finally:
-        os.close(fd)
-
-    try:
-        try:
-            last = int(stamp.read_text(encoding="utf-8").strip() or "0")
-        except (OSError, ValueError):
-            # No usable stamp: this is the first request, which is always fine.
-            last = 0
-        now_ms = int(time.time() * 1000)
-        elapsed = now_ms - last if last else interval
-        if elapsed < interval:
-            return GateDecision(allowed=False, retry_after_ms=interval - elapsed)
-
-        # Write through a temp file and replace, so a reader never sees a
-        # half-written timestamp and refuses traffic for the wrong reason.
-        tmp = directory / f"{base}.{uuid4().hex}.tmp"
-        try:
-            tmp.write_text(str(now_ms), encoding="utf-8")
-            os.replace(tmp, stamp)
-        except OSError:
-            tmp.unlink(missing_ok=True)
-            return GateDecision(allowed=False, retry_after_ms=interval, degraded=True)
-        return GateDecision(allowed=True)
-    finally:
-        with contextlib.suppress(OSError):  # best-effort cleanup
-            lock.unlink(missing_ok=True)
-
-
-async def reserve_upstream_slot(
-    directory: Path,
-    *,
-    min_interval_ms: int = DEFAULT_MIN_INTERVAL_MS,
-    bucket: str = UPSTREAM_BUCKET,
-) -> GateDecision:
-    """Reserve one outbound request slot, or report when the next one may start.
-
-    Fails closed: any error reading or writing the lease refuses the request
-    instead of silently removing the limit.
-    """
-
-    interval = max(DEFAULT_MIN_INTERVAL_MS, int(min_interval_ms))
-    return await asyncio.to_thread(_reserve_sync, directory, _bucket_name(bucket), interval)
-
 
 def contact_user_agent(settings: Settings) -> tuple[str, bool]:
     """Return the outbound User-Agent and whether a real contact is configured.
@@ -280,9 +168,9 @@ class GeocodingService:
             response.raise_for_status()
             return response.json()
 
-    async def _reserve(self) -> GateDecision:
-        return await reserve_upstream_slot(
-            self._settings.geocoder_gate_dir,
+    async def _reserve(self) -> BudgetDecision:
+        return await reserve_slot(
+            self._settings,
             min_interval_ms=self._settings.geocoder_min_interval_ms,
             bucket=UPSTREAM_BUCKET,
         )

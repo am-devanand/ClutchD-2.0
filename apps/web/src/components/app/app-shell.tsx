@@ -37,13 +37,11 @@ import { useSession } from "@/lib/session";
 import { AuthGuard } from "@/components/auth-guard";
 import { DEFAULT_CITY } from "@/lib/config";
 import {
-  DEFAULT_LOCATION,
-  requestDeviceLocation,
-  sameCoord,
-  type Coords,
-  type GeolocationState,
+  useServiceLocation,
+  type LocationReadiness,
   type ServiceLocation,
-} from "@/lib/location";
+} from "@/lib/service-location";
+import type { Coords, GeolocationState } from "@/lib/location";
 import { useNearbyProviders } from "@/lib/providers";
 import { greetingKey } from "@/lib/app-nav";
 import { MapSheet } from "@/components/map/map-sheet";
@@ -56,12 +54,25 @@ export interface AppShellContextValue {
   vehiclesError: unknown | null;
   reloadVehicles: () => void;
 
+  /**
+   * The confirmed service point. It lives in `ServiceLocationProvider`, which
+   * is mounted above the router, so it survives navigation between customer
+   * screens and every consumer describes the same place.
+   */
   location: ServiceLocation;
-  setLocation: (next: ServiceLocation) => void;
-  /** True while a GPS fix is being turned into a street address. */
-  resolvingAddress: boolean;
+  /** Pin moved: coordinates change, the old address is invalidated. */
+  setLocation: (next: Coords) => void;
+  /** The customer typed the address themselves. */
+  setManualAddress: (address: string) => void;
+  /** A search suggestion: its coordinates and label are applied together. */
+  selectPlace: (place: { lat: number; lon: number; label: string }) => void;
+  /** Repair a point whose address could not be resolved. */
+  retryAddress: () => void;
+  /** Whether the current point may be submitted with a booking. */
+  readiness: LocationReadiness;
 
   center: Coords;
+  /** Pin moved on the preview: same rule as the expanded map. */
   setCenter: (next: Coords) => void;
 
   device: Coords | null;
@@ -102,15 +113,14 @@ export function AppShell({
   const [vehiclesError, setVehiclesError] = useState<unknown | null>(null);
   const [vehicleNonce, setVehicleNonce] = useState(0);
 
-  const [location, setLocation] = useState<ServiceLocation>(DEFAULT_LOCATION);
-  const [center, setCenter] = useState<Coords>(DEFAULT_LOCATION);
-  const [device, setDevice] = useState<Coords | null>(null);
-  const [locationState, setLocationState] = useState<GeolocationState>("idle");
-  const [resolvingAddress, setResolvingAddress] = useState(false);
-  // The mount effect below runs once, so it reads the current location through
-  // a ref rather than a stale closure.
-  const locationRef = useRef(location);
-  locationRef.current = location;
+  /**
+   * The service location comes from the session-wide provider rather than this
+   * component's state. That is the fix for the reset-on-navigation bug: an
+   * `AppShell` is unmounted and re-mounted by the router on every page change,
+   * so anything it owned was lost; the provider sits above the router.
+   */
+  const location$ = useServiceLocation();
+  const { location, center, device, locationState } = location$;
   const [mapMode, setMapMode] = useState<"closed" | "expanded">("closed");
   const [selectedProvider, setSelectedProvider] = useState<ProviderMatch | null>(null);
 
@@ -141,102 +151,8 @@ export function AppShell({
 
   const reloadVehicles = useCallback(() => setVehicleNonce((value) => value + 1), []);
 
-  /**
-   * Turn a GPS fix into something a mechanic can drive to.
-   *
-   * A coordinate pair is not an address, and "GPS connected" is a status, not a
-   * place — storing it would put a meaningless string on a real booking. The
-   * reverse geocoder returns a street-level label when it can; when it cannot,
-   * the honest fallback names the city and says the pin is approximate, so the
-   * customer knows to add a landmark before confirming.
-   */
-  const resolveAddress = useCallback(
-    async (coords: Coords): Promise<string> => {
-      setResolvingAddress(true);
-      try {
-        const response = await fetch(
-          `/api/geocode?lat=${coords.lat}&lon=${coords.lon}`,
-          { headers: { Accept: "application/json" } },
-        );
-        if (!response.ok) throw new Error("reverse_failed");
-        const payload = (await response.json()) as { address?: string | null };
-        if (payload.address) return payload.address;
-      } catch {
-        // Handled by the fallback below; the pin is still usable.
-      } finally {
-        setResolvingAddress(false);
-      }
-      return t("map.approxAddress", { city: DEFAULT_CITY });
-    },
-    [t],
-  );
-
-  const locateDevice = useCallback(async () => {
-    setLocationState("locating");
-    const result = await requestDeviceLocation();
-    if (!result.ok) {
-      setLocationState(result.state);
-      return null;
-    }
-    setDevice(result.coords);
-    setLocationState("granted");
-    setCenter(result.coords);
-    // Show the coordinates immediately, then replace them with a real address.
-    setLocation({
-      lat: result.coords.lat,
-      lon: result.coords.lon,
-      address: t("map.locatingAddress"),
-      fromDevice: true,
-    });
-    const address = await resolveAddress(result.coords);
-    setLocation((current) =>
-      current.fromDevice && sameCoord(current, result.coords)
-        ? { ...current, address }
-        : current,
-    );
-    return result.coords;
-  }, [resolveAddress, t]);
-
-  // One silent location attempt on first mount. A denial is rendered as a
-  // notice, never as a blocking modal, and never repeats on every route.
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      setLocationState("locating");
-      const result = await requestDeviceLocation();
-      if (!active) return;
-      if (result.ok) {
-        setDevice(result.coords);
-        setLocationState("granted");
-        const first = sameCoord(locationRef.current, DEFAULT_LOCATION);
-        setCenter((current) =>
-          sameCoord(current, DEFAULT_LOCATION) ? result.coords : current,
-        );
-        if (first) {
-          setLocation({
-            lat: result.coords.lat,
-            lon: result.coords.lon,
-            address: t("map.locatingAddress"),
-            fromDevice: true,
-          });
-          const address = await resolveAddress(result.coords);
-          if (!active) return;
-          setLocation((current) =>
-            current.fromDevice && sameCoord(current, result.coords)
-              ? { ...current, address }
-              : current,
-          );
-        }
-      } else {
-        setLocationState(result.state);
-      }
-    })();
-    return () => {
-      active = false;
-    };
-    // Runs once per session; later moves come from the map controls.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  /** GPS recentre. The provider fetches, resolves and guards the response. */
+  const locateDevice = useCallback(async () => location$.locateDevice(), [location$]);
 
   // A client-side navigation re-renders the shell rather than remounting it. The
   // near side of the map may have changed while the customer was elsewhere, so
@@ -250,29 +166,21 @@ export function AppShell({
   const openMap = useCallback(() => setMapMode("expanded"), []);
   const closeMap = useCallback(() => setMapMode("closed"), []);
 
-  // Keep the confirmed point following the map pin when the customer has not
-  // typed an address of their own.
+  /**
+   * The map pin moved.
+   *
+   * The provider treats a move as a new point: old coordinates are replaced,
+   * the old label is dropped, and a new lookup is started with its own request
+   * id. Nothing here can pair a stale address with fresh coordinates.
+   */
   const handleCenterChange = useCallback(
-    (next: Coords) => {
-      setCenter(next);
-      setLocation((current) => {
-        // Nothing has been typed yet: the pin moved, so an old label no longer
-        // describes this point. Say the pin is approximate instead of keeping
-        // an address that belongs to somewhere else.
-        if (current.fromDevice || sameCoord(current, DEFAULT_LOCATION)) {
-          return {
-            lat: next.lat,
-            lon: next.lon,
-            address: current.fromDevice
-              ? current.address
-              : t("map.approxAddress", { city: DEFAULT_CITY }),
-            fromDevice: false,
-          };
-        }
-        return { ...current, lat: next.lat, lon: next.lon };
-      });
-    },
-    [t],
+    (next: Coords) => location$.movePin(next),
+    [location$],
+  );
+
+  const setLocation = useCallback(
+    (next: Coords) => location$.movePin(next),
+    [location$],
   );
 
   const value = useMemo<AppShellContextValue>(
@@ -282,12 +190,15 @@ export function AppShell({
       reloadVehicles,
       location,
       setLocation,
+      setManualAddress: location$.setManualAddress,
+      selectPlace: location$.selectPlace,
+      retryAddress: location$.retryAddress,
+      readiness: location$.readiness,
       center,
-      setCenter,
+      setCenter: handleCenterChange,
       device,
       locationState,
       locateDevice,
-      resolvingAddress,
       providers: nearby.providers,
       providersLoading: nearby.loading,
       providersError: nearby.error,
@@ -322,7 +233,7 @@ export function AppShell({
           <AppHeader
             onOpenMap={openMap}
             locationLabel={location.address ?? DEFAULT_CITY}
-            resolvingAddress={resolvingAddress}
+            resolvingAddress={location.status === "resolving"}
             locale={locale}
             setLocale={setLocale}
             userName={user?.full_name ?? null}
@@ -366,7 +277,10 @@ export function AppShell({
           onCenterChange={handleCenterChange}
           service={{ lat: location.lat, lon: location.lon }}
           address={location.address ?? ""}
-          onAddressChange={(address) => setLocation((current) => ({ ...current, address }))}
+          addressStatus={location.status}
+          onAddressChange={location$.setManualAddress}
+          onRetryAddress={location$.retryAddress}
+          onPlaceSelect={location$.selectPlace}
           device={device}
           locationState={locationState}
           onLocate={() => void locateDevice()}
@@ -470,6 +384,7 @@ function AppHeader({
 }: {
   onOpenMap: () => void;
   locationLabel: string;
+  /** The label is stale while a lookup for this point is running. */
   resolvingAddress: boolean;
   userName: string | null;
   locale: "en" | "ta";
@@ -556,7 +471,10 @@ export function AppMapPreview({
       onCenterChange={shell.setCenter}
       service={{ lat: shell.location.lat, lon: shell.location.lon }}
       address={shell.location.address ?? DEFAULT_CITY}
-      onAddressChange={(address) => shell.setLocation({ ...shell.location, address })}
+      addressStatus={shell.location.status}
+      onAddressChange={shell.setManualAddress}
+      onPlaceSelect={shell.selectPlace}
+      onRetryAddress={shell.retryAddress}
       device={shell.device}
       locationState={shell.locationState}
       onLocate={() => void shell.locateDevice()}
