@@ -178,6 +178,53 @@ export async function swipe(
 }
 
 /**
+ * Wait until Leaflet has finished every animated pan/zoom and the map pane has
+ * stopped moving for several consecutive samples.
+ *
+ * A gesture dispatched while `setView` or inertia is still animating can be
+ * swallowed or land on a stale centre. The class names are Leaflet's own
+ * (`leaflet-pan-anim` / `leaflet-zoom-anim` on the map pane, `leaflet-dragging`
+ * on `<body>`), and the pane transform is the position it is animating.
+ */
+export async function waitForMapIdle(page: Page, timeout = 15_000): Promise<void> {
+  // Start each wait from a clean window so an earlier call cannot make this one
+  // pass on its stale samples.
+  await page.evaluate(() => {
+    delete (window as unknown as { __clutchdMapIdle?: unknown }).__clutchdMapIdle;
+  });
+  await page.waitForFunction(
+    () => {
+      const containers = Array.from(
+        document.querySelectorAll<HTMLElement>(".leaflet-container"),
+      ).filter((element) => {
+        const rect = element.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      });
+      // The expanded overlay is appended after the preview; use the newest
+      // visible instance so the wait describes the map the gesture targets.
+      const container = containers.at(-1);
+      const pane = container?.querySelector<HTMLElement>(".leaflet-map-pane");
+      if (!container || !pane) return false;
+      const busy =
+        document.body.classList.contains("leaflet-dragging") ||
+        pane.classList.contains("leaflet-pan-anim") ||
+        pane.classList.contains("leaflet-zoom-anim");
+      const transform = pane.style.transform;
+      const state = ((window as unknown as {
+        __clutchdMapIdle?: { transform: string; stable: number };
+      }).__clutchdMapIdle ??= { transform: "", stable: 0 });
+      state.stable = !busy && state.transform === transform ? state.stable + 1 : 0;
+      state.transform = transform;
+      // Eight quiet 50 ms samples (~400 ms) also cover the shell's 180 ms
+      // invalidateSize after the overlay opens.
+      return state.stable >= 8;
+    },
+    null,
+    { polling: 50, timeout },
+  );
+}
+
+/**
  * Move the map pin by panning the map.
  *
  * A customer moves the pin by dragging the map, so the test does a real touch
@@ -186,16 +233,20 @@ export async function swipe(
  * synthetic call into a callback would prove nothing about the wiring.
  *
  * The drag starts above the sheet and away from the search bar, and ends far
- * enough to change the centre by roughly 500 m at this zoom.
+ * enough to change the centre by roughly 500 m at this zoom. Both sides of the
+ * gesture wait for `waitForMapIdle`: starting while the overlay's `setView` is
+ * still animating can lose the drag, and returning before inertia settles lets
+ * the next `move` read a half-way point.
  */
 export async function panMap(page: Page, delta = { x: -140, y: -110 }): Promise<void> {
   // Wait for the engine to exist first: the overlay animates open, so a caller
   // that has only awaited visibility can still catch Leaflet before mount.
   await page.locator(".leaflet-container").first().waitFor({ state: "visible" });
-  const box = (await page.locator(".leaflet-container").first().boundingBox())!;
+  await waitForMapIdle(page);
+  const box = (await page.locator(".leaflet-container").last().boundingBox())!;
   const from = { x: box.x + box.width / 2, y: box.y + box.height * 0.34 };
   await swipe(page, from, { x: from.x + delta.x, y: from.y + delta.y }, 10);
-  await page.waitForTimeout(400);
+  await waitForMapIdle(page);
 }
 
 /** Read the confirmed address label the map sheet is showing. */

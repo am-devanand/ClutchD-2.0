@@ -17,27 +17,10 @@ create the same path, and the waiter's unconditional ``unlink`` then removed
 *the new owner's* lock, letting two processes into the critical section. Final
 cleanup had the same flaw, and an unreadable timestamp was read as "first use".
 
-Redis closes that whole class of bug with one atomic script:
-
-```lua
-local last = redis.call('GET', KEYS[1])
-if last and last ~= '' then
-  local stamp = tonumber(last)
-  if not stamp then return redis.error_reply('CORRUPT') end
-  local clock = redis.call('TIME')
-  local now = (tonumber(clock[1]) * 1000) + math.floor(tonumber(clock[2]) / 1000)
-  if (now - stamp) < tonumber(ARGV[1]) then
-    local wait = stamp + tonumber(ARGV[1]) - now
-    if wait < 1 then wait = 1 end
-    return wait
-  end
-  redis.call('SET', KEYS[1], now)
-  return 0
-end
-local clock = redis.call('TIME')
-redis.call('SET', KEYS[1], (tonumber(clock[1]) * 1000) + math.floor(tonumber(clock[2]) / 1000))
-return 0
-```
+Redis closes that whole class of bug with one atomic script, embedded verbatim
+in :data:`BUDGET_SCRIPT` (the canonical copy is ``scripts/geocoder-budget.lua``).
+It accepts only a missing key or a plain non-negative integer stamp: NaN,
+infinity, negative timestamps and every other malformed value fail closed.
 
 There is **no lease to own and nothing to release**, so:
 
@@ -83,12 +66,25 @@ KEY_PREFIX = "clutchd:geocoder:budget:"
 
 #: Must stay byte-identical to the copy in
 #: ``apps/web/src/lib/geocoder-budget.ts`` and ``scripts/geocoder-budget.lua``.
-BUDGET_SCRIPT = """local last = redis.call('GET', KEYS[1])
--- An empty string is a key that exists with no usable value: treat it exactly
--- like a missing key (first use) rather than like corruption.
-if last and last ~= '' then
+BUDGET_SCRIPT = """-- Canonical copy of the geocoder-budget script.
+--
+-- The Python (`apps/api/app/core/geocoder_budget.py`) and TypeScript
+-- (`apps/web/src/lib/geocoder-budget.ts`) modules embed this exact text,
+-- including the single trailing newline, and tests in both tiers compare the
+-- three byte-for-byte. Keep the trailing newline.
+--
+-- Only a missing key is first use. Any present value must be a plain,
+-- non-negative integer stamp; NaN, infinity, negative timestamps, decimals,
+-- exponents, signs, whitespace and other malformed text fail closed.
+local last = redis.call('GET', KEYS[1])
+if last then
+  if not string.match(last, '^%d+$') or #last > 16 then
+    return redis.error_reply('CORRUPT')
+  end
   local stamp = tonumber(last)
-  if not stamp then return redis.error_reply('CORRUPT') end
+  if not stamp or stamp ~= stamp or stamp == math.huge or stamp == -math.huge then
+    return redis.error_reply('CORRUPT')
+  end
   local clock = redis.call('TIME')
   local now = (tonumber(clock[1]) * 1000) + math.floor(tonumber(clock[2]) / 1000)
   if (now - stamp) < tonumber(ARGV[1]) then
@@ -101,7 +97,8 @@ if last and last ~= '' then
 end
 local clock = redis.call('TIME')
 redis.call('SET', KEYS[1], (tonumber(clock[1]) * 1000) + math.floor(tonumber(clock[2]) / 1000))
-return 0"""
+return 0
+"""
 
 BUDGET_CONNECT_TIMEOUT_SECONDS = 1.0
 BUDGET_COMMAND_TIMEOUT_SECONDS = 1.0

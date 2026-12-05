@@ -178,8 +178,6 @@ export function ServiceLocationProvider({ children }: { children: ReactNode }) {
    * is still the newest — this is what makes out-of-order resolution safe.
    */
   const requestId = useRef(0);
-  /** The coordinates a lookup is allowed to answer for. */
-  const pendingFor = useRef<{ lat: number; lon: number } | null>(null);
   /** Latest location, for callbacks that must not capture a stale value. */
   const locationRef = useRef(location);
   locationRef.current = location;
@@ -193,7 +191,6 @@ export function ServiceLocationProvider({ children }: { children: ReactNode }) {
   const resolve = useCallback(
     async (coords: Coords): Promise<ReverseResult | "superseded"> => {
       const id = ++requestId.current;
-      pendingFor.current = coords;
       try {
         const response = await fetch(`/api/geocode?lat=${coords.lat}&lon=${coords.lon}`, {
           headers: { Accept: "application/json" },
@@ -205,8 +202,6 @@ export function ServiceLocationProvider({ children }: { children: ReactNode }) {
         return label ? { address: label, approximate: false } : null;
       } catch {
         return requestId.current === id ? null : "superseded";
-      } finally {
-        if (requestId.current === id) pendingFor.current = null;
       }
     },
     [],
@@ -249,46 +244,28 @@ export function ServiceLocationProvider({ children }: { children: ReactNode }) {
 
   const movePin = useCallback((coords: Coords) => applyMove(coords, "geocoder"), [applyMove]);
 
-  /** A suggestion carries its own coordinates *and* label: no lookup needed. */
-  const selectPlace = useCallback(
-    (place: { lat: number; lon: number; label: string }) => {
-      requestId.current += 1;
-      pendingFor.current = null;
-      const address = place.label.trim() || null;
-      setCenter({ lat: place.lat, lon: place.lon });
-      setLocation({
-        lat: place.lat,
-        lon: place.lon,
-        address,
-        fromDevice: false,
-        status: address ? "resolved" : "resolving",
-        source: "search",
-      });
-      setTouched(true);
-      if (!address) {
-        // A row with no usable label is not a place we can book against; keep
-        // the pin exact and ask the geocoder to name it.
-        const id = requestId.current + 1;
-        requestId.current = id;
-        void (async () => {
-          const result = await resolve({ lat: place.lat, lon: place.lon });
-          if (result === "superseded") return;
-          if (requestId.current !== id) return;
-          setLocation((current) =>
-            current.status === "resolving" && sameCoord(current, place)
-              ? {
-                  ...current,
-                  address: result ? result.address : t("map.approxAddress", { city: DEFAULT_CITY }),
-                  status: "approximate",
-                  source: "approximate",
-                }
-              : current,
-          );
-        })();
-      }
-    },
-    [resolve, t],
-  );
+  /**
+   * A suggestion carries its own coordinates *and* label: no lookup is needed.
+   *
+   * The search-result parser already drops rows without a usable label, so a
+   * label-less place is not a suggestion the customer can choose: ignore it
+   * rather than starting a lookup the caller cannot see.
+   */
+  const selectPlace = useCallback((place: { lat: number; lon: number; label: string }) => {
+    const address = place.label.trim();
+    if (!address) return;
+    requestId.current += 1;
+    setCenter({ lat: place.lat, lon: place.lon });
+    setLocation({
+      lat: place.lat,
+      lon: place.lon,
+      address,
+      fromDevice: false,
+      status: "resolved",
+      source: "search",
+    });
+    setTouched(true);
+  }, []);
 
   /**
    * A landmark the customer typed. It belongs to the current coordinates until
@@ -300,7 +277,6 @@ export function ServiceLocationProvider({ children }: { children: ReactNode }) {
     // A manual label is the customer's own answer: an in-flight geocoder
     // response for the same point must not overwrite it.
     requestId.current += 1;
-    pendingFor.current = null;
     setLocation((current) => ({
       ...current,
       address: value,
@@ -312,7 +288,6 @@ export function ServiceLocationProvider({ children }: { children: ReactNode }) {
 
   const restore = useCallback((next: ServiceLocation) => {
     requestId.current += 1;
-    pendingFor.current = null;
     setLocation(next);
     setCenter({ lat: next.lat, lon: next.lon });
     setTouched(true);
@@ -338,7 +313,6 @@ export function ServiceLocationProvider({ children }: { children: ReactNode }) {
 
   const reset = useCallback(() => {
     requestId.current += 1;
-    pendingFor.current = null;
     setLocation(DEFAULT_SERVICE_LOCATION);
     setCenter(DEFAULT_LOCATION);
     setTouched(false);

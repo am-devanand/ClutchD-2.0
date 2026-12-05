@@ -190,9 +190,11 @@ Details:
 
   The cross-language guarantee is tested under real contention, not with mocks:
   `apps/api/tests/test_geocoder_budget_cross_language.py` starts genuine
-  Node and Python workers against one Redis and asserts that a burst of
-  concurrent reservations from both runtimes is spaced by the interval. If you
-  need a hard guarantee that survives Redis itself being replaced, run a
+  Node and Python workers against one Redis. It asserts that a simultaneous
+  burst yields exactly one grant, and that a sequential claim from the other
+  runtime is refused until the first window has expired — so neither tier can
+  spend a second budget, and two grants are never closer than the interval. If
+  you need a hard guarantee that survives Redis itself being replaced, run a
   self-hosted geocoder (below) rather than stretching this one.
 
   **The contact value is not invented.** Nominatim requires a User-Agent that

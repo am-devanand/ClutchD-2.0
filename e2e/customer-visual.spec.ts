@@ -46,12 +46,32 @@ async function settle(page: import("@playwright/test").Page): Promise<void> {
   );
 }
 
+/**
+ * One deterministic instant for every visual checkpoint: 10:00 IST.
+ *
+ * The header greets the customer by the hour, so a screenshot taken at 09:59
+ * and one taken at 10:00 would differ for a reason unrelated to the UI. Fixing
+ * `Date` (while leaving timers and animations alone) keeps the production
+ * greeting component intact and the baselines reproducible.
+ */
+const VISUAL_NOW = new Date("2026-12-05T10:00:00+05:30");
+
+async function freezeClock(page: import("@playwright/test").Page): Promise<void> {
+  await page.clock.setFixedTime(VISUAL_NOW);
+}
+
 const SNAPSHOT = { animations: "allow", caret: "hide", scale: "css" } as const;
 
 test.describe("customer app visual checkpoints", () => {
-  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  test.use({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    timezoneId: "Asia/Kolkata",
+  });
 
   test.beforeEach(async ({ page }) => {
+    await freezeClock(page);
     await stubTiles(page);
     await stubReverseGeocode(page);
     await grantLocation(page);
@@ -113,9 +133,15 @@ test.describe("customer app visual checkpoints", () => {
 });
 
 test.describe("customer app visual checkpoints — wide", () => {
-  test.use({ viewport: { width: 430, height: 900 }, isMobile: true, hasTouch: true });
+  test.use({
+    viewport: { width: 430, height: 900 },
+    isMobile: true,
+    hasTouch: true,
+    timezoneId: "Asia/Kolkata",
+  });
 
   test("mobile screenshot — home at 430px", async ({ page }) => {
+    await freezeClock(page);
     await stubTiles(page);
     await stubReverseGeocode(page);
     await grantLocation(page);
@@ -128,6 +154,7 @@ test.describe("customer app visual checkpoints — wide", () => {
   });
 
   test("tablet screenshot — home at 820px", async ({ page }) => {
+    await freezeClock(page);
     await page.setViewportSize({ width: 820, height: 1100 });
     await stubTiles(page);
     await stubReverseGeocode(page);

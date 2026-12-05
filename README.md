@@ -55,8 +55,21 @@ make build         # production Next.js build
 make secret-scan   # fails on committed credentials
 ```
 
-The API test suite runs against SQLite with the fake payment gateway, so it
-needs no external services. Results are recorded in `docs/MIGRATION-LOG.md`.
+The API test suite runs against SQLite with the fake payment gateway. Most tests
+need no external services, but the geocoder budget is a cross-process,
+cross-language contract and its tests run against a **real Redis**:
+
+```bash
+redis-server --port 6399 --save "" --appendonly no     # terminal 1
+GEOCODER_TEST_REDIS_URL=redis://127.0.0.1:6399/0 make test
+```
+
+Without a reachable Redis those integration tests skip with a message naming the
+URL, so a local run stays usable. CI provisions Redis 7, points
+`GEOCODER_TEST_REDIS_URL` at it and sets `REQUIRE_REDIS=1`; in that mode a
+missing or unreachable server fails the run instead of skipping. The web helper
+tests (`npm --workspace @clutchd/web run test`) use the same variables. Results
+are recorded in `docs/MIGRATION-LOG.md`.
 
 ### Browser tests (Playwright)
 

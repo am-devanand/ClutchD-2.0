@@ -15,7 +15,7 @@ import httpx
 import pytest
 
 from app.core.config import Settings
-from app.core.geocoder_budget import budget_key, reserve_slot
+from app.core.geocoder_budget import reserve_slot
 from app.core.geocoding import (
     GeocodingService,
     contact_user_agent,
@@ -23,31 +23,6 @@ from app.core.geocoding import (
 )
 
 REDIS_URL = os.environ.get("GEOCODER_TEST_REDIS_URL", "redis://127.0.0.1:6399/0")
-
-
-@pytest.fixture(autouse=True)
-def _clear_budget():
-    """Every test starts with an empty shared budget.
-
-    Without this, one test's grant is the next test's refusal, and the suite
-    would fail for reasons that have nothing to do with what it asserts.
-    """
-    import redis.asyncio as redis_asyncio
-
-    async def clear() -> bool:
-        client = redis_asyncio.from_url(
-            REDIS_URL, socket_connect_timeout=1, socket_timeout=2, decode_responses=True
-        )
-        try:
-            await client.ping()
-            await client.delete(budget_key())
-            return True
-        except Exception:  # noqa: BLE001 - no server: let the test skip instead
-            return False
-        finally:
-            await client.aclose()
-
-    asyncio.run(clear())
 
 
 def _settings(**overrides: Any) -> Settings:
@@ -114,7 +89,7 @@ def test_a_single_character_is_never_an_upstream_request() -> None:
     assert recorder.calls == [], "typing must not become an upstream request"
 
 
-def test_an_explicit_query_reaches_the_configured_upstream_once() -> None:
+def test_an_explicit_query_reaches_the_configured_upstream_once(redis_budget) -> None:
     recorder = Recorder()
     service = recorder.service(_settings(geocoder_redis_url=REDIS_URL))
 
@@ -129,7 +104,7 @@ def test_an_explicit_query_reaches_the_configured_upstream_once() -> None:
     assert [row["label"] for row in result["results"]][0].startswith("Gandhipuram")
 
 
-def test_repeated_queries_are_served_from_cache_not_the_gate() -> None:
+def test_repeated_queries_are_served_from_cache_not_the_gate(redis_budget) -> None:
     recorder = Recorder()
     service = recorder.service(_settings(geocoder_redis_url=REDIS_URL))
 
@@ -142,7 +117,7 @@ def test_repeated_queries_are_served_from_cache_not_the_gate() -> None:
     assert len(recorder.calls) == 1
 
 
-def test_the_second_distinct_query_inside_a_second_is_refused() -> None:
+def test_the_second_distinct_query_inside_a_second_is_refused(redis_budget) -> None:
     recorder = Recorder()
     service = recorder.service(_settings(geocoder_redis_url=REDIS_URL))
 
@@ -154,7 +129,7 @@ def test_the_second_distinct_query_inside_a_second_is_refused() -> None:
     assert len(recorder.calls) == 1, "a refused request must not reach the provider"
 
 
-def test_reverse_geocoding_shares_the_search_budget() -> None:
+def test_reverse_geocoding_shares_the_search_budget(redis_budget) -> None:
     recorder = Recorder()
     service = recorder.service(_settings(geocoder_redis_url=REDIS_URL))
 
@@ -177,7 +152,7 @@ def test_reverse_lookup_outside_the_service_area_never_calls_out() -> None:
     assert recorder.calls == []
 
 
-def test_a_degraded_upstream_is_a_usable_answer() -> None:
+def test_a_degraded_upstream_is_a_usable_answer(redis_budget) -> None:
     recorder = Recorder(failing=True)
     service = recorder.service(_settings(geocoder_redis_url=REDIS_URL))
 
@@ -215,7 +190,7 @@ def test_no_upstream_configured_means_no_request() -> None:
     assert recorder.calls == []
 
 
-def test_the_gate_is_shared_between_processes_not_per_process() -> None:
+def test_the_gate_is_shared_between_processes_not_per_process(redis_budget) -> None:
     """Two independent service objects stand in for two worker processes."""
 
     first = Recorder()
@@ -230,7 +205,7 @@ def test_the_gate_is_shared_between_processes_not_per_process() -> None:
     assert result["limited"] is True
 
 
-def test_the_budget_allows_one_request_then_recovers_after_the_interval() -> None:
+def test_the_budget_allows_one_request_then_recovers_after_the_interval(redis_budget) -> None:
     """The window is data, not a lock: it expires on its own."""
 
     async def sequence() -> tuple[bool, bool, bool, int]:

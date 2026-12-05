@@ -3,8 +3,9 @@
 Every concurrency test here runs against a **real Redis server**, not a mock:
 the finding this module fixes was a race between processes, and a mock would
 have reproduced the mock's assumptions rather than the race. When no server is
-reachable the tests skip with a message naming the URL, so a green run can never
-be mistaken for coverage that did not happen.
+reachable the tests skip locally with a message naming the URL; CI sets
+`REQUIRE_REDIS=1`, which turns that same situation into a failure so a green
+run can never be mistaken for coverage that did not happen.
 
     redis-server --port 6399 --save "" --appendonly no
     GEOCODER_TEST_REDIS_URL=redis://127.0.0.1:6399/0 pytest tests/test_geocoder_budget.py
@@ -47,17 +48,19 @@ def _settings(**overrides) -> Settings:
 
 
 @pytest_asyncio.fixture
-async def redis_client():
-    """A real async Redis client on the test's own event loop, or a loud skip."""
+async def redis_client(redis_guard):
+    """A real async Redis client on the test's own event loop.
+
+    ``redis_guard`` has already failed (CI) or skipped (local) if no server is
+    reachable, so anything that goes wrong here is a real error, not a reason
+    to pass quietly.
+    """
     import redis.asyncio as redis_asyncio
 
     client = redis_asyncio.from_url(
         REDIS_URL, socket_connect_timeout=1, socket_timeout=2, decode_responses=True
     )
-    try:
-        await client.ping()
-    except Exception:  # noqa: BLE001 - no server is a skip, not a failure
-        pytest.skip(f"no Redis at {REDIS_URL}; start redis-server to run the budget tests")
+    await client.ping()
     await client.delete(budget_key())
     try:
         yield client
@@ -73,7 +76,10 @@ async def redis_client():
 
 def test_the_embedded_script_is_byte_identical_to_the_shared_lua_file() -> None:
     # The web tier runs the same text; drift would mean two separate budgets.
-    assert BUDGET_SCRIPT.strip() == LUA_PATH.read_text(encoding="utf-8").strip()
+    canonical = LUA_PATH.read_text(encoding="utf-8")
+    assert canonical.endswith("\n"), "the canonical script ends with one newline"
+    assert not canonical.endswith("\n\n"), "exactly one trailing newline, not two"
+    assert canonical == BUDGET_SCRIPT
 
 
 def test_the_policy_floor_cannot_be_configured_away() -> None:
@@ -176,10 +182,47 @@ async def test_a_corrupted_timestamp_fails_closed(redis_client) -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_emptied_value_is_first_use_not_corruption(redis_client) -> None:
-    await redis_client.set(budget_key(), "")
+async def test_only_an_absent_key_is_first_use(redis_client) -> None:
+    await redis_client.delete(budget_key())
     decision = await reserve_slot(_settings(), client=redis_client)
     assert decision.allowed is True
+
+
+MALFORMED_STAMPS = [
+    "",
+    "nan",
+    "NaN",
+    "+nan",
+    "inf",
+    "Inf",
+    "+inf",
+    "-inf",
+    "infinity",
+    "Infinity",
+    "-Infinity",
+    "-1",
+    "1.5",
+    "1e3",
+    " 123",
+    "123 ",
+    "+123",
+    "0x10",
+    "not-a-number",
+    "12345678901234567890",  # longer than any valid millisecond stamp
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", MALFORMED_STAMPS)
+async def test_malformed_stored_values_fail_closed(redis_client, stored) -> None:
+    await redis_client.set(budget_key(), stored)
+
+    decision = await reserve_slot(_settings(), client=redis_client)
+
+    assert decision.allowed is False, f"{stored!r} must never authorize a request"
+    assert decision.corrupt is True, f"{stored!r} must be reported as corrupt"
+    assert decision.degraded is True
+    assert await redis_client.get(budget_key()) == stored, "state is not silently repaired"
 
 
 @pytest.mark.asyncio

@@ -91,14 +91,13 @@ PYTHON_WORKER = textwrap.dedent(
 
 
 @pytest_asyncio.fixture
-async def redis_client():
+async def redis_client(redis_guard):
     client = redis_asyncio.from_url(
         REDIS_URL, socket_connect_timeout=1, socket_timeout=5, decode_responses=True
     )
-    try:
-        await client.ping()
-    except Exception:  # noqa: BLE001 - a missing server is a skip, not a pass
-        pytest.skip(f"no Redis at {REDIS_URL}; start redis-server to run this test")
+    # `redis_guard` already failed (CI) or skipped (local) when no server was
+    # reachable, so a failure here is a real error rather than a quiet pass.
+    await client.ping()
     await client.delete(KEY)
     try:
         yield client
@@ -209,3 +208,41 @@ async def test_a_second_round_inside_the_window_is_refused_by_both_tiers(
     decision = await asyncio.wait_for(reserve_slot(settings, min_interval_ms=2_000), timeout=10)
     assert decision.allowed is False
     assert decision.retry_after_ms > 0
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+@pytest.mark.asyncio
+async def test_node_then_python_grants_are_spaced_by_the_interval(redis_client) -> None:
+    """Sequential grants from the two tiers are never closer than the interval.
+
+    The contention test above proves one winner under a simultaneous burst; it
+    says nothing about spacing in time. This starts a Node grant, then a Python
+    claim immediately afterwards, and shows the Python claim is refused until
+    the Node window has actually expired.
+    """
+
+    import asyncio
+    import time
+
+    interval_ms = 2_000
+    first_at = time.time() + 1.0
+
+    node = _spawn_node(first_at * 1000)
+    python = _spawn_python(first_at + 0.5)
+    node_out, node_err = node.communicate(timeout=60)
+    py_out, py_err = python.communicate(timeout=60)
+
+    assert node_out.strip() == "0", f"node grant failed: {node_out!r} {node_err!r}"
+    retry = float(py_out.strip())
+    assert retry > 0, f"python was not refused inside the window: {py_out!r} {py_err!r}"
+
+    await asyncio.sleep(retry / 1000 + 0.05)
+
+    third = _spawn_python(time.time())
+    third_out, third_err = third.communicate(timeout=60)
+    assert third_out.strip() == "0", (
+        f"python was not granted after the interval: {third_out!r} {third_err!r}"
+    )
+    assert time.time() - first_at >= interval_ms / 1000 - 0.1, (
+        "a grant landed before the previous window expired"
+    )

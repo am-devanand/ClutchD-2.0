@@ -17,6 +17,20 @@ jobs:
   api:
     name: API (ruff + pytest)
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      # The geocoder-budget tests need a real Redis. CI may never skip them.
+      GEOCODER_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+      REQUIRE_REDIS: "1"
     defaults:
       run:
         working-directory: apps/api
@@ -29,6 +43,27 @@ jobs:
           cache-dependency-path: apps/api/pyproject.toml
       - name: Install
         run: pip install -e ".[dev]"
+      - name: Wait for Redis
+        run: |
+          python - <<'PY'
+          import os
+          import time
+
+          import redis
+
+          url = os.environ["GEOCODER_TEST_REDIS_URL"]
+          for _ in range(30):
+              try:
+                  client = redis.Redis.from_url(url, socket_connect_timeout=1)
+                  client.ping()
+                  client.close()
+                  print(f"Redis ready at {url}")
+                  break
+              except Exception:
+                  time.sleep(1)
+          else:
+              raise SystemExit(f"Redis did not become ready at {url}")
+          PY
       - name: Lint
         run: ruff check app tests
       - name: Test
@@ -165,6 +200,16 @@ jobs:
   web:
     name: Web (typecheck + unit + build)
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -179,6 +224,10 @@ jobs:
         run: npm --workspace @clutchd/domain run test
       - name: Web helper tests
         run: npm --workspace @clutchd/web run test
+        env:
+          # The geocoder-budget helpers are Redis-backed; CI must exercise them.
+          GEOCODER_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+          REQUIRE_REDIS: "1"
       - name: Build
         run: npm run build
         env:

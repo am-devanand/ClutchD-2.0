@@ -4,8 +4,8 @@
  * The provider allows one request per second *for the application*, so the
  * interesting questions are all about contention between independent callers —
  * not about a timer inside one object. Every concurrency test here runs against
- * a **real Redis**; the suite skips (and says so) only when no server is
- * reachable, so a misleading green is impossible.
+ * a **real Redis**; without one the suite skips with a reason locally, and CI
+ * sets `REQUIRE_REDIS=1` so the same situation fails instead of passing quietly.
  *
  * Start one with: `redis-server --port 6399 --save "" --appendonly no`
  * Point at it with: GEOCODER_TEST_REDIS_URL=redis://127.0.0.1:6399/0
@@ -27,14 +27,22 @@ import {
 } from "../src/lib/geocoder-budget.ts";
 
 const REDIS_URL = process.env.GEOCODER_TEST_REDIS_URL ?? "redis://127.0.0.1:6399/0";
-// The repo-root copy both tiers are asserted against.
+const REQUIRE_REDIS = /^(1|true|yes|on)$/i.test(process.env.REQUIRE_REDIS ?? "");
+// The repo-root copy both tiers are asserted against. It ends with exactly one
+// newline, and the embedded constant carries the same byte.
 const LUA = readFileSync(
   join(fileURLToPath(new URL(".", import.meta.url)), "../../../scripts/geocoder-budget.lua"),
   "utf8",
-).trimEnd();
+);
 
 async function connect() {
-  const client = createClient({ url: REDIS_URL, disableOfflineQueue: true });
+  const client = createClient({
+    url: REDIS_URL,
+    disableOfflineQueue: true,
+    // Fail fast instead of retrying forever: a missing server is a skip (or a
+    // CI failure), not a test that hangs until the runner times out.
+    socket: { connectTimeout: 1_000, reconnectStrategy: () => false },
+  });
   client.on("error", () => undefined);
   try {
     await client.connect();
@@ -55,7 +63,11 @@ async function withRedis(
 ) {
   const client = await connect();
   if (!client) {
-    t.skip(`no Redis at ${REDIS_URL}; start redis-server to run the budget tests`);
+    // CI sets REQUIRE_REDIS=1: a missing server there is a failure, never a
+    // green run with the integration coverage silently skipped.
+    const message = `no Redis at ${REDIS_URL}; start redis-server to run the budget tests`;
+    if (REQUIRE_REDIS) throw new Error(`REQUIRE_REDIS is set but ${message}`);
+    t.skip(message);
     return;
   }
   try {
@@ -68,7 +80,10 @@ async function withRedis(
 
 test("the embedded script is byte-identical to the shared Lua file", () => {
   // The Python tier runs the same text; a drift here would mean two budgets.
-  assert.equal(BUDGET_SCRIPT.trimEnd(), LUA);
+  // The canonical file ends with exactly one newline and the constant keeps it.
+  assert.ok(LUA.endsWith("\n"));
+  assert.ok(!LUA.endsWith("\n\n"));
+  assert.equal(BUDGET_SCRIPT, LUA);
 });
 
 test("the policy floor cannot be configured away", () => {
@@ -164,13 +179,50 @@ test("a corrupted timestamp fails closed instead of looking like first use", asy
   });
 });
 
-test("an emptied value is treated as missing, not as corruption", async (t) => {
+test("only an absent key is first use", async (t) => {
   await withRedis(t, async (client) => {
-    await client.set(budgetKey(), "");
-    // An empty string is Redis's "deleted" representation for SET ""; the script
-    // reads it as a first use, which is the one case where granting is correct.
+    await client.del(budgetKey());
     const decision = await reserveSlot({ client });
-    assert.equal(decision.allowed, true);
+    assert.equal(decision.allowed, true, "a missing key is the one first-use state");
+  });
+});
+
+const MALFORMED_STAMPS = [
+  "",
+  "nan",
+  "NaN",
+  "+nan",
+  "inf",
+  "Inf",
+  "+inf",
+  "-inf",
+  "infinity",
+  "Infinity",
+  "-Infinity",
+  "-1",
+  "1.5",
+  "1e3",
+  " 123",
+  "123 ",
+  "+123",
+  "0x10",
+  "not-a-number",
+  "12345678901234567890", // longer than any valid millisecond stamp
+];
+
+test("malformed stored values fail closed instead of authorizing a request", async (t) => {
+  await withRedis(t, async (client) => {
+    for (const stored of MALFORMED_STAMPS) {
+      await client.set(budgetKey(), stored);
+
+      const decision = await reserveSlot({ client });
+
+      assert.equal(decision.allowed, false, `${stored} must never authorize a request`);
+      assert.equal(decision.corrupt, true, `${stored} must be reported as corrupt`);
+      assert.equal(decision.degraded, true);
+      // And the garbage is still there: a refusal must not silently repair state.
+      assert.equal(await client.get(budgetKey()), stored);
+    }
   });
 });
 
