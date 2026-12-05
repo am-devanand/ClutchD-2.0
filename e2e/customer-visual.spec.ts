@@ -25,6 +25,14 @@ import {
  * use fixture data only — no real customer, invoice or payment information is
  * ever rendered, so the artefacts are safe to share.
  *
+ * The clock is frozen (see `VISUAL_NOW`) so the real greeting cannot make the
+ * baselines time-dependent. Rendering still depends on the fonts the browser
+ * resolves, so regenerate baselines in a CI-matching environment (the
+ * `mcr.microsoft.com/playwright:v1.65.2-noble` image, or an Ubuntu host whose
+ * fontconfig prefers DejaVu Sans as GitHub's runner does). A host that falls
+ * back to a different sans (for example Noto) will differ across the whole
+ * page even though every assertion is unchanged.
+ *
  *   npm run test:e2e:update   # refresh the baselines after an intentional change
  */
 
