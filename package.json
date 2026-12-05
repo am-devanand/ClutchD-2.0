@@ -15,7 +15,8 @@
     "test:e2e:headed": "playwright test --headed",
     "test:e2e:install": "playwright install chromium",
     "test:e2e:report": "playwright show-report",
-    "typecheck": "npm --workspace @clutchd/web run typecheck"
+    "typecheck": "npm --workspace @clutchd/web run typecheck",
+    "test:e2e:update": "playwright test --update-snapshots"
   },
   "engines": {
     "node": ">=20.9"

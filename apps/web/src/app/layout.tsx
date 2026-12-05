@@ -3,7 +3,9 @@ import { cookies } from "next/headers";
 import { LOCALE_COOKIE } from "@/lib/config";
 import { I18nProvider } from "@/lib/i18n";
 import { SessionProvider } from "@/lib/session";
-import { SiteFooter, SiteHeader } from "@/components/site-chrome";
+import { ServiceLocationProvider } from "@/lib/service-location";
+import { AppChrome } from "@/components/site-chrome";
+import "leaflet/dist/leaflet.css";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -28,11 +30,18 @@ export default async function RootLayout({
       <body>
         <I18nProvider initialLocale={initialLocale}>
           <SessionProvider>
-            <div className="flex min-h-screen flex-col">
-              <SiteHeader />
-              <main className="flex-1">{children}</main>
-              <SiteFooter />
-            </div>
+            {/*
+              The service location lives above the router, not inside a screen.
+              A screen's shell is unmounted by the App Router on every client
+              navigation, which silently reset the customer's chosen location;
+              mounted here it is one value for the whole session, shared by the
+              map, the booking wizard, the provider list and the header — and a
+              direct visit to any customer route still starts cleanly from the
+              default city.
+            */}
+            <ServiceLocationProvider>
+              <AppChrome>{children}</AppChrome>
+            </ServiceLocationProvider>
           </SessionProvider>
         </I18nProvider>
       </body>

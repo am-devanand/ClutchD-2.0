@@ -13,9 +13,96 @@ os.environ.setdefault("RATE_LIMIT_REGISTER", "1000/minute")
 os.environ.setdefault("RATE_LIMIT_LOGIN", "1000/minute")
 os.environ.setdefault("RATE_LIMIT_WRITE", "1000/minute")
 
+# Geocoding is off unless a test opts in: no test may reach a real provider.
+# The outbound budget lives in Redis; tests that exercise it point at a real
+# server through GEOCODER_TEST_REDIS_URL and skip loudly when none is running.
+os.environ.setdefault("GEOCODER_UPSTREAM", "")
+os.environ.setdefault("GEOCODER_REVERSE_UPSTREAM", "")
+os.environ.setdefault("GEOCODER_CONTACT_URL", "")
+os.environ.setdefault("GEOCODER_REDIS_URL", "memory://")
+
+import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.engine import make_url
+
+#: Default address of the disposable Redis used by the geocoder-budget tests.
+#: CI points GEOCODER_TEST_REDIS_URL at the Redis 7 service and sets REQUIRE_REDIS=1.
+DEFAULT_TEST_REDIS_URL = "redis://127.0.0.1:6399/0"
+
+
+def geocoder_redis_url() -> str:
+    """The live Redis the Redis-backed tests must use."""
+    return os.environ.get("GEOCODER_TEST_REDIS_URL", DEFAULT_TEST_REDIS_URL).strip()
+
+
+def require_redis() -> bool:
+    """True when a missing Redis must fail instead of skipping (CI)."""
+    return os.environ.get("REQUIRE_REDIS", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _redis_error(url: str) -> Exception | None:
+    """Ping *url* once; return the failure instead of raising it."""
+    import redis as redis_sync
+
+    client = redis_sync.Redis.from_url(
+        url, socket_connect_timeout=1, socket_timeout=2, decode_responses=True
+    )
+    try:
+        client.ping()
+    except Exception as error:  # noqa: BLE001 - reported by the caller
+        return error
+    finally:
+        client.close()
+    return None
+
+
+def redis_unavailable_message(url: str, error: Exception) -> str:
+    return (
+        f"no Redis at {url} ({type(error).__name__}: {error}); "
+        "start one with `redis-server --port 6399 --save '' --appendonly no` "
+        "or set GEOCODER_TEST_REDIS_URL"
+    )
+
+
+@pytest.fixture
+def redis_guard() -> None:
+    """Prove Redis is live, or fail (CI) / skip with a reason (local).
+
+    ``REQUIRE_REDIS=1`` is set by CI: a missing or unreachable server is then a
+    test failure, so a green run can never hide skipped integration coverage.
+    Locally, without Redis, the optional integration tests skip explicitly.
+    """
+    url = geocoder_redis_url()
+    error = _redis_error(url)
+    if error is None:
+        return
+    message = redis_unavailable_message(url, error)
+    if require_redis():
+        pytest.fail(f"{message} (REQUIRE_REDIS=1 forbids skipping)", pytrace=False)
+    pytest.skip(message)
+
+
+@pytest.fixture
+def redis_budget(redis_guard) -> None:
+    """A clean geocoder budget on a live Redis, emptied around each test."""
+    import redis as redis_sync
+
+    from app.core.geocoder_budget import budget_key
+
+    client = redis_sync.Redis.from_url(
+        geocoder_redis_url(),
+        socket_connect_timeout=1,
+        socket_timeout=2,
+        decode_responses=True,
+    )
+    key = budget_key()
+    client.delete(key)
+    try:
+        yield
+    finally:
+        client.delete(key)
+        client.close()
 
 
 def _redacted(url: str | None) -> str:
@@ -40,6 +127,9 @@ def pytest_report_header(config):
             if postgres_url
             else "skipped (TEST_POSTGRES_URL is not set)"
         ),
+        "  geocoder redis  "
+        + geocoder_redis_url()
+        + (" (REQUIRE_REDIS=1)" if require_redis() else " (optional; skips when absent)"),
     ]
 
 

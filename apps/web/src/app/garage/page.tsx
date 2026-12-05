@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { Vehicle } from "@clutchd/contracts";
 import {
+  canonicalPlate,
   formatPlateLive,
   fuelTypeLabel,
   fuelTypes,
@@ -118,7 +119,9 @@ function Garage() {
         make: draft.make.trim(),
         model: draft.model.trim(),
         year: year.value,
-        plate: draft.plate.trim(),
+        // The input formats as it types ("TN-38-CD-4321"); the API stores and
+          // validates the canonical form ("TN38CD4321").
+          plate: canonicalPlate(draft.plate),
         fuel_type: draft.fuel_type || null,
         transmission: draft.transmission || null,
         nickname: draft.nickname.trim() || null,
@@ -329,7 +332,9 @@ function Garage() {
           <div className="flex items-center gap-3">
             <GarageIcon className="size-5 text-teal" />
             <p className="text-sm text-ink-soft">
-              {vehicles.length} {t("garage.vehicleCount")} · {t("garage.subtitle")}
+              {vehicles.length}{" "}
+              {t(vehicles.length === 1 ? "garage.vehicleCountOne" : "garage.vehicleCount")} ·{" "}
+              {t("garage.subtitle")}
             </p>
           </div>
           <Link href="/book" className="inline-flex items-center gap-2 text-sm font-semibold text-terracotta hover:underline">

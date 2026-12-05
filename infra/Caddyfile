@@ -3,6 +3,16 @@
 {$DOMAIN:localhost} {
 	encode zstd gzip
 
+	# The geocoder is served by the web tier: the browser's place search and
+	# reverse lookup must stay same-origin, and the web proxy owns the shared
+	# outbound request budget. This matcher therefore has to come BEFORE the
+	# general /api/* rule, or /api/geocode would be routed to the API service
+	# and the map would lose its search.
+	@geocode path /api/geocode
+	handle @geocode {
+		reverse_proxy web:3000
+	}
+
 	@api path /api/* /ws/*
 	handle @api {
 		reverse_proxy api:8000

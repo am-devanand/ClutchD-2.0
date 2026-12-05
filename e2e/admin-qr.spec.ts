@@ -16,7 +16,9 @@ import { ta } from "../apps/web/src/locales/ta";
 const QR_PATH = "/api/v1/admin/payments/qr-pending?limit=100";
 const RECONCILIATION_PATH = "/api/v1/admin/payments/reconciliation?limit=100";
 
-function qrSetup(overrides: Parameters<typeof mockApi>[1]["overrides"] = []) {
+function qrSetup(
+  overrides: NonNullable<Parameters<typeof mockApi>[1]>["overrides"] = [],
+) {
   const qr = qrPending();
   return {
     qr,

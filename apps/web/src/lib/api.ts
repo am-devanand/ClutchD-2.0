@@ -99,6 +99,19 @@ async function request<T>(path: string, options: RequestOptions = {}, retry = tr
   return payload as T;
 }
 
+/**
+ * Narrow an untrusted JSON payload to a list.
+ *
+ * `request()` returns whatever the server sent. If a proxy, a captive portal or
+ * a misconfigured `NEXT_PUBLIC_API_URL` answers with an HTML page or an error
+ * object, casting it to `T[]` would let a page call `.slice()` on a non-array
+ * and blank the screen. Callers that expect a list use this so a bad shape is
+ * treated as "no rows" — the honest empty or error state — instead of a crash.
+ */
+export function asList<T>(payload: unknown): T[] {
+  return Array.isArray(payload) ? (payload as T[]) : [];
+}
+
 export const api = {
   get: <T>(path: string) => request<T>(path),
   post: <T>(path: string, body?: unknown, headers?: Record<string, string>) =>

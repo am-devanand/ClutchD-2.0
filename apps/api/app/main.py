@@ -7,7 +7,19 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.v1 import admin, auth, bookings, catalog, health, me, payments, providers, vehicles, ws
+from app.api.v1 import (
+    admin,
+    auth,
+    bookings,
+    catalog,
+    geocode,
+    health,
+    me,
+    payments,
+    providers,
+    vehicles,
+    ws,
+)
 from app.core.config import get_settings
 from app.core.errors import install_error_handlers
 from app.core.limiter import limiter
@@ -72,7 +84,17 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(health.router)
-    for module in (auth, me, catalog, providers, vehicles, bookings, payments, admin):
+    for module in (
+        auth,
+        me,
+        catalog,
+        providers,
+        vehicles,
+        bookings,
+        payments,
+        geocode,
+        admin,
+    ):
         app.include_router(module.router, prefix=settings.api_prefix)
     app.include_router(ws.router)
 

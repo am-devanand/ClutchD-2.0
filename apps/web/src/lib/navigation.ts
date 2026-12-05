@@ -26,3 +26,30 @@ export function canOpenProviderConsole(user: Pick<User, "roles"> | null | undefi
 export function isActiveNav(pathname: string, href: string): boolean {
   return pathname === href || pathname.startsWith(`${href}/`);
 }
+
+/**
+ * Routes that render the authenticated customer application inside its own
+ * shell (`AppShell`): premium header, floating navigation and the PRO control.
+ *
+ * Public marketing pages and the provider/admin consoles keep the original
+ * site chrome. Matching is prefix-based so nested routes such as
+ * `/vehicles/<id>` stay in the app shell.
+ */
+export const CUSTOMER_APP_PREFIXES = [
+  "/dashboard",
+  "/service",
+  "/schedule",
+  "/vehicles",
+  "/history",
+  "/pro",
+  "/account",
+  "/providers",
+] as const;
+
+export function isCustomerAppRoute(pathname: string | null | undefined): boolean {
+  if (!pathname) return false;
+  const path = pathname.split("?")[0] ?? pathname;
+  return CUSTOMER_APP_PREFIXES.some(
+    (prefix) => path === prefix || path.startsWith(`${prefix}/`),
+  );
+}

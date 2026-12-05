@@ -88,6 +88,27 @@ class Settings(BaseSettings):
     max_upload_mb: int = 8
     public_media_base_url: str = "http://localhost:8000"
 
+    # ── Geocoder (same policy as the web tier's /api/geocode) ───────────
+    # Both tiers may serve lookups, and both must share one outbound budget:
+    # see app/core/geocoding.py. Empty URLs mean "this tier does not serve
+    # geocoding"; the public Nominatim defaults are development-only values and
+    # a production deployment is expected to point at a licensed or
+    # self-hosted provider (docs/CUSTOMER-APP.md).
+    geocoder_upstream: str = ""
+    geocoder_reverse_upstream: str = ""
+    geocoder_user_agent: str = ""
+    geocoder_contact_url: str = ""
+    # The shared one-request-per-second budget lives in Redis, because the web
+    # tier claims the same key with the same Lua script. Defaults to the
+    # application's own Redis; `memory://` (or the absence of a real URL) means
+    # "no shared budget", and geocoding then refuses to call out rather than
+    # silently dropping the limit.
+    geocoder_redis_url: str = ""
+    geocoder_min_interval_ms: int = Field(default=1_000, ge=1_000)
+    geocoder_timeout_seconds: float = Field(default=6.0, gt=0, le=30)
+    geocoder_cache_ttl_seconds: int = Field(default=60, ge=0, le=600)
+    geocoder_service_area: str = "10.7,11.4,76.5,77.4"  # minLat,maxLat,minLon,maxLon
+
     # ── Rate limits ─────────────────────────────────────────────────────
     rate_limit_login: str = "10/minute"
     rate_limit_register: str = "5/minute"

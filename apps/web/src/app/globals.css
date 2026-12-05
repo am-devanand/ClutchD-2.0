@@ -1,79 +1,447 @@
 @import "tailwindcss";
 
+/*
+ * ClutchD 2.0 design tokens.
+ *
+ * One palette, one elevation scale, one radius scale. Screens compose these
+ * tokens through the shared components in `src/components/`; a page should
+ * never invent its own glass, shadow or accent colour.
+ *
+ * The legacy names (`paper`, `ink`, `terracotta`, `teal`, `moss`, `sand`) are
+ * kept as aliases because the provider and admin consoles still reference
+ * them. Their values are the new premium palette, so those screens inherit the
+ * identity without a rewrite.
+ */
 @theme {
-  --color-paper: #f4efe4;
-  --color-paper-deep: #eae2d2;
-  --color-ink: #14201d;
-  --color-ink-soft: #3d4a45;
-  --color-ink-faint: #6c7671;
-  --color-line: #d7cdbb;
-  --color-terracotta: #bf4f2c;
-  --color-terracotta-dark: #9a3d20;
-  --color-teal: #0e5a52;
-  --color-teal-soft: #d9e7e2;
-  --color-moss: #5c6b3f;
-  --color-sand: #e9d9bd;
+  /* Surfaces */
+  --color-paper: #f3f7fd;
+  --color-paper-deep: #e6eefb;
+  --color-surface: #ffffff;
+  --color-line: #d9e4f5;
+  --color-line-strong: #c3d4ec;
 
-  --font-sans: "Inter", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
-  --font-display: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
+  /* Ink */
+  --color-ink: #0a1b3d;
+  --color-ink-soft: #33456b;
+  --color-ink-faint: #66779a;
 
-  --radius-card: 1.25rem;
-  --shadow-card: 0 1px 0 rgba(20, 32, 29, 0.04), 0 18px 40px -28px rgba(20, 32, 29, 0.45);
+  /* Royal / electric blue identity */
+  --color-royal: #0b2a5b;
+  --color-royal-deep: #071b3c;
+  --color-electric: #2563ff;
+  --color-electric-soft: #dfe9ff;
+  --color-ice: #eaf2ff;
+
+  /* Aliases kept for the older screens */
+  --color-terracotta: #2563ff;
+  --color-terracotta-dark: #1747c9;
+  --color-teal: #0f3f9e;
+  --color-teal-soft: #dde9ff;
+  --color-moss: #16805f;
+  --color-moss-soft: #dcf1e8;
+  --color-sand: #d8e6ff;
+
+  /* Semantic states */
+  --color-ok: #0f7a58;
+  --color-ok-soft: #dcf2e9;
+  --color-warn: #96620c;
+  --color-warn-soft: #fdf0d4;
+  --color-danger: #b1273d;
+  --color-danger-soft: #fde4e8;
+
+  /* Glass */
+  --color-glass: rgba(255, 255, 255, 0.72);
+  --color-glass-strong: rgba(255, 255, 255, 0.9);
+  --color-glass-dark: rgba(8, 24, 54, 0.72);
+
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+    Roboto, "Helvetica Neue", Arial, "Noto Sans Tamil", sans-serif;
+  --font-display: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+    Roboto, "Helvetica Neue", Arial, "Noto Sans Tamil", sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", "Cascadia Code", Menlo, monospace;
+
+  --radius-card: 1.5rem;
+  --radius-sheet: 1.75rem;
+  --radius-pill: 999px;
+
+  --shadow-card: 0 1px 2px rgba(10, 27, 61, 0.05), 0 18px 40px -26px rgba(10, 27, 61, 0.35);
+  --shadow-float: 0 10px 30px -12px rgba(10, 27, 61, 0.28), 0 2px 8px rgba(10, 27, 61, 0.06);
+  --shadow-glass: 0 24px 60px -32px rgba(7, 27, 60, 0.55);
+  --shadow-nav: 0 18px 44px -18px rgba(7, 27, 60, 0.42);
+
+  --ease-app: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @layer base {
-  * {
+  *,
+  *::before,
+  *::after {
     border-color: var(--color-line);
   }
 
   html {
     scroll-behavior: smooth;
+    -webkit-text-size-adjust: 100%;
   }
 
   body {
+    min-height: 100dvh;
     background-color: var(--color-paper);
+    background-image:
+      radial-gradient(120% 80% at 100% -10%, rgba(37, 99, 255, 0.16), transparent 60%),
+      radial-gradient(90% 60% at 0% 0%, rgba(180, 208, 255, 0.5), transparent 65%),
+      linear-gradient(180deg, #f7faff 0%, #eff5fe 45%, #eaf1fd 100%);
+    background-attachment: fixed;
     color: var(--color-ink);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    overflow-x: hidden;
   }
 
   h1,
   h2,
-  h3 {
+  h3,
+  h4 {
     font-family: var(--font-display);
-    letter-spacing: -0.02em;
+    letter-spacing: -0.022em;
+    font-weight: 650;
+    color: inherit;
   }
 
   ::selection {
-    background: var(--color-terracotta);
-    color: #fff8ef;
+    background: var(--color-electric);
+    color: #ffffff;
   }
 
   :focus-visible {
-    outline: 2px solid var(--color-teal);
+    outline: 2px solid var(--color-electric);
     outline-offset: 2px;
+  }
+
+  /* A safe tap target even where a control is visually compact. */
+  button,
+  a {
+    -webkit-tap-highlight-color: transparent;
   }
 }
 
 @layer components {
-  .paper-grid {
-    background-image:
-      linear-gradient(to right, rgba(20, 32, 29, 0.045) 1px, transparent 1px),
-      linear-gradient(to bottom, rgba(20, 32, 29, 0.045) 1px, transparent 1px);
-    background-size: 44px 44px;
+  /* ── Glass surfaces ─────────────────────────────────────────────────── */
+  .glass {
+    background: var(--color-glass);
+    backdrop-filter: blur(18px) saturate(150%);
+    -webkit-backdrop-filter: blur(18px) saturate(150%);
+    border: 1px solid rgba(255, 255, 255, 0.75);
+    box-shadow: var(--shadow-glass);
   }
 
+  .glass-strong {
+    background: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.94) 0%,
+      rgba(255, 255, 255, 0.82) 100%
+    );
+    backdrop-filter: blur(22px) saturate(160%);
+    -webkit-backdrop-filter: blur(22px) saturate(160%);
+    border: 1px solid rgba(255, 255, 255, 0.9);
+    box-shadow: var(--shadow-glass);
+  }
+
+  /* Opaque sibling of `.glass`, for surfaces where blur would hurt contrast
+     (long text, tables, forms). */
+  .surface {
+    background: var(--color-surface);
+    border: 1px solid var(--color-line);
+    box-shadow: var(--shadow-card);
+  }
+
+  .surface-soft {
+    background: linear-gradient(180deg, #ffffff 0%, #f6f9ff 100%);
+    border: 1px solid rgba(195, 212, 236, 0.75);
+    box-shadow: var(--shadow-card);
+  }
+
+  .royal-panel {
+    /* The highlight is a fixed-size accent, not a percentage of the card.
+       Sized in percentages it covered a tall hero completely and the panel read
+       as washed-out slate; pinned to a corner it stays a light source. */
+    background:
+      radial-gradient(320px 220px at 100% 0%, rgba(64, 130, 255, 0.42) 0%, transparent 72%),
+      linear-gradient(160deg, #0d2f6b 0%, #072352 55%, #071b3c 100%);
+    border: 1px solid rgba(120, 165, 255, 0.35);
+    color: #f4f8ff;
+    box-shadow: var(--shadow-float);
+  }
+
+  .electric-panel {
+    background:
+      radial-gradient(130% 130% at 0% 0%, #4f86ff 0%, transparent 60%),
+      linear-gradient(150deg, #2563ff 0%, #1740b8 100%);
+    color: #f7faff;
+    box-shadow: var(--shadow-float);
+  }
+
+  /* ── Type helpers ───────────────────────────────────────────────────── */
   .eyebrow {
     font-size: 0.6875rem;
-    font-weight: 600;
-    letter-spacing: 0.18em;
+    font-weight: 700;
+    letter-spacing: 0.16em;
     text-transform: uppercase;
-    color: var(--color-terracotta);
+    color: var(--color-electric);
   }
 
-  .prose-links a {
-    text-decoration: underline;
-    text-underline-offset: 3px;
+  .eyebrow-inverse {
+    font-size: 0.6875rem;
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: rgba(214, 228, 255, 0.85);
+  }
+
+  .metric {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+  }
+
+  /* ── App shell geometry ─────────────────────────────────────────────── */
+  .app-width {
+    width: 100%;
+    max-width: 780px;
+    margin-inline: auto;
+    padding-inline: 1rem;
+  }
+
+  @media (min-width: 768px) {
+    .app-width {
+      max-width: 880px;
+      padding-inline: 1.75rem;
+    }
+  }
+
+  /* Space for the floating nav pill plus the device safe area.
+     The pill and the PRO button together are ~3.4rem tall and sit 0.75rem off
+     the bottom edge, so 8.5rem guarantees the last line of real content is
+     never underneath them after a scroll to the end. */
+  .app-bottom-space {
+    padding-bottom: calc(8.5rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .safe-bottom {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .safe-top {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+
+  .no-scrollbar {
+    scrollbar-width: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .snap-row {
+    display: flex;
+    gap: 0.75rem;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x mandatory;
+    scroll-padding-inline: 1rem;
+    padding-bottom: 0.25rem;
+  }
+  .snap-row > * {
+    scroll-snap-align: start;
+    flex: 0 0 auto;
+  }
+
+  /* ── Motion ─────────────────────────────────────────────────────────── */
+  .animate-rise {
+    animation: rise-in 0.42s var(--ease-app) both;
+  }
+
+  .animate-fade {
+    animation: fade-in 0.3s ease-out both;
+  }
+
+  .animate-sheet {
+    animation: sheet-up 0.34s var(--ease-app) both;
+  }
+
+  .animate-pulse-soft {
+    animation: pulse-soft 2.4s ease-in-out infinite;
+  }
+
+  .shimmer {
+    position: relative;
+    overflow: hidden;
+    background: linear-gradient(90deg, #e9f0fc 0%, #f6faff 50%, #e9f0fc 100%);
+    background-size: 200% 100%;
+    animation: shimmer 1.5s linear infinite;
+  }
+
+  .pressable {
+    transition:
+      transform 0.18s var(--ease-app),
+      box-shadow 0.18s var(--ease-app),
+      border-color 0.18s var(--ease-app),
+      background-color 0.18s var(--ease-app);
+  }
+  .pressable:active {
+    transform: scale(0.975);
+  }
+}
+
+/* ── Leaflet theming ──────────────────────────────────────────────────── */
+.leaflet-container {
+  background: #dfe9f8;
+  font-family: var(--font-sans);
+  z-index: 0;
+}
+
+.leaflet-control-attribution {
+  font-size: 10px !important;
+  background: rgba(255, 255, 255, 0.72) !important;
+  border-radius: 8px 0 0 0;
+  color: var(--color-ink-faint) !important;
+}
+
+.leaflet-control-attribution a {
+  color: var(--color-ink-soft) !important;
+}
+
+.clutchd-pin {
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  border: 2px solid #ffffff;
+  box-shadow: 0 8px 20px -8px rgba(7, 27, 60, 0.65);
+}
+
+.clutchd-pin--service {
+  background: linear-gradient(150deg, #2563ff, #1740b8);
+  color: #ffffff;
+}
+
+.clutchd-pin--garage {
+  background: linear-gradient(150deg, #16b98a, #0f7a58);
+  color: #ffffff;
+}
+
+.clutchd-pin--mechanic {
+  background: linear-gradient(150deg, #7c5cff, #4b2fd6);
+  color: #ffffff;
+}
+
+.clutchd-pin--center {
+  background: #ffffff;
+  color: #2563ff;
+  box-shadow:
+    0 0 0 6px rgba(37, 99, 255, 0.18),
+    0 8px 20px -8px rgba(7, 27, 60, 0.65);
+}
+
+/* ── Keyframes ────────────────────────────────────────────────────────── */
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes sheet-up {
+  from {
+    transform: translateY(18%);
+    opacity: 0.6;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes pulse-soft {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.72;
+    transform: scale(1.04);
+  }
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+/* ── Accessibility: reduced motion ────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+
+  .pressable:active {
+    transform: none;
+  }
+}
+
+/* ── Accessibility: high contrast ─────────────────────────────────────── */
+/*
+ * Glass surfaces are beautiful and, at low contrast settings, hard to read.
+ * When the customer asks for more contrast the blur is dropped entirely and the
+ * surfaces become opaque with a stronger border and darker secondary text.
+ */
+@media (prefers-contrast: more) {
+  .glass,
+  .glass-strong {
+    background: #ffffff;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    border-color: var(--color-ink);
+  }
+
+  .surface,
+  .surface-soft {
+    border-color: var(--color-ink);
+    box-shadow: none;
+  }
+
+  :root {
+    --color-ink-soft: #1d2c4c;
+    --color-ink-faint: #33456b;
+  }
+
+  :focus-visible {
+    outline-width: 3px;
+    outline-color: var(--color-royal);
   }
 }
