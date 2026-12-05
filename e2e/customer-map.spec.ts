@@ -137,6 +137,11 @@ test.describe("full-screen map", () => {
 
     const search = page.getByRole("textbox", { name: en["map.searchLabel"] });
     await search.fill("RS Puram");
+    // Typing is local only (the public geocoder forbids autocomplete), so the
+    // place arrives after the explicit Search submit. Proven separately, with
+    // a request counter, in customer-geocoder.spec.ts.
+    await expect(page.getByRole("button", { name: /RS Puram, Coimbatore/ })).toHaveCount(0);
+    await page.getByRole("button", { name: en["map.searchSubmit"], exact: true }).click();
     const result = page.getByRole("button", { name: /RS Puram, Coimbatore/ });
     await expect(result).toBeVisible();
     await result.click();

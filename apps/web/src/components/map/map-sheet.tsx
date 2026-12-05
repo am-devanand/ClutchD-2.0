@@ -41,9 +41,18 @@ import {
   PinIcon,
   SearchIcon,
   StarIcon,
+  StoreIcon,
   XIcon,
 } from "@/components/icons";
 import { MapEngine } from "./map-engine";
+import {
+  interpretSearchResponse,
+  matchLocalProviders,
+  MIN_REMOTE_QUERY,
+  shouldQueryRemote,
+  type PlaceResult,
+  type SearchStatus,
+} from "@/lib/place-search";
 
 export type MapMode = "preview" | "expanded";
 
@@ -81,35 +90,6 @@ export interface MapSheetProps {
   className?: string;
 }
 
-interface SearchResult {
-  label: string;
-  lat: number;
-  lon: number;
-}
-
-interface NominatimHit {
-  display_name?: string;
-  lat?: string;
-  lon?: string;
-}
-
-/** Normalised search results: OSM place names, plus any known providers. */
-function searchProviders(
-  query: string,
-  providers: readonly ProviderMatch[] | null,
-): SearchResult[] {
-  const q = query.trim().toLowerCase();
-  if (q.length < 2) return [];
-  return (providers ?? [])
-    .filter((provider) => provider.display_name.toLowerCase().includes(q))
-    .slice(0, 4)
-    .map((provider) => ({
-      label: provider.display_name,
-      lat: provider.base_lat,
-      lon: provider.base_lon,
-    }));
-}
-
 export function MapSheet({
   mode,
   onExpand,
@@ -136,9 +116,10 @@ export function MapSheet({
   const expanded = mode === "expanded";
   const titleId = useId();
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<SearchResult[]>([]);
+  const [results, setResults] = useState<PlaceResult[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchStatus, setSearchStatus] = useState<SearchStatus>("idle");
   const [addressDraft, setAddressDraft] = useState(address);
   const [editingAddress, setEditingAddress] = useState(false);
   const gestureStart = useRef<{ y: number; ts: number } | null>(null);
@@ -217,43 +198,83 @@ export function MapSheet({
     };
   }, [expanded]);
 
-  const runSearch = useCallback(
+  /**
+   * The last query actually sent upstream, and the last state we got back.
+   * Both are refs because they gate whether another request may start; neither
+   * should cause a re-render on their own.
+   */
+  const lastSearched = useRef("");
+  const lastStatus = useRef<SearchStatus>("idle");
+  const retryAfter = useRef(0);
+
+  /**
+   * Local suggestion refresh — the ONLY thing a keystroke may cause.
+   *
+   * No fetch, no timer that fetches: matching happens against providers that
+   * were already loaded for the map. The remote geocoder is contacted only from
+   * `submitSearch`, i.e. on the Search button or Enter.
+   */
+  const refreshLocal = useCallback(
+    (value: string) => {
+      const local = matchLocalProviders(value, providers);
+      setResults(local);
+      setSearchStatus(value.trim().length >= MIN_REMOTE_QUERY ? "typing" : "idle");
+      setSearchError(null);
+      if (local.length === 0) setSearchError(null);
+    },
+    [providers],
+  );
+
+  /** Explicit search. Never called from `onChange`. */
+  const submitSearch = useCallback(
     async (raw: string) => {
       const q = raw.trim();
-      if (q.length < 2) {
-        setResults([]);
+      if (q.length < MIN_REMOTE_QUERY) {
+        setResults(matchLocalProviders(q, providers));
+        setSearchStatus("idle");
         return;
       }
+      if (!shouldQueryRemote(q, lastSearched.current, {
+        limited: lastStatus.current === "limited",
+        retryAfterSeconds: retryAfter.current,
+      })) {
+        // An identical repeat is answered from what is already on screen; a
+        // rate-limited window keeps the explanation visible instead of firing.
+        if (lastStatus.current === "limited") setSearchStatus("limited");
+        return;
+      }
+
+      const local = matchLocalProviders(q, providers);
+      setResults(local);
       setSearching(true);
+      setSearchStatus("searching");
       setSearchError(null);
-      // Known providers are local and instant; place names come from the
-      // same-origin geocoder proxy (see `app/api/geocode/route.ts`) so the
-      // customer's query never goes straight to a third party.
-      const local = searchProviders(q, providers);
+
       try {
-        const response = await fetch(
-          `/api/geocode?q=${encodeURIComponent(q)}`,
-          { headers: { Accept: "application/json" } },
+        const response = await fetch(`/api/geocode?q=${encodeURIComponent(q)}`, {
+          headers: { Accept: "application/json" },
+        });
+        // 429 is a policy refusal with a usable body, not a crash.
+        const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+        const outcome = interpretSearchResponse(body, local);
+        lastSearched.current = q;
+        lastStatus.current = outcome.status;
+        retryAfter.current = outcome.retryAfterSeconds;
+        setResults(outcome.places);
+        setSearchStatus(outcome.status);
+        setSearchError(
+          outcome.status === "limited"
+            ? t("map.searchLimited", { seconds: String(outcome.retryAfterSeconds) })
+            : outcome.status === "degraded"
+              ? t("map.searchUnavailable")
+              : null,
         );
-        if (!response.ok) throw new Error("search_failed");
-        const payload = (await response.json()) as {
-          results?: NominatimHit[];
-          degraded?: boolean;
-        };
-        const hits = Array.isArray(payload.results) ? payload.results : [];
-        const remote: SearchResult[] = hits
-          .map((hit) => ({
-            label: hit.display_name ?? "",
-            lat: Number(hit.lat),
-            lon: Number(hit.lon),
-          }))
-          .filter((hit) => hit.label && Number.isFinite(hit.lat) && Number.isFinite(hit.lon));
-        setResults([...local, ...remote].slice(0, 6));
-        setSearchError(payload.degraded ? t("map.searchError") : null);
       } catch {
-        // A network failure must not wipe the local matches or throw.
+        // A network failure keeps the local matches and says so.
+        lastStatus.current = "degraded";
         setResults(local);
-        setSearchError(t("map.searchError"));
+        setSearchStatus("degraded");
+        setSearchError(t("map.searchUnavailable"));
       } finally {
         setSearching(false);
       }
@@ -261,7 +282,7 @@ export function MapSheet({
     [providers, t],
   );
 
-  function chooseResult(result: SearchResult) {
+  function chooseResult(result: PlaceResult) {
     onCenterChange({ lat: result.lat, lon: result.lon });
     onAddressChange(result.label.split(",").slice(0, 3).join(", "));
     setQuery("");
@@ -439,48 +460,79 @@ export function MapSheet({
           <CollapseIcon className="size-4.5" />
         </button>
         <div className="flex min-w-0 flex-1 flex-col gap-2">
-          <div className="relative">
-            <label htmlFor="map-search" className="sr-only">
-              {t("map.searchLabel")}
-            </label>
-            <SearchIcon className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-ink-faint" />
-            <input
-              id="map-search"
-              value={query}
-              onChange={(event) => {
-                setQuery(event.target.value);
-                void runSearch(event.target.value);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  if (results[0]) chooseResult(results[0]);
-                  else void runSearch(query);
-                }
-              }}
-              placeholder={t("map.searchPlaceholder")}
-              className="min-h-11 w-full rounded-full border border-white/70 bg-white/92 pe-10 ps-9 text-sm text-ink shadow-[var(--shadow-float)] backdrop-blur placeholder:text-ink-faint focus:outline-none focus-visible:ring-2 focus-visible:ring-electric/50"
-              autoComplete="off"
-            />
-            {searching ? (
-              <Spinner className="absolute end-3 top-1/2 size-4 -translate-y-1/2 text-electric" />
-            ) : query ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setQuery("");
-                  setResults([]);
+          {/*
+            Search is a form with an explicit submit. There is deliberately no
+            debounce and no `onChange` fetch: the geocoder behind this control
+            forbids autocomplete, so a keystroke can only filter providers that
+            are already loaded.
+          */}
+          <form
+            className="flex items-center gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submitSearch(query);
+            }}
+            role="search"
+            aria-label={t("map.searchLabel")}
+          >
+            <div className="relative min-w-0 flex-1">
+              <label htmlFor="map-search" className="sr-only">
+                {t("map.searchLabel")}
+              </label>
+              <SearchIcon className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-ink-faint" />
+              <input
+                id="map-search"
+                value={query}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setQuery(value);
+                  refreshLocal(value);
                 }}
-                aria-label={t("map.clearSearch")}
-                className="absolute end-1 top-1/2 grid size-9 -translate-y-1/2 place-items-center rounded-full text-ink-faint hover:text-ink"
-              >
-                <XIcon className="size-4" />
-              </button>
-            ) : null}
-          </div>
+                placeholder={t("map.searchPlaceholder")}
+                aria-describedby="map-search-hint"
+                className="min-h-11 w-full rounded-full border border-white/70 bg-white/92 pe-10 ps-9 text-sm text-ink shadow-[var(--shadow-float)] backdrop-blur placeholder:text-ink-faint focus:outline-none focus-visible:ring-2 focus-visible:ring-electric/50"
+                autoComplete="off"
+                enterKeyHint="search"
+              />
+              {searching ? (
+                <Spinner className="absolute end-3 top-1/2 size-4 -translate-y-1/2 text-electric" />
+              ) : query ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery("");
+                    setResults([]);
+                    setSearchError(null);
+                    setSearchStatus("idle");
+                    lastSearched.current = "";
+                    lastStatus.current = "idle";
+                    retryAfter.current = 0;
+                  }}
+                  aria-label={t("map.clearSearch")}
+                  className="absolute end-1 top-1/2 grid size-9 -translate-y-1/2 place-items-center rounded-full text-ink-faint hover:text-ink"
+                >
+                  <XIcon className="size-4" />
+                </button>
+              ) : null}
+            </div>
+            <button
+              type="submit"
+              disabled={searching || query.trim().length < MIN_REMOTE_QUERY}
+              className="inline-flex min-h-11 shrink-0 items-center rounded-full bg-[linear-gradient(150deg,#2f6dff,#1b48d1)] px-4 text-[12.5px] font-semibold text-white shadow-[var(--shadow-float)] transition-transform active:scale-95 disabled:opacity-50"
+            >
+              {t("map.searchSubmit")}
+            </button>
+          </form>
+
+          <p
+            id="map-search-hint"
+            className="px-1 text-[10px] font-medium leading-relaxed text-white/70"
+          >
+            {searchStatus === "typing" ? t("map.searchHint") : t("map.privacyNote")}
+          </p>
 
           {results.length > 0 && (
-            <ul className="glass-strong max-h-56 overflow-y-auto rounded-2xl p-1.5 text-sm">
+            <ul className="glass-strong max-h-56 overflow-y-auto rounded-2xl p-1.5 text-sm" data-testid="map-search-results">
               {results.map((result) => (
                 <li key={`${result.label}-${result.lat}-${result.lon}`}>
                   <button
@@ -488,15 +540,32 @@ export function MapSheet({
                     onClick={() => chooseResult(result)}
                     className="flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-ink hover:bg-electric-soft/70"
                   >
-                    <PinIcon className="size-4 shrink-0 text-electric" />
+                    {result.source === "provider" ? (
+                      <StoreIcon className="size-4 shrink-0 text-royal" />
+                    ) : (
+                      <PinIcon className="size-4 shrink-0 text-electric" />
+                    )}
                     <span className="line-clamp-2 text-[13px]">{result.label}</span>
                   </button>
                 </li>
               ))}
             </ul>
           )}
+
+          {searchStatus === "empty" && (
+            <p
+              data-testid="map-search-empty"
+              className="rounded-2xl bg-white/90 px-3 py-2 text-[11px] font-medium text-ink-soft shadow"
+            >
+              {t("map.searchNoResults")}
+            </p>
+          )}
           {searchError && (
-            <p className="rounded-full bg-white/90 px-3 py-1.5 text-[11px] font-medium text-warn shadow">
+            <p
+              data-testid="map-search-error"
+              role="status"
+              className="rounded-2xl bg-white/90 px-3 py-2 text-[11px] font-medium text-warn shadow"
+            >
               {searchError}
             </p>
           )}

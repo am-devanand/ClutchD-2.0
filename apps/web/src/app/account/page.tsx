@@ -31,6 +31,7 @@ import {
   ArrowIcon,
   BellDotIcon,
   CheckIcon,
+  PinIcon,
   ShieldIcon,
   SparkIcon,
   UserIcon,
@@ -162,6 +163,31 @@ function AccountScreen() {
         <h1 className="mt-1 text-2xl font-semibold leading-tight text-ink">{t("account.title")}</h1>
         <p className="mt-1 text-[12.5px] leading-relaxed text-ink-soft">{t("account.subtitle")}</p>
       </header>
+
+      {/* Location disclosure. Deliberately concrete about what leaves the
+          device and what does not — an honest notice is worth more than a
+          reassuring one that is not true. */}
+      <section aria-labelledby="account-privacy" data-testid="account-privacy">
+        <Card tone="surface" className="space-y-2 p-4">
+          <div className="flex items-center gap-2">
+            <span className="grid size-8 place-items-center rounded-xl bg-electric-soft text-electric">
+              <PinIcon className="size-4" />
+            </span>
+            <h2 id="account-privacy" className="text-[13.5px] font-semibold text-ink">
+              {t("account.privacy.title")}
+            </h2>
+          </div>
+          <p className="text-[11.5px] leading-relaxed text-ink-soft">
+            {t("account.privacy.body")}
+          </p>
+          <p className="text-[11.5px] leading-relaxed text-ink-soft">
+            {t("account.privacy.geocoding")}
+          </p>
+          <p className="text-[11.5px] leading-relaxed text-ink-faint">
+            {t("account.privacy.limits")}
+          </p>
+        </Card>
+      </section>
 
       {/* Profile */}
       <Card className="p-4">

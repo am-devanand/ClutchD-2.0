@@ -13,6 +13,14 @@ os.environ.setdefault("RATE_LIMIT_REGISTER", "1000/minute")
 os.environ.setdefault("RATE_LIMIT_LOGIN", "1000/minute")
 os.environ.setdefault("RATE_LIMIT_WRITE", "1000/minute")
 
+# Geocoding is off unless a test opts in: no test may reach a real provider,
+# and the outbound gate must live in a temporary directory rather than the
+# deployment default (``/var/lib/clutchd``).
+os.environ.setdefault("GEOCODER_UPSTREAM", "")
+os.environ.setdefault("GEOCODER_REVERSE_UPSTREAM", "")
+os.environ.setdefault("GEOCODER_CONTACT_URL", "")
+os.environ.setdefault("GEOCODER_GATE_DIR", "/tmp/clutchd-test-geocoder-gate")
+
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.engine import make_url

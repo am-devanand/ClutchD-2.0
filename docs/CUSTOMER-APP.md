@@ -121,35 +121,89 @@ Details:
   each render an honest message plus a retry, and the map falls back to the
   customer's saved city.
 - **Search and reverse geocoding.** Both go through one same-origin route,
-  `apps/web/src/app/api/geocode/route.ts`:
-  - `GET /api/geocode?q=` → `SEARCH_UPSTREAM` (default Nominatim `/search`)
-  - `GET /api/geocode?lat=&lon=` → `REVERSE_UPSTREAM` (default Nominatim
-    `/reverse`), used to turn a GPS fix into a street address.
+  `apps/web/src/app/api/geocode/route.ts` — a thin shim over
+  `apps/web/src/lib/geocoder.ts`, which holds the whole policy. The API exposes
+  the identical behaviour at `GET /api/v1/geocode`
+  (`apps/api/app/api/v1/geocode.py` → `apps/api/app/core/geocoding.py`) for a
+  deployment that routes `/api/*` to FastAPI instead:
+  - `GET /api/geocode?q=` → `GEOCODER_UPSTREAM` (default Nominatim `/search`)
+  - `GET /api/geocode?lat=&lon=` → `GEOCODER_REVERSE_UPSTREAM` (default
+    Nominatim `/reverse`), used to turn a GPS fix into a street address.
 
-  The browser never contacts the geocoder directly: the query is the customer's
-  location, and the public service forbids browser-side autocomplete. Bounded
-  input (2–120 chars for search, coordinates clamped and restricted to the
-  Coimbatore service box), a required `User-Agent`, a 6 s timeout, a 60 s
-  in-memory cache capped at 200 entries per direction, and a soft
-  `{ results: [], degraded: true }` / `{ address: null, degraded: true }`
-  failure. Provider-name matching stays local and instant; a failed proxy keeps
-  those local hits and shows a calm notice instead of throwing.
+  **Typing is not search.** Nominatim's policy forbids autocomplete outright, so
+  the map has an explicit Search button (Enter submits the form) and a keystroke
+  only filters providers ClutchD already holds in memory. This is enforced in
+  three places, not one:
+
+  1. `apps/web/src/lib/place-search.ts` — pure client logic: `matchLocalProviders`
+     (device-side matching only, for queries at least `MIN_REMOTE_QUERY = 2`
+     characters long) and
+     `shouldQueryRemote`, which refuses a short query, an identical repeat, and
+     anything inside an active rate-limit window.
+  2. `apps/web/src/lib/geocoder.ts` — the server refuses a `q` shorter than two
+     characters (`tooShort`) before it can become a request, so the route cannot
+     be used as an autocomplete backend even by a script.
+  3. `e2e/customer-geocoder.spec.ts` — a real browser types a query one
+     character at a time and asserts **zero** requests reached `/api/geocode`,
+     then asserts exactly one request with the right `q` after Search.
+
+  **One request per second, application-wide.** The cache is checked first (60 s,
+  200 entries per direction), so a repeated query costs the provider nothing.
+  Anything that does reach the gate shares a single bucket: the provider meters
+  the *application*, not the endpoint, so search and reverse are one budget, not
+  two. The gate is a lease file, not an in-memory timer —
+  `apps/web/src/lib/geocoder-gate.ts` and `apps/api/app/core/geocoding.py` read
+  and write the same `<GEOCODER_GATE_DIR>/geocoder-<bucket>.stamp` under an
+  `O_EXCL` lock, so two web workers, or the web tier and the API, cannot each
+  spend a separate second. A refused request gets `429` with `retry-after` and a
+  `{ limited: true, retryAfterMs }` body; it is never queued and never silently
+  allowed. `GEOCODER_MIN_INTERVAL_MS` is floored at 1000 in both tiers, so no
+  deployment can configure its way under the policy.
+
+  Honest limits of that design: it is cross-*process*, not distributed
+  consensus. It is sound on a POSIX filesystem shared by containers on one host
+  (the compose file mounts one `geocoder-gate` volume into `web` and `api`). On
+  storage that does not honour `O_EXCL`, or across hosts with unsynchronised
+  clocks, it degrades to "approximately one per second". Every read failure
+  **fails closed** — a gate that cannot be read refuses traffic rather than
+  quietly stopping the limit. If you need a hard guarantee across hosts, run a
+  self-hosted geocoder (below) rather than stretching this one.
+
+  **The contact value is not invented.** Nominatim requires a User-Agent that
+  identifies the application and a way to contact its operator. There is no
+  default: `GEOCODER_CONTACT_URL` (or `GEOCODER_USER_AGENT`) must be set to
+  something the deployment actually owns, and until it is, the proxy refuses to
+  call out (`{ notConfigured: true, degraded: true }`) instead of pretending to
+  be compliant. A placeholder address would be worse than none.
 
   **What proxying does and does not change.** It removes the third party from
   the *browser* — no visitor IP, referrer or client identifiers reach Nominatim,
   and the request carries a ClutchD User-Agent as their policy requires. It does
-  **not** remove external processing: the query text and the coordinates are
-  still sent to OpenStreetMap's public Nominatim instance, and ClutchD's own
-  server becomes the apparent client. That is an accepted trade-off for a
-  dev/internal deployment; a production deployment that must keep location data
-  in-house needs a self-hosted or commercially licensed geocoder behind
-  `GEOCODER_UPSTREAM` / `GEOCODER_REVERSE_UPSTREAM`. Nothing here is a
-  privacy guarantee, and it should not be described as one.
+  **not** remove external processing: the query text, and the coordinates of a
+  reverse lookup, are still sent to the configured provider. ClutchD's own
+  server becomes the apparent client; nothing is anonymised. That is why the
+  customer is told so, in plain words, in two places: next to the search field
+  (`map.privacyNote`) and in **Account → Location and privacy**
+  (`account.privacy.*`, `data-testid="account-privacy"`). Both say the provider
+  receives the query and that proxying does not anonymise it; neither claims
+  that location data never reaches a third party. A production deployment that
+  must keep location data in-house needs a self-hosted or commercially licensed
+  geocoder behind `GEOCODER_UPSTREAM` / `GEOCODER_REVERSE_UPSTREAM` — and, if it
+  sets the public Nominatim URLs, should treat that as development-only.
 
-  The location query is not logged. The geocode route has no request logging at
-  all, and neither the map sheet nor the shell prints the query or the
-  coordinates; the only `console` call in the customer app is the panel error
-  boundary reporting a component failure (never request data).
+  **No location data in logs.** Neither proxy logs a query or a coordinate; only
+  counts and decisions are ever emitted (`logger.warning("geocoder search
+  degraded")` carries no payload). The map sheet and shell print no query text,
+  and the only `console` call in the customer app is the panel error boundary
+  reporting a component failure.
+- **Bounded input, soft failure.** Input is clamped (2–120 chars for search;
+  coordinates range-checked and restricted to the Coimbatore service box, with
+  `outOfArea` for anything else), a 6 s `AbortSignal.timeout` bounds every
+  upstream call, and failures are ordinary answers: `{ results: [], degraded:
+  true }` / `{ address: null, degraded: true }`. The UI has four distinct states
+  — results, "nothing found" (`map.searchNoResults`), rate-limited with a wait
+  (`map.searchLimited`), and unavailable (`map.searchUnavailable`) — because
+  "nowhere near you exists" and "nobody was asked" must not look the same.
 - **A geocoder being down is not a broken map**: the local matches survive, the
   error is announced in text, and the map still pans, zooms and books.
 - **Markers.** A service pin for the chosen job location, a distinct pin per

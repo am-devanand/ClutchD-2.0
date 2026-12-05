@@ -774,6 +774,20 @@ export const en = {
   "map.useMyLocation": "Use my location",
   "map.gpsActive": "GPS connected",
   "map.locatingAddress": "Finding your address…",
+  "map.searchSubmit": "Search",
+  "map.searchLimited": "The map service allows one search per second. Try again in {seconds}s.",
+  "map.searchUnavailable": "Place search is unavailable right now. Nearby providers still work.",
+  "map.searchNoResults": "No matching place found. Try a landmark or a street name.",
+  "map.searchHint": "Type to filter nearby providers, then press Search for places.",
+  "account.privacy.title": "Location and privacy",
+  "account.privacy.body":
+    "When you open the map, ClutchD asks this browser for your location so it can centre the map and suggest nearby providers. Your coordinates are held in the app session, not stored on your device.",
+  "account.privacy.geocoding":
+    "Searching for a place sends the text you type, and reverse-looking up your GPS position for an address sends those coordinates, to a map data provider outside ClutchD. Locally known providers are matched on your device and are never sent.",
+  "account.privacy.limits":
+    "Nothing here is anonymised by passing through ClutchD: the provider still receives the query. You can type the address yourself instead of using search, and you can deny location access and pick a spot on the map.",
+  "map.privacyNote":
+    "Place search sends the text you type, and labelling your GPS pin sends those coordinates, to a map data provider outside ClutchD. Proxying keeps the request same-origin; it does not anonymise it.",
   "map.approxAddress": "Approximate pin in {city}",
   "map.gpsIdle": "GPS off",
   "map.permissionDenied": "Location permission was denied. Drag the pin or search instead.",

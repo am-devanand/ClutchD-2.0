@@ -241,7 +241,9 @@ test("a GPS fix is turned into an address, never a status string", () => {
 });
 
 test("the geocoder proxy bounds input, times out and stays same-origin", () => {
-  const route = read("src/app/api/geocode/route.ts");
+  // The policy moved to `src/lib/geocoder.ts` so it can be tested without a
+  // request object; the route is a shim over it. The assertions are unchanged.
+  const route = read("src/lib/geocoder.ts");
   // Both search and reverse are served from this origin.
   assert.match(route, /SEARCH_UPSTREAM/);
   assert.match(route, /REVERSE_UPSTREAM/);
@@ -321,7 +323,7 @@ test("place search goes through a same-origin proxy, never a third party", () =>
   assert.ok(!/https?:\/\/nominatim/.test(sheet), "map-sheet must not call a third party");
   assert.match(sheet, /`\/api\/geocode\?q=\$\{encodeURIComponent\(q\)\}`/);
 
-  const route = read("src/app/api/geocode/route.ts");
+  const route = read("src/lib/geocoder.ts");
   assert.match(route, /User-Agent/);
   assert.match(route, /AbortSignal\.timeout/);
   // Failure is soft: a missing geocoder must not break the map.
@@ -329,6 +331,12 @@ test("place search goes through a same-origin proxy, never a third party", () =>
   assert.match(route, /status: 200/);
   // The proxy must not touch the product API.
   assert.ok(!route.includes("/api/v1"), "geocoder proxy must not call the product API");
+
+  // The route itself stays a shim: no policy, no upstream URL, no fetch.
+  const shim = read("src/app/api/geocode/route.ts");
+  assert.match(shim, /from "@\/lib\/geocoder"/);
+  assert.ok(!shim.includes("fetch("), "the route must not fetch upstream itself");
+  assert.ok(!/nominatim/.test(shim), "the route must not embed an upstream URL");
 });
 
 test("the map tile upstream is configurable and not hard-coded into the browser", () => {
@@ -354,4 +362,65 @@ test("an unknown provider kind never prints a raw enum", () => {
     !/return humanise\(kind\)/.test(sheet),
     "falling back to humanise() would show physical_garage on a Tamil screen",
   );
+});
+
+// ── Geocoder deployment contract ────────────────────────────────────────────
+
+const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
+const readRepo = (relative: string) => readFileSync(join(repoRoot, relative), "utf8");
+
+test("every geocoder request goes through the shared, cross-process gate", () => {
+  const lib = read("src/lib/geocoder.ts");
+  // One bucket for search and reverse: the provider meters the application.
+  assert.match(lib, /UPSTREAM_BUCKET = "upstream"/);
+  assert.equal((lib.match(/key: UPSTREAM_BUCKET/g) ?? []).length, 2);
+  // The gate is consulted before the upstream call and a refusal is a 429,
+  // never a silent bypass.
+  assert.match(lib, /if \(!slot\.allowed\)/);
+  assert.match(lib, /status: 429/);
+  assert.match(lib, /retry-after/);
+  // Configuration cannot go below the policy floor.
+  assert.match(lib, /raw >= 1_000/);
+  // No query or coordinate is logged.
+  assert.doesNotMatch(lib, /console\.(log|info|warn|error)/);
+});
+
+test("the API twin shares the same lease directory and bucket", () => {
+  const api = readRepo("apps/api/app/core/geocoding.py");
+  assert.match(api, /UPSTREAM_BUCKET = "upstream"/);
+  assert.match(api, /geocoder-\{digest\}/);
+  assert.match(api, /O_EXCL/);
+  // The configured interval is floored at the policy value in both tiers.
+  assert.match(
+    readRepo("apps/api/app/core/config.py"),
+    /geocoder_min_interval_ms: int = Field\(default=1_000, ge=1_000\)/,
+  );
+  assert.doesNotMatch(api, /logger\.(info|warning|error)\([^)]*query/);
+});
+
+test("production routing and compose keep /api/geocode on the web tier", () => {
+  const caddy = readRepo("infra/Caddyfile");
+  const geocodeAt = caddy.indexOf("@geocode path /api/geocode");
+  const apiAt = caddy.indexOf("@api path /api/*");
+  assert.ok(geocodeAt >= 0, "Caddy must route /api/geocode explicitly");
+  assert.ok(geocodeAt < apiAt, "the /api/geocode matcher must precede /api/*");
+
+  const compose = readRepo("infra/docker-compose.yml");
+  // One volume, mounted into both tiers: this is what makes the limit global
+  // instead of per process.
+  assert.equal((compose.match(/geocoder-gate:\/var\/lib\/clutchd\/geocoder-tokens/g) ?? []).length, 2);
+  assert.match(compose, /GEOCODER_GATE_DIR: \/var\/lib\/clutchd\/geocoder-tokens/);
+});
+
+test("no deployment default invents a contact address", () => {
+  for (const file of [".env.example", "infra/docker-compose.yml"]) {
+    const source = readRepo(file);
+    assert.doesNotMatch(
+      source,
+      /GEOCODER_CONTACT_URL=\S+@/,
+      `${file} must not contain an invented email`,
+    );
+  }
+  const example = readRepo(".env.example");
+  assert.match(example, /^GEOCODER_CONTACT_URL=\s*$/m);
 });

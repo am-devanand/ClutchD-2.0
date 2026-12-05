@@ -69,6 +69,16 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-clutchd}:${POSTGRES_PASSWORD:-clutchd}@db:5432/${POSTGRES_DB:-clutchd}
       SYNC_DATABASE_URL: postgresql://${POSTGRES_USER:-clutchd}:${POSTGRES_PASSWORD:-clutchd}@db:5432/${POSTGRES_DB:-clutchd}
       REDIS_URL: redis://redis:6379/0
+      # Geocoder: the API serves /api/v1/geocode for deployments that route
+      # /api/* here. It shares one outbound budget with the web tier through
+      # the geocoder-gate volume below. Empty URLs = this tier does not geocode.
+      GEOCODER_UPSTREAM: ${GEOCODER_UPSTREAM:-}
+      GEOCODER_REVERSE_UPSTREAM: ${GEOCODER_REVERSE_UPSTREAM:-}
+      GEOCODER_USER_AGENT: ${GEOCODER_USER_AGENT:-}
+      GEOCODER_CONTACT_URL: ${GEOCODER_CONTACT_URL:-}
+      GEOCODER_GATE_DIR: /var/lib/clutchd/geocoder-tokens
+    volumes:
+      - geocoder-gate:/var/lib/clutchd/geocoder-tokens
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -99,6 +109,21 @@ services:
     environment:
       NODE_ENV: production
       PORT: "3000"
+      # Same-origin geocoder proxy. The browser only ever calls /api/geocode on
+      # this origin; the server forwards to the configured provider. Without a
+      # real contact value the proxy refuses to call out rather than pretend.
+      GEOCODER_UPSTREAM: ${GEOCODER_UPSTREAM:-https://nominatim.openstreetmap.org/search}
+      GEOCODER_REVERSE_UPSTREAM: ${GEOCODER_REVERSE_UPSTREAM:-https://nominatim.openstreetmap.org/reverse}
+      GEOCODER_USER_AGENT: ${GEOCODER_USER_AGENT:-}
+      GEOCODER_CONTACT_URL: ${GEOCODER_CONTACT_URL:-}
+      GEOCODER_GATE_DIR: /var/lib/clutchd/geocoder-tokens
+      GEOCODER_MIN_INTERVAL_MS: ${GEOCODER_MIN_INTERVAL_MS:-1000}
+      MAP_TILE_UPSTREAM: ${MAP_TILE_UPSTREAM:-https://tile.openstreetmap.org}
+    volumes:
+      # One lease directory mounted into both containers: this is what makes
+      # the one-request-per-second rule an application budget instead of a
+      # per-process timer that doubles under load.
+      - geocoder-gate:/var/lib/clutchd/geocoder-tokens
 
   caddy:
     image: caddy:2-alpine
@@ -117,6 +142,7 @@ services:
       - api
 
 volumes:
+  geocoder-gate:
   pgdata:
   redisdata:
   caddydata:
