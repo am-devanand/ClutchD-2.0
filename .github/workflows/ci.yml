@@ -504,10 +504,13 @@ jobs:
         working-directory: apps/${{ matrix.app }}/ios
         run: |
           # A build that "succeeds" but produces no bundle is a silent failure.
-          # Collect matches, then fail when the set is empty (or ambiguous).
-          mapfile -t apps < <(find build -maxdepth 6 -name "*.app" -type d -print)
-          printf '%s\n' "${apps[@]}"
-          if [ "${#apps[@]}" -ne 1 ]; then
-            echo "Expected exactly one .app bundle under ios/build, found ${#apps[@]}" >&2
+          # Collect matches into a file so this works on macOS bash 3.2 (no
+          # mapfile/arrays), then fail when the set is empty or ambiguous.
+          apps_file="$RUNNER_TEMP/ios-app-bundles.txt"
+          find build -maxdepth 6 -name "*.app" -type d -print > "$apps_file"
+          cat "$apps_file"
+          count=$(wc -l < "$apps_file" | tr -d '[:space:]')
+          if [ "$count" -ne 1 ]; then
+            echo "Expected exactly one .app bundle under ios/build, found $count" >&2
             exit 1
           fi
