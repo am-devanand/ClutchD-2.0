@@ -5,6 +5,8 @@
   "description": "ClutchD 2.0 monorepo — vehicle care platform for Coimbatore",
   "workspaces": [
     "apps/web",
+    "apps/mobile-customer",
+    "apps/mobile-provider",
     "packages/*"
   ],
   "scripts": {
@@ -16,6 +18,9 @@
     "test:e2e:install": "playwright install chromium",
     "test:e2e:report": "playwright show-report",
     "typecheck": "npm --workspace @clutchd/web run typecheck",
+    "typecheck:mobile": "npm --workspace @clutchd/mobile-core run typecheck && npm --workspace @clutchd/mobile-customer run typecheck && npm --workspace @clutchd/mobile-provider run typecheck",
+    "test:mobile": "npm --workspace @clutchd/mobile-core run test && npm --workspace @clutchd/mobile-customer run test && npm --workspace @clutchd/mobile-provider run test",
+    "doctor:mobile": "npm --workspace @clutchd/mobile-customer run doctor && npm --workspace @clutchd/mobile-provider run doctor",
     "test:e2e:update": "bash scripts/update-visual-baselines.sh"
   },
   "engines": {

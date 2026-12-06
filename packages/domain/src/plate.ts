@@ -34,12 +34,12 @@ export function parsePlate(raw: string | null | undefined): PlateParts | null {
   let rest = cleaned.slice(2);
   const districtMatch = rest.match(/^(\d{1,2})/);
   if (!districtMatch) return null;
-  const district = districtMatch[1];
+  const district = districtMatch[1]!;
   rest = rest.slice(district.length);
 
   const seriesMatch = rest.match(/^([A-Z]{1,3})/);
   if (!seriesMatch) return null;
-  const series = seriesMatch[1];
+  const series = seriesMatch[1]!;
   rest = rest.slice(series.length);
 
   if (rest.length < 1 || rest.length > 4 || !/^\d+$/.test(rest)) return null;
@@ -88,7 +88,7 @@ export function formatPlateLive(raw: string | null | undefined): string {
   let district = "";
   const districtMatch = rest.match(/^(\d{1,2})/);
   if (districtMatch) {
-    district = districtMatch[1];
+    district = districtMatch[1]!;
     rest = rest.slice(district.length);
   }
   if (!rest) return district ? `${state}-${district}` : state;
@@ -96,7 +96,7 @@ export function formatPlateLive(raw: string | null | undefined): string {
   let series = "";
   const seriesMatch = rest.match(/^([A-Z]{1,3})/);
   if (seriesMatch) {
-    series = seriesMatch[1];
+    series = seriesMatch[1]!;
     rest = rest.slice(series.length);
   }
   if (!rest) {

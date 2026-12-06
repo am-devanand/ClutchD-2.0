@@ -1,0 +1,40 @@
+{
+  "name": "@clutchd/mobile-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Reusable, framework-light mobile foundation for the ClutchD Customer and Provider apps.",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./api": "./src/api/index.ts",
+    "./session": "./src/session/index.ts",
+    "./session/expo": "./src/session/expo-secure-storage.ts",
+    "./i18n": "./src/i18n/index.ts",
+    "./theme": "./src/theme/index.ts",
+    "./ui": "./src/ui/index.ts",
+    "./hooks": "./src/hooks/index.ts",
+    "./push": "./src/push/index.ts",
+    "./format": "./src/format/index.ts"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@clutchd/contracts": "*",
+    "@clutchd/domain": "*"
+  },
+  "peerDependencies": {
+    "expo-secure-store": ">=15.0.0",
+    "react": ">=19.0.0",
+    "react-native": ">=0.88.0",
+    "react-native-safe-area-context": ">=5.4.0"
+  },
+  "peerDependenciesMeta": {
+    "expo-secure-store": {
+      "optional": true
+    }
+  }
+}

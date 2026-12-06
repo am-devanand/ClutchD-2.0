@@ -13,10 +13,12 @@ English and Tamil, INR only, every amount stored as integer paise.
 | Path | Purpose |
 | --- | --- |
 | `apps/api` | FastAPI + async SQLAlchemy 2 + PostgreSQL/PostGIS + Redis |
-| `apps/web` | Next.js 16 App Router + React 19 + Tailwind 4 |
-| `apps/mobile` | Capacitor shell (reserved, not started) |
+| `apps/web` | Next.js 16 App Router + React 19 + Tailwind 4 (Admin console) |
+| `apps/mobile-customer` | Expo SDK 58 native Customer app (Android + iOS) |
+| `apps/mobile-provider` | Expo SDK 58 native Provider app (Android + iOS) |
+| `packages/mobile-core` | Shared mobile API client, secure session, i18n, theme, UI primitives |
 | `packages/domain` | Canonical taxonomy JSON + pure TypeScript helpers |
-| `packages/contracts` | Wire-format types shared with the web client |
+| `packages/contracts` | Wire-format types shared with the web and mobile clients |
 | `infra` | Docker Compose, Dockerfiles, Caddy, systemd units |
 | `scripts` | Secret scan and developer utilities |
 | `docs` | V1 audit, reuse matrix, architecture, plans, migration log |
@@ -54,6 +56,30 @@ make typecheck     # tsc across the web app
 make build         # production Next.js build
 make secret-scan   # fails on committed credentials
 ```
+
+### Native mobile apps
+
+The Customer and Provider apps are real Expo/React Native builds (Expo SDK 58,
+React Native 0.88, New Architecture). They are not a WebView or Capacitor
+shell. See `docs/MOBILE-PRODUCTION-ROADMAP.md` and the ADRs in
+`docs/decisions/`.
+
+```bash
+make install-mobile     # npm workspaces (also covered by `make install`)
+make typecheck-mobile   # tsc across mobile-core and both apps
+make test-mobile        # Node tests for mobile-core and both apps
+make doctor-mobile      # expo-doctor for both apps
+
+# Run an app against a local API (needs an Expo dev build, not Expo Go):
+cd apps/mobile-customer && npx expo start
+cd apps/mobile-provider && npx expo start
+```
+
+Native projects (`android/`, `ios/`) are generated on demand with
+`npx expo prebuild` and are **not** committed. Production identifiers come from
+`CUSTOMER_APP_ID` / `PROVIDER_APP_ID`; development and preview identifiers are
+derived automatically. See `docs/MOBILE-PRODUCTION-ROADMAP.md` for build and
+store constraints.
 
 The API test suite runs against SQLite with the fake payment gateway. Most tests
 need no external services, but the geocoder budget is a cross-process,
@@ -171,9 +197,12 @@ Alternative: `infra/systemd/` contains hardened units for a VM install.
 
 Foundation complete: domain, database schema, auth, providers, vehicles,
 bookings, payments, reviews, admin, WebSocket tracking, web UI and tests.
-Not yet built: Capacitor shell, dispatch workers, notifications delivery,
-payouts/settlement, search ranking beyond distance/expertise, and media upload
-storage. `docs/V2-ROADMAP.md` keeps the list honest.
+Native mobile foundation is in progress: Customer and Provider Expo apps with
+secure sessions, typed API client, localization, and shared UI primitives.
+Not yet built: native booking/payment flows, native maps, push delivery
+worker, dispatch workers, payouts/settlement, search ranking beyond
+distance/expertise, and media upload storage. `docs/V2-ROADMAP.md` and
+`docs/MOBILE-PRODUCTION-ROADMAP.md` keep the list honest.
 
 ## License
 

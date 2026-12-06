@@ -4,21 +4,26 @@ API_DIR := apps/api
 VENV := $(API_DIR)/.venv
 COMPOSE := docker compose -f infra/docker-compose.yml
 
-.PHONY: help install install-api install-web dev dev-api dev-web \
-        migrate migration verify-migrations test test-api test-web test-domain lint \
-        typecheck build docker-up docker-down docker-logs secret-scan clean
+.PHONY: help install install-api install-web install-mobile dev dev-api dev-web \
+        migrate migration verify-migrations test test-api test-web test-domain \
+        test-mobile typecheck typecheck-mobile doctor-mobile build docker-up \
+        docker-down docker-logs secret-scan clean
 
 help:
 	@echo "ClutchD 2.0"
 	@echo ""
 	@echo "  make install       Install API (editable, dev extras) and web dependencies"
+	@echo "  make install-mobile  Install npm workspaces (native apps included)"
 	@echo "  make dev-api       Run the API with reload on :8000"
 	@echo "  make dev-web       Run the web app on :3000"
 	@echo "  make migrate       Apply Alembic migrations"
 	@echo "  make verify-migrations  Replay migrations on PostgreSQL (needs TEST_POSTGRES_URL)"
 	@echo "  make test          API + web + domain tests"
+	@echo "  make test-mobile   Native Customer/Provider + mobile-core tests"
 	@echo "  make lint          ruff check (API)"
 	@echo "  make typecheck     tsc --noEmit (web/domain/contracts)"
+	@echo "  make typecheck-mobile  tsc across mobile-core and both native apps"
+	@echo "  make doctor-mobile   expo-doctor for both native apps"
 	@echo "  make build         Production build of the web app"
 	@echo "  make docker-up     Full stack behind Caddy (infra/docker-compose.yml)"
 	@echo "  make secret-scan   Scan the tree for committed credentials"
@@ -32,6 +37,11 @@ install-api:
 
 install-web:
 	npm ci --no-audit --no-fund
+
+# The native apps and packages/mobile-core are npm workspaces, so the existing
+# workspace install covers them. This alias keeps the mobile workflow explicit.
+install-mobile:
+	npm install --no-audit --no-fund
 
 dev: dev-api
 
@@ -69,11 +79,20 @@ test-domain:
 test-web:
 	npm --workspace @clutchd/web run test
 
+test-mobile:
+	npm run test:mobile
+
 lint:
 	cd $(API_DIR) && .venv/bin/ruff check app tests
 
 typecheck:
 	npm run typecheck
+
+typecheck-mobile:
+	npm run typecheck:mobile
+
+doctor-mobile:
+	npm run doctor:mobile
 
 build:
 	npm run build

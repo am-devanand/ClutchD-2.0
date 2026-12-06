@@ -163,15 +163,26 @@ and a written procedure.
 
 ---
 
-## Phase 3 — Mobile and expansion (Later)
+## Phase 3 — Native mobile apps (In progress)
 
-- Capacitor shell for Android/iOS using the same API and contracts.
-- Secure token storage (Keychain/Keystore), biometric unlock.
-- Push notifications wired to the outbox worker.
-- Tamil-first onboarding and low-bandwidth image handling.
-- Additional cities behind configuration (service radius, pricing policy,
-  provider supply) without forking the codebase.
-- Google/Apple sign-in with mandatory, fail-closed state validation.
+Two separate Expo/React Native applications share the existing API, contracts
+and domain helpers. The Next.js app remains the Admin console. The foundation
+ships in PR #6; delivery is sequenced in `docs/MOBILE-PRODUCTION-ROADMAP.md`.
+
+- **Customer app** (`apps/mobile-customer`): booking flow, vehicle selection,
+  server-quoted pricing, native map tracking, Razorpay hosted checkout, push
+  status updates.
+- **Provider app** (`apps/mobile-provider`): Virtual Garage first, then
+  mechanics and physical garages; offer accept/decline, job state transitions,
+  availability, KYC identifiers, push offer alerts.
+- Shared `packages/mobile-core`: typed API client, secure session (refresh token
+  in Keychain/Keystore, access token in memory), i18n, theme and UI primitives.
+- Platform decisions in `docs/decisions/ADR-0001` … `ADR-0006`: native platform,
+  maps, session security, API caching, push/background, payments and New
+  Architecture.
+- Later: biometric unlock, Tamil-first onboarding polish, additional cities
+  behind configuration, and Google/Apple sign-in with fail-closed state
+  validation.
 
 ---
 
