@@ -32,10 +32,12 @@ ClutchD-2.0/
 ├── apps/
 │   ├── api/                 FastAPI service (Python 3.11+)
 │   ├── web/                 Next.js 16 App Router (React 19, Tailwind 4)
-│   └── mobile/              reserved Capacitor shell (not started)
+│   ├── mobile-customer/     Expo SDK 58 native Customer app
+│   └── mobile-provider/     Expo SDK 58 native Provider app
 ├── packages/
 │   ├── domain/              canonical taxonomy.json + pure TS helpers
-│   └── contracts/           wire-format TypeScript types
+│   ├── contracts/           wire-format TypeScript types
+│   └── mobile-core/         shared mobile API/session/i18n/theme/UI
 ├── infra/                   Dockerfiles, Compose, Caddy, systemd units
 ├── scripts/                 secret scan and developer utilities
 ├── docs/                    audit, plans, decisions, migration log
@@ -163,14 +165,17 @@ This makes a stolen refresh token single-use and detectable.
 
 ### Web vs mobile
 
-| | Web | Mobile (planned) |
+| | Web | Native mobile |
 | --- | --- | --- |
-| Access token | httpOnly cookie | Bearer header |
-| Refresh token | httpOnly cookie, path `/api/v1/auth` | OS secure storage |
+| Access token | httpOnly cookie | Bearer header, memory only |
+| Refresh token | httpOnly cookie, path `/api/v1/auth` | Keychain/Keystore via `expo-secure-store` |
 | CSRF | double-submit cookie + Origin check | not applicable |
-| Logout | clears cookies and revokes session | revokes session |
+| Client header | cookie session | `X-Client-Type: mobile` |
+| Logout | clears cookies and revokes session | revokes session by `sid`, clears secure storage |
 
-The web never stores tokens in `localStorage` or `sessionStorage`.
+The web never stores tokens in `localStorage` or `sessionStorage`. The native
+apps never store the access token on disk; the refresh token is the only
+credential at rest and is rotated on launch and on every 401 (see ADR-0003).
 
 ### CSRF and origins
 
@@ -350,6 +355,36 @@ refuses `PAYMENT_GATEWAY=fake`.
 The visual language (paper/ink, terracotta, teal) is new; no V1 layout was
 copied.
 
+### Native mobile applications
+
+Two separate Expo SDK 58 / React Native 0.88 apps (New Architecture) share the
+same FastAPI backend and `packages/contracts` / `packages/domain` types:
+
+- `apps/mobile-customer` — welcome, login/register, session restore, tab shell
+  (home, bookings, vehicles, account), add-vehicle with plate validation,
+  language toggle, contextual push opt-in.
+- `apps/mobile-provider` — welcome/login/register, capability selection
+  (Virtual Garage first), dashboard with availability and KYC summary, offer
+  accept/decline, job state actions, KYC identifier submission, account.
+
+Shared code lives in `packages/mobile-core`:
+
+- `api/` — typed `ApiClient`, PII-safe `MobileApiError`, one refresh-and-retry.
+- `session/` — `SessionController` (single-flight rotation, replay sign-out) and
+  the SecureStore adapter.
+- `i18n/`, `theme/`, `ui/` — typed dictionaries, design tokens, and primitives
+  (`AppText`, `Button`, `TextField`, `Screen`, `Card`, `Badge`, `StateView`,
+  `ListRow`).
+- `hooks/` — `useApiResource` and `useAsyncAction` with explicit refetch.
+- `format/` — paise, date, distance, reference and initials helpers.
+
+Navigation is file-based (Expo Router) with protected route groups. Native
+projects are generated with `expo prebuild` and are not committed. Business
+rules (pricing, dispatch, status transitions, authorization) remain entirely
+server-side; the apps mirror the state machine and never decide it. Decisions
+are recorded in `docs/decisions/ADR-0001` … `ADR-0006` and the delivery plan is
+`docs/MOBILE-PRODUCTION-ROADMAP.md`.
+
 ---
 
 ## 10. Security controls
@@ -409,8 +444,12 @@ See `.env.example` for every variable with placeholders.
 4. No payout/settlement ledger.
 5. Offer expiry relies on read-time checks plus a future sweeper.
 6. Search is distance/expertise based; no ranking by conversion or recency.
-7. Google OAuth and Capacitor are not implemented.
+7. Google OAuth is not implemented.
 8. Media storage is a local directory; object storage is a deployment task.
+9. Native apps have no maps, payment checkout, account deletion or background
+   location yet; those are Customer milestones in the mobile roadmap.
+10. Native Android/iOS binaries must be produced on a provisioned builder; the
+    review host has no Android SDK or macOS toolchain.
 
 These are deliberate boundaries, recorded so they cannot be mistaken for
 finished features.

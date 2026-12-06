@@ -842,6 +842,81 @@ repair, concurrency races and evidence preservation.
 
 ---
 
+## 2026-12-06 — Native mobile foundation (PR #6)
+
+### Changed
+- Added `apps/mobile-customer` and `apps/mobile-provider`: two Expo SDK 58 /
+  React Native 0.88.1 / React 19.3.0 applications with Expo Router, the New
+  Architecture, and strict TypeScript.
+- Added `packages/mobile-core`: typed `ApiClient` with one refresh-and-retry,
+  PII-safe errors, `SessionController` (single-flight refresh, replay sign-out,
+  Keychain/Keystore adapter), i18n, theme tokens, UI primitives, push
+  orchestration, data hooks and display helpers.
+- Customer: welcome, login, register, session restore, tab shell (home,
+  bookings, vehicles, account), add-vehicle with plate validation, contextual
+  push opt-in, language toggle.
+- Provider: welcome/login/register, capability selection (Virtual Garage
+  first), dashboard with availability and KYC summary, offers accept/decline,
+  job state actions, KYC identifier submission with local camera/document
+  demonstration, account and language toggle.
+- Shared wire types from `packages/contracts`; taxonomy and pure helpers from
+  `packages/domain`. No pricing, dispatch or authorization logic on the client.
+- Native build configuration: `app.config.ts`, per-app `eas.json`
+  (development/preview/production), CNG via `expo prebuild`, deep-link schemes,
+  Android `targetSdk 36`, iOS deployment target `16.4`. Development identifiers
+  `com.clutchd.customer.dev` / `com.clutchd.provider.dev`; production requires
+  owner-supplied `CUSTOMER_APP_ID` / `PROVIDER_APP_ID` and fails closed.
+- Permission minimisation: location is when-in-use only; `NSLocationAlways*`,
+  microphone and `SYSTEM_ALERT_WINDOW` are removed/blocked; no background
+  location is requested.
+- Pinned Expo module ranges to the SDK 58 bundled versions instead of `*`.
+- Bumped web `react`/`react-dom` to `19.3.0` to satisfy the RN 0.88 peer range.
+- Added ADR-0001…ADR-0006, `docs/MOBILE-PRODUCTION-ROADMAP.md`, Makefile mobile
+  targets, and CI jobs: mobile quality, Android native compile, iOS simulator
+  compile. Removed the obsolete Capacitor placeholder `apps/mobile/README.md`.
+
+### Why
+- Native push, secure storage, camera and contextual location cannot be
+  delivered honestly by a WebView/Capacitor shell. Separate Customer and
+  Provider apps get distinct identities, review narratives and release cadence
+  on one account system and one backend.
+
+### Verified
+| Command | Result |
+| --- | --- |
+| `make test` (API `pytest -q`) | 156 passed, 80 skipped |
+| `make test` (domain) | 32 passed |
+| `make test` (web helpers) | 162 passed, 11 skipped |
+| `make lint` (`ruff check app tests`) | clean |
+| `make typecheck` (web `tsc --noEmit`) | clean |
+| `make secret-scan` | clean |
+| `npm run typecheck:mobile` | clean (core + both apps) |
+| `npm run test:mobile` | 91 passed (43 core, 26 customer, 22 provider) |
+| `npm run doctor:mobile` | 20/20 checks passed, both apps |
+| `npx expo install --check` (both apps) | dependencies up to date |
+| `npx expo export --platform android` (both apps) | JS bundles produced (3.1MB / 3.2MB) |
+| `npx expo prebuild --platform android` | `targetSdkVersion 36`, `.dev` identifiers |
+| `npx expo prebuild --platform ios` | deployment target 16.4, `SceneDelegate.swift` |
+
+### Native compilation status
+- **Android:** local `./gradlew assembleDebug` is blocked on this host because
+  no Android SDK/NDK is installed: `SDK location not found. Define a valid SDK
+  location with an ANDROID_HOME environment variable or by setting the sdk.dir
+  path ... android/local.properties`. CI performs the real `assembleDebug` on a
+  GitHub-hosted Ubuntu runner with JDK 17 and Android platform 36.
+- **iOS:** this host is Linux (no macOS/Xcode/CocoaPods), so simulator
+  compilation is unavailable locally. CI performs it on a GitHub-hosted macOS
+  runner with code signing disabled.
+- No APK, AAB or IPA was produced on this host. Metro exports and prebuild are
+  **not** installable release binaries.
+
+### Open
+- Confirm EAS project id (`EAS_PROJECT_ID`) and production store identifiers.
+- Push delivery worker, native maps, payment checkout and account deletion are
+  scheduled in `docs/MOBILE-PRODUCTION-ROADMAP.md`.
+
+---
+
 ## Template for future entries
 
 ```
