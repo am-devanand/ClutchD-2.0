@@ -423,11 +423,15 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
       - name: Install
         run: npm ci --no-audit --no-fund
+      # The GitHub-hosted image already ships the Android SDK and cmdline-tools.
+      # Install only the API 36 platform and build-tools; the legacy `tools`
+      # package no longer exists in the SDK repository.
       - name: Install Android platform 36
-        run: sdkmanager --install "platforms;android-36" "build-tools;36.0.0"
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "platform-tools"
       - name: Generate native project (prebuild)
         working-directory: apps/${{ matrix.app }}
         run: npx expo prebuild --platform android --no-install
