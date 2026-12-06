@@ -20,7 +20,10 @@ from app.schemas import (
     BookingOut,
     BookingStatusIn,
     CancelIn,
+    EstimateIn,
+    EstimateOut,
     FinalizeIn,
+    OfferBookingOut,
     OfferOut,
     QuoteOut,
     ReviewIn,
@@ -92,15 +95,37 @@ async def create_booking(
     return booking
 
 
+@router.post("/bookings/estimate", response_model=EstimateOut)
+async def estimate_booking(
+    payload: EstimateIn, auth: AuthDep, db: SessionDep
+) -> EstimateOut:
+    """A server-derived price band for the booking wizard.
+
+    This is deliberately not a quote: the confirmed amount is only produced
+    after the provider submits the real service amount. The estimate exists so
+    a customer is not asked to commit to a job blind, without ever letting the
+    client propose money.
+    """
+    return await booking_service.estimate_booking(db, auth.user, payload)
+
+
 def _booking_out(
     booking: Booking,
     *,
-    can_invoice: bool,
-    provider_owner_user_id: UUID | None,
+    provider: Provider | None,
+    viewer_user_id: UUID,
 ) -> BookingOut:
     payload = BookingOut.model_validate(booking)
-    payload.can_invoice = can_invoice
-    payload.provider_owner_user_id = provider_owner_user_id
+    owner_user_id = provider.owner_user_id if provider is not None else None
+    payload.can_invoice = (
+        owner_user_id is not None and str(owner_user_id) == str(viewer_user_id)
+    )
+    payload.provider_owner_user_id = owner_user_id
+    if provider is not None:
+        payload.provider_name = provider.display_name
+        payload.provider_kind = provider.kind
+        payload.provider_rating = provider.rating
+        payload.provider_city = provider.city
     return payload
 
 
@@ -114,7 +139,6 @@ async def list_bookings(
     query = select(Booking).order_by(Booking.created_at.desc()).limit(limit)
     if "admin" in auth.roles:
         result = await db.execute(query)
-        providers_by_id: dict[str, Provider] = {}
     elif as_role == "provider":
         provider_ids = await _my_provider_ids(db, auth.user_id)
         if not provider_ids:
@@ -122,33 +146,34 @@ async def list_bookings(
         result = await db.execute(
             query.where(Booking.provider_id.in_([UUID(item) for item in provider_ids]))
         )
-        provider_rows = await db.execute(
-            select(Provider).where(Provider.id.in_([UUID(item) for item in provider_ids]))
-        )
-        providers_by_id = {str(item.id): item for item in provider_rows.scalars()}
     else:
         result = await db.execute(query.where(Booking.customer_id == auth.user_id))
-        providers_by_id = {}
 
-    payloads: list[BookingOut] = []
-    for booking in result.scalars():
-        provider = (
-            providers_by_id.get(str(booking.provider_id))
-            if booking.provider_id is not None
-            else None
+    bookings = list(result.scalars())
+    # Load the assigned provider for every row so the customer and provider
+    # apps show a real identity, not an opaque id, in one query.
+    assigned_ids = {
+        booking.provider_id for booking in bookings if booking.provider_id is not None
+    }
+    providers_by_id: dict[str, Provider] = {}
+    if assigned_ids:
+        provider_rows = await db.execute(
+            select(Provider).where(Provider.id.in_(assigned_ids))
         )
-        owner_user_id = provider.owner_user_id if provider is not None else None
-        payloads.append(
-            _booking_out(
-                booking,
-                can_invoice=(
-                    owner_user_id is not None
-                    and str(owner_user_id) == str(auth.user_id)
-                ),
-                provider_owner_user_id=owner_user_id,
-            )
+        providers_by_id = {str(item.id): item for item in provider_rows.scalars()}
+
+    return [
+        _booking_out(
+            booking,
+            provider=(
+                providers_by_id.get(str(booking.provider_id))
+                if booking.provider_id is not None
+                else None
+            ),
+            viewer_user_id=auth.user_id,
         )
-    return payloads
+        for booking in bookings
+    ]
 
 
 @router.get("/bookings/{booking_id}", response_model=BookingOut)
@@ -156,18 +181,13 @@ async def get_booking(
     booking_id: UUID, auth: AuthDep, db: SessionDep
 ) -> BookingOut:
     booking = await _load_booking(db, booking_id)
-    provider = await _authorize_party(db, booking, auth)
-    can_invoice = (
-        provider is not None
-        and str(provider.owner_user_id) == str(auth.user_id)
+    await _authorize_party(db, booking, auth)
+    provider = (
+        await db.get(Provider, booking.provider_id)
+        if booking.provider_id is not None
+        else None
     )
-    return _booking_out(
-        booking,
-        can_invoice=can_invoice,
-        provider_owner_user_id=(
-            provider.owner_user_id if provider is not None else None
-        ),
-    )
+    return _booking_out(booking, provider=provider, viewer_user_id=auth.user_id)
 
 
 @router.get("/bookings/{booking_id}/events")
@@ -302,19 +322,25 @@ async def review_booking(
 
 
 @router.get("/offers/mine", response_model=list[OfferOut])
-async def my_offers(auth: AuthDep, db: SessionDep) -> list[BookingOffer]:
+async def my_offers(auth: AuthDep, db: SessionDep) -> list[OfferOut]:
     provider_ids = await _my_provider_ids(db, auth.user_id)
     if not provider_ids:
         return []
     result = await db.execute(
-        select(BookingOffer)
+        select(BookingOffer, Booking)
+        .join(Booking, Booking.id == BookingOffer.booking_id)
         .where(
             BookingOffer.provider_id.in_([UUID(item) for item in provider_ids]),
             BookingOffer.status == "pending",
         )
         .order_by(BookingOffer.created_at.desc())
     )
-    return list(result.scalars())
+    payloads: list[OfferOut] = []
+    for offer, booking in result.all():
+        item = OfferOut.model_validate(offer)
+        item.booking = OfferBookingOut.model_validate(booking)
+        payloads.append(item)
+    return payloads
 
 
 @router.post("/offers/{offer_id}/accept", response_model=BookingOut)

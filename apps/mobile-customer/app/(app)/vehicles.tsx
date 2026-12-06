@@ -36,8 +36,9 @@ export default function VehiclesScreen() {
   const [formError, setFormError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
 
-  const create = useAsyncAction(async () => {
+  const create = useAsyncAction(async (signal) => {
     await api.post<Vehicle>("/api/v1/vehicles", {
+      signal,
       body: {
         make: make.trim(),
         model: model.trim(),

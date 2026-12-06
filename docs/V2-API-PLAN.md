@@ -168,22 +168,35 @@ not public). `kind` must be one of the three provider kinds; `limit` 1–30.
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
-| POST | `/bookings` | customer | 201; validates vehicle ownership, taxonomy, dispatches offers |
-| GET | `/bookings?as_role=customer\|provider&limit` | user | customer's or assigned-provider's list; admin sees all |
-| GET | `/bookings/{id}` | party | customer, provider member or admin |
+| POST | `/bookings` | customer | 201; validates vehicle ownership, taxonomy and service area, dispatches offers; optional `client_request_id` makes a retry idempotent |
+| POST | `/bookings/estimate` | customer | pre-booking price band (`kind: "estimate"`); integer paise; never a confirmed quote |
+| GET | `/bookings?as_role=customer\|provider&limit` | user | customer's or assigned-provider's list; admin sees all; includes public provider identity once assigned |
+| GET | `/bookings/{id}` | party | customer, provider member or admin; includes public provider identity |
 | GET | `/bookings/{id}/events` | party | append-only timeline |
 | POST | `/bookings/{id}/status` | provider/system | state machine; customers get `403 use_cancel` |
 | POST | `/bookings/{id}/cancel` | party | role-aware cancellation and conditional fee |
 | POST | `/bookings/{id}/finalize` | assigned provider | `{service_paise}`; builds server quote, moves to `payment_pending` |
 | POST | `/bookings/{id}/review` | customer | 201; completed booking only; one per booking |
-| GET | `/offers/mine` | provider | pending/expired offers for caller's providers (`booking_id` included) |
+| GET | `/offers/mine` | provider | pending offers for caller's providers, each with a non-identifying `booking` job summary |
 | POST | `/offers/{id}/accept` | provider | atomic accept; 409 if closed/expired |
 | POST | `/offers/{id}/decline` | provider | 204 |
 | POST | `/bookings/{id}/redispatch` | customer/admin | re-run dispatch while still `searching` |
 
 Request bodies never include prices, totals, provider assignment or
 authoritative status. `BookingStatusIn` carries only `status`, optional `note`
-and `reason`.
+and `reason`. `client_request_id` is a client-generated UUID used solely for
+idempotency; the unique key is `(customer_id, client_request_id)`, so a repeated
+create returns the original booking instead of opening a second job.
+
+`POST /bookings/estimate` accepts the same non-money inputs as create
+(`vehicle_id`, `issue_tag`, `service_id`, `lat`, `lon`, `scheduled_at`) and
+returns `service_paise_min/max`, `distance_*`, `convenience_fee_paise`,
+`gst_*`, `subtotal_*`, `total_paise_min/max`, `is_night`,
+`provider_available`, `nearest_provider_distance_m`, `search_radius_km` and the
+service-area bbox. The taxonomy supplies the service band; distances and fees
+come from the same `build_quote` used for the final invoice. A location outside
+`GEOCODER_SERVICE_AREA` is rejected with `422 out_of_area` on both estimate and
+create.
 
 ### 2.8 Payments — `/api/v1/payments`
 

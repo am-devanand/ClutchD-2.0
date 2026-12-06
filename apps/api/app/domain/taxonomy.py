@@ -157,3 +157,42 @@ def assert_known_issue(issue_id: str) -> IssueTag:
     if issue is None:
         raise TaxonomyError(f"Unknown issue id: {issue_id}")
     return issue
+
+
+def estimate_band_paise(
+    issue_id: str | None, service_id: str | None
+) -> tuple[int, int]:
+    """Return an integer-paise ``(min, max)`` band for a pre-booking estimate.
+
+    An issue tag already carries a canonical band. A service only carries an
+    expertise, so its band is the union of the bands of every issue tag that
+    requires that expertise. When neither resolves to a band (for example a
+    service whose expertise has no issue tags), fall back to the union of all
+    issue bands so the customer always sees an honest range instead of a
+    fabricated zero.
+    """
+    if issue_id:
+        issue = issue_tags().get(issue_id)
+        if issue is not None:
+            return issue.min_paise, issue.max_paise
+
+    expertise: str | None = None
+    if service_id:
+        service = services().get(service_id)
+        if service is not None:
+            expertise = service.expertise
+
+    candidates = [
+        tag
+        for tag in issue_tags().values()
+        if expertise is None or tag.expertise == expertise
+    ]
+    if not candidates:
+        candidates = list(issue_tags().values())
+    if not candidates:
+        raise TaxonomyError("taxonomy has no issue tags to build an estimate band")
+    return (
+        min(tag.min_paise for tag in candidates),
+        max(tag.max_paise for tag in candidates),
+    )
+

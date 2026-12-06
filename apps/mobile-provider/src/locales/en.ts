@@ -131,6 +131,7 @@ export const en = {
   "offers.expires": "Expires {time}",
   "offers.loadError": "We could not load your offers.",
   "offers.booking": "Booking {id}",
+  "offers.issue": "Service request",
 
   "jobs.title": "Jobs",
   "jobs.empty": "No jobs right now",

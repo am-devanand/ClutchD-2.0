@@ -45,9 +45,9 @@ export default function KycScreen() {
   const [localFile, setLocalFile] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const submit = useAsyncAction(async () => {
+  const submit = useAsyncAction(async (signal) => {
     if (!providerId) return;
-    await submitKyc(api, providerId, documentType, identifier);
+    await submitKyc(api, providerId, documentType, identifier, signal);
     setIdentifier("");
     setLocalFile(null);
     kyc.reload();

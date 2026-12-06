@@ -68,6 +68,12 @@ export default function HomeScreen() {
         right={<LanguageToggle />}
       />
 
+      <Button
+        label={t("book.title")}
+        onPress={() => router.push("/(app)/book")}
+        testID="home-book-service"
+      />
+
       {loading ? (
         <StateView kind="loading" title={t("common.loading")} />
       ) : loadError && !bookings.data && !vehicles.data ? (

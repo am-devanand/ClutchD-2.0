@@ -136,6 +136,7 @@ export const ta: Record<keyof ProviderDictionary, string> = {
   "offers.expires": "காலாவதி {time}",
   "offers.loadError": "சலுகைகளை ஏற்ற முடியவில்லை.",
   "offers.booking": "பதிவு {id}",
+  "offers.issue": "சேவை கோரிக்கை",
 
   "jobs.title": "வேலைகள்",
   "jobs.empty": "இப்போது வேலைகள் இல்லை",

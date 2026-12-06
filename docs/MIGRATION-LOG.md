@@ -917,6 +917,84 @@ repair, concurrency races and evidence preservation.
 
 ---
 
+## 2026-12-06 — Native customer booking lifecycle (PR #7)
+
+### Changed
+- API: added `POST /api/v1/bookings/estimate`, a server-derived integer-paise
+  price band (`kind: "estimate"`) built from the canonical taxonomy and the
+  same `build_quote` used for invoices. It is never presented as a confirmed
+  quote.
+- API: `BookingIn.client_request_id` plus a unique `(customer_id,
+  client_request_id)` key and `0006_booking_client_request` migration make a
+  retried create idempotent; a duplicate tap returns the original booking.
+- API: `GET /bookings`, `GET /bookings/{id}` now include public provider
+  identity (`provider_name`, `provider_kind`, `provider_rating`,
+  `provider_city`); `GET /offers/mine` includes a non-identifying booking
+  summary so a provider can decide on a real job.
+- API: service-area enforcement (`app/domain/geo.py`, default bbox
+  `10.7,11.4,76.5,77.4` from `GEOCODER_SERVICE_AREA`) on estimate and create;
+  outside the box is `422 out_of_area`, mirrored in the web error map.
+- Customer app: native 4-step booking wizard (`app/(app)/book.tsx`) for
+  issue/service + description, real vehicle selection with shared plate
+  validation and add-vehicle, native map pin with address search/current
+  location/manual fallback and service-area confirmation, honest schedule
+  presets, server estimate and idempotent confirm.
+- Customer app: booking detail/lifecycle (`app/(app)/booking/[id].tsx`) with
+  status messaging, assigned provider identity, scheduled time, integer-paise
+  breakdown, events timeline, pull-to-refresh, bounded polling for active
+  bookings and server-fee cancellation. Booking cards now open the detail.
+- Mobile core: `AsyncActionRunner` provides framework-free cancellation,
+  unmount/sign-out suppression and “newer run wins”; `useAsyncAction` now
+  passes an `AbortSignal` as the first argument. SecureStore read failures
+  surface as `unavailable` with a retry instead of a false sign-out; write
+  failures are surfaced without losing the in-memory session.
+- Native config: `react-native-maps@1.29.11` (Apple Maps on iOS; Android Google
+  key injected only when `EXPO_PUBLIC_GOOGLE_MAPS_API_KEY` is set) and a
+  `plugins/with-release-hardening.js` config plugin that removes
+  `NSBonjourServices`, `NSLocalNetworkUsageDescription` and
+  `NSMotionUsageDescription` from production builds and sets `aps-environment`
+  per variant.
+- CI: iOS simulator builds now use `-derivedDataPath build` and fail when the
+  resulting `.app` bundle set is not exactly one; an empty `find` can no longer
+  pass. Locales updated in EN/TA for the wizard, detail states and new error
+  code.
+
+### Why
+- A customer must be able to complete a real booking natively, see an honest
+  price band before committing, and never be charged or assigned a provider by
+  client input. Provider offers must carry enough job context to accept safely,
+  and duplicate taps must not create duplicate work.
+
+### Verified
+| Command | Result |
+| --- | --- |
+| `make test` (API `pytest -q`) | 167 passed, 80 skipped |
+| `make test` (domain) | 32 passed |
+| `make test` (web helpers) | 162 passed, 11 skipped |
+| `make lint` (`ruff check app tests`) | clean |
+| `make typecheck` (web `tsc --noEmit`) | clean |
+| `make secret-scan` | clean |
+| `npm run typecheck:mobile` | clean (core + both apps) |
+| `npm run test:mobile` | 120 passed (52 core, 46 customer, 22 provider) |
+| `npm run doctor:mobile` | 20/20 checks passed, both apps |
+| `npx expo export` (customer, android + ios) | Hermes bundles produced |
+| `npx expo prebuild --platform ios` (production) | no Bonjour/local-network/motion keys; `aps-environment=production` |
+| `npx expo prebuild --platform android` (with/without key) | Maps meta-data only when key present; debug fallback otherwise |
+| `alembic upgrade head` + `alembic check` (SQLite) | clean through `0006_booking_client_request` |
+
+### Native compilation status
+- Local Android/iOS compilation is still unavailable on this Linux host (no
+  Android SDK/NDK, no Xcode/CocoaPods). CI performs real `assembleDebug` and
+  simulator builds; this entry does not claim a local APK/IPA.
+
+### Open
+- Owner-supplied Google Maps Android key, EAS project id, production store
+  identifiers and Razorpay keys.
+- Full Razorpay checkout, push delivery worker, live provider tracking,
+  account deletion and additional cities remain in later milestones.
+
+---
+
 ## Template for future entries
 
 ```

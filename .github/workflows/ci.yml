@@ -497,9 +497,17 @@ jobs:
             -configuration Debug \
             -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             build
       - name: Confirm simulator app bundle
         working-directory: apps/${{ matrix.app }}/ios
         run: |
-          find build -name "*.app" -maxdepth 6 -print
+          # A build that "succeeds" but produces no bundle is a silent failure.
+          # Collect matches, then fail when the set is empty (or ambiguous).
+          mapfile -t apps < <(find build -maxdepth 6 -name "*.app" -type d -print)
+          printf '%s\n' "${apps[@]}"
+          if [ "${#apps[@]}" -ne 1 ]; then
+            echo "Expected exactly one .app bundle under ios/build, found ${#apps[@]}" >&2
+            exit 1
+          fi

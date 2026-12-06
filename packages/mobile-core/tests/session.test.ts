@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { MobileApiError } from "../src/api/errors.ts";
 import { SessionController } from "../src/session/session.ts";
 import { InMemoryTokenStorage } from "../src/session/storage.ts";
+import type { SecureTokenStorage } from "../src/session/storage.ts";
 import type {
   AuthGateway,
   AuthTokens,
@@ -66,7 +67,7 @@ class FakeGateway implements AuthGateway {
 
 function makeSession(options: {
   gateway?: FakeGateway;
-  storage?: InMemoryTokenStorage;
+  storage?: SecureTokenStorage;
   now?: () => number;
 } = {}) {
   const gateway = options.gateway ?? new FakeGateway();
@@ -250,5 +251,71 @@ describe("SessionController", () => {
       phone: "+919999999999",
       locale: "ta",
     });
+  });
+});
+
+/** Storage double whose every operation can be made to fail on demand. */
+class FlakyStorage implements SecureTokenStorage {
+  token: string | null;
+  failRead = false;
+  failWrite = false;
+  failClear = false;
+
+  constructor(options: { token?: string | null; failRead?: boolean; failWrite?: boolean } = {}) {
+    this.token = options.token ?? null;
+    this.failRead = options.failRead ?? false;
+    this.failWrite = options.failWrite ?? false;
+  }
+
+  async getRefreshToken(): Promise<string | null> {
+    if (this.failRead) throw new Error("keychain read failed");
+    return this.token;
+  }
+
+  async setRefreshToken(token: string): Promise<void> {
+    if (this.failWrite) throw new Error("keychain write failed");
+    this.token = token;
+  }
+
+  async clear(): Promise<void> {
+    if (this.failClear) throw new Error("keychain clear failed");
+    this.token = null;
+  }
+}
+
+describe("SessionController secure-storage resilience", () => {
+  it("stays on the restore screen when a secure read fails, then recovers on retry", async () => {
+    const storage = new FlakyStorage({ token: "stored-refresh", failRead: true });
+    const { session } = makeSession({ storage });
+
+    await session.bootstrap();
+    let snapshot = session.getSnapshot();
+    assert.equal(snapshot.status, "unavailable");
+    assert.equal(snapshot.hasStoredSession, true);
+    assert.equal(snapshot.error?.kind, "storage");
+    // A read failure must not be treated as a signed-out user.
+    assert.notEqual(snapshot.status, "signed_out");
+
+    // The transient failure clears; retrying restores the session.
+    storage.failRead = false;
+    await session.bootstrap();
+    snapshot = session.getSnapshot();
+    assert.equal(snapshot.status, "signed_in");
+    assert.equal(snapshot.error, null);
+    assert.equal(session.currentAccessToken(), "access-1");
+  });
+
+  it("surfaces a secure write failure while keeping the session usable", async () => {
+    const storage = new FlakyStorage({ failWrite: true });
+    const { session } = makeSession({ storage });
+
+    await session.login({ email: "driver@example.com", password: "secret" });
+
+    const snapshot = session.getSnapshot();
+    assert.equal(snapshot.status, "signed_in");
+    assert.equal(snapshot.error?.kind, "storage");
+    // The rotated token still works in memory for this process.
+    assert.equal(session.currentAccessToken(), "access-1");
+    assert.equal(await storage.getRefreshToken(), null);
   });
 });

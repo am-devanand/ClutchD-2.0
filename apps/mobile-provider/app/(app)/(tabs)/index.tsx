@@ -55,9 +55,9 @@ export default function DashboardScreen() {
     [api, activeProvider?.id],
   );
 
-  const availability = useAsyncAction(async (next: boolean) => {
+  const availability = useAsyncAction(async (signal, next: boolean) => {
     if (!activeProvider) return;
-    await updateAvailability(api, activeProvider.id, next);
+    await updateAvailability(api, activeProvider.id, next, signal);
     await reloadAsync();
   });
 

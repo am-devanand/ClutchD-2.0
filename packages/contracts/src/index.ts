@@ -90,6 +90,11 @@ export interface Booking {
   can_invoice?: boolean;
   /** Server-derived owner of the assigned provider profile, when there is one. */
   provider_owner_user_id?: string | null;
+  /** Public provider identity shown to the customer once a provider is assigned. */
+  provider_name?: string | null;
+  provider_kind?: string | null;
+  provider_rating?: number | null;
+  provider_city?: string | null;
   status: BookingStatus;
   issue_tag: string | null;
   service_id: string | null;
@@ -120,6 +125,18 @@ export interface Booking {
   updated_at: string;
 }
 
+export interface OfferBooking {
+  id: string;
+  issue_tag: string | null;
+  service_id: string | null;
+  description: string | null;
+  location_lat: number;
+  location_lon: number;
+  address: string | null;
+  scheduled_at: string | null;
+  created_at: string;
+}
+
 export interface BookingOffer {
   id: string;
   booking_id: string;
@@ -129,6 +146,56 @@ export interface BookingOffer {
   distance_m: number;
   expires_at: string;
   created_at: string;
+  /** The job a provider is deciding on. Never includes customer identity. */
+  booking?: OfferBooking | null;
+}
+
+/**
+ * Inputs for the pre-booking estimate. No money field is accepted: the server
+ * derives the band, distance and fees from the taxonomy and the provider
+ * network.
+ */
+export interface EstimateInput {
+  vehicle_id?: string | null;
+  issue_tag?: string | null;
+  service_id?: string | null;
+  lat: number;
+  lon: number;
+  scheduled_at?: string | null;
+}
+
+/**
+ * An honest pre-booking price band. This is never a confirmed invoice; the
+ * confirmed `Quote` is produced after the provider submits the real amount.
+ */
+export interface Estimate {
+  kind: "estimate";
+  currency: string;
+  issue_tag: string | null;
+  service_id: string | null;
+  service_paise_min: number;
+  service_paise_max: number;
+  distance_km_min: number;
+  distance_km_max: number;
+  distance_rate_paise_per_km: number;
+  distance_fee_paise_min: number;
+  distance_fee_paise_max: number;
+  convenience_fee_paise: number;
+  gst_rate_bp: number;
+  gst_paise_min: number;
+  gst_paise_max: number;
+  subtotal_paise_min: number;
+  subtotal_paise_max: number;
+  total_paise_min: number;
+  total_paise_max: number;
+  is_night: boolean;
+  provider_available: boolean;
+  nearest_provider_distance_m: number | null;
+  search_radius_km: number;
+  service_area_min_lat: number;
+  service_area_max_lat: number;
+  service_area_min_lon: number;
+  service_area_max_lon: number;
 }
 
 export interface Quote {

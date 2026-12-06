@@ -76,7 +76,7 @@ used — deleting a vehicle with bookings is blocked by `RESTRICT`.
 
 | Table | Key columns | Constraints / notes |
 | --- | --- | --- |
-| `bookings` | `customer_id`, `vehicle_id`, `provider_id`, `status`, `issue_tag`, `service_id`, `description`, `location_lat`, `location_lon`, `address`, `scheduled_at`, `assigned_at`, `started_at`, `completed_at`, `cancelled_at`, `cancelled_by`, `cancel_reason`, money breakdown | `RESTRICT` on customer/vehicle, `SET NULL` on provider; index on status/customer/provider |
+| `bookings` | `customer_id`, `vehicle_id`, `provider_id`, `status`, `issue_tag`, `service_id`, `description`, `client_request_id`, `location_lat`, `location_lon`, `address`, `scheduled_at`, `assigned_at`, `started_at`, `completed_at`, `cancelled_at`, `cancelled_by`, `cancel_reason`, money breakdown | `RESTRICT` on customer/vehicle, `SET NULL` on provider; index on status/customer/provider; `UNIQUE(customer_id, client_request_id)` when non-null |
 | `booking_offers` | `booking_id`, `provider_id`, `status`, `score`, `distance_m`, `expires_at`, `responded_at` | `UNIQUE(booking_id, provider_id)`; indexes on booking/provider/status |
 | `booking_events` | `booking_id`, `actor_user_id`, `actor_role`, `from_status`, `to_status`, `event_type`, `note`, `created_at` | append-only timeline; index on booking/created |
 
@@ -95,6 +95,12 @@ currency (INR)
 
 The breakdown is written only by `domain/pricing.py` through
 `services/bookings.py`; no endpoint accepts these fields.
+
+`client_request_id` is optional and purely an idempotency key for a retried
+create. The unique `(customer_id, client_request_id)` constraint (when
+non-null) means two concurrent requests with the same id cannot open two jobs;
+the loser of the race rolls back and returns the existing booking. It is never
+used as a price, status or provider hint.
 
 ### 2.5 Payments, reviews and messaging
 
@@ -351,6 +357,8 @@ to haversine in `domain/geo.py`; the pure Python path is what unit tests cover.
   durable duplicate report and are still flagged for manual reconciliation. The
   value already exists in the canonical taxonomy and `failure_reason` has no
   CHECK constraint, so no new enum or column is introduced.
+  `0006_booking_client_request` adds the nullable booking idempotency key and
+  its unique constraint; its downgrade removes only those two objects.
 - PostgreSQL-only steps run in dependency order: `CREATE EXTENSION postgis`
   first, application tables next, the two functional GiST indexes last. An
   index cannot be created before the table it indexes.

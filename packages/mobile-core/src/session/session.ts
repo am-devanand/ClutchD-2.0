@@ -206,12 +206,15 @@ export class SessionController {
     try {
       stored = await this.storage.getRefreshToken();
     } catch (error) {
+      // A secure-storage read can fail transiently (locked device, Keychain
+      // hiccup). Do not treat it as "no session": that would silently drop the
+      // user to sign-in. Stay on the restore screen so the retry can recover.
       this.setSnapshot({
-        status: "signed_out",
+        status: "unavailable",
         user: null,
         expiresAt: null,
         error: storageError(error),
-        hasStoredSession: false,
+        hasStoredSession: true,
       });
       return;
     }

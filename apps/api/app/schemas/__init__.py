@@ -224,6 +224,61 @@ class BookingIn(BaseModel):
     lon: float = Field(ge=-180, le=180)
     address: str | None = Field(default=None, max_length=255)
     scheduled_at: datetime | None = None
+    #: Client-generated UUID used to make a retried create request idempotent.
+    #: It is not a price, state or provider hint; the server still validates
+    #: every input and owns pricing, dispatch and the initial status.
+    client_request_id: str | None = Field(default=None, min_length=8, max_length=64)
+
+
+class EstimateIn(BaseModel):
+    """Inputs for a pre-booking estimate.
+
+    Deliberately excludes every money field. The server derives the service
+    band, distance and fees; a client can never propose a total.
+    """
+
+    vehicle_id: UUID | None = None
+    issue_tag: str | None = Field(default=None, max_length=40)
+    service_id: str | None = Field(default=None, max_length=40)
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+    scheduled_at: datetime | None = None
+
+
+class EstimateOut(BaseModel):
+    """An honest pre-booking band, never a confirmed invoice.
+
+    ``kind`` is always ``estimate``. The confirmed ``QuoteOut`` is produced by
+    the provider's finalize call after the real service amount is known.
+    """
+
+    kind: Literal["estimate"] = "estimate"
+    currency: str = "INR"
+    issue_tag: str | None
+    service_id: str | None
+    service_paise_min: int
+    service_paise_max: int
+    distance_km_min: float
+    distance_km_max: float
+    distance_rate_paise_per_km: int
+    distance_fee_paise_min: int
+    distance_fee_paise_max: int
+    convenience_fee_paise: int
+    gst_rate_bp: int
+    gst_paise_min: int
+    gst_paise_max: int
+    subtotal_paise_min: int
+    subtotal_paise_max: int
+    total_paise_min: int
+    total_paise_max: int
+    is_night: bool
+    provider_available: bool
+    nearest_provider_distance_m: float | None
+    search_radius_km: float
+    service_area_min_lat: float
+    service_area_max_lat: float
+    service_area_min_lon: float
+    service_area_max_lon: float
 
 
 class BookingStatusIn(BaseModel):
@@ -249,6 +304,24 @@ class CancelIn(BaseModel):
     note: str | None = Field(default=None, max_length=255)
 
 
+class OfferBookingOut(ORMModel):
+    """The booking facts a provider needs before accepting an offer.
+
+    No customer identity is exposed here: the provider sees the work, the
+    location and the schedule, not the customer's name, email or phone.
+    """
+
+    id: UUID
+    issue_tag: str | None
+    service_id: str | None
+    description: str | None
+    location_lat: float
+    location_lon: float
+    address: str | None
+    scheduled_at: datetime | None
+    created_at: datetime
+
+
 class OfferOut(ORMModel):
     id: UUID
     booking_id: UUID
@@ -258,6 +331,7 @@ class OfferOut(ORMModel):
     distance_m: float
     expires_at: datetime
     created_at: datetime
+    booking: OfferBookingOut | None = None
 
 
 class BookingOut(ORMModel):
@@ -270,6 +344,11 @@ class BookingOut(ORMModel):
     # cash, but never gain invoicing from a client-supplied role claim.
     can_invoice: bool = False
     provider_owner_user_id: UUID | None = None
+    #: Public provider identity shown to the customer once assigned.
+    provider_name: str | None = None
+    provider_kind: str | None = None
+    provider_rating: float | None = None
+    provider_city: str | None = None
     status: str
     issue_tag: str | None
     service_id: str | None

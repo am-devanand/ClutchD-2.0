@@ -35,8 +35,10 @@ export function fetchMyProviders(
 export function createProvider(
   api: ApiClient,
   input: CreateProviderInput,
+  signal?: AbortSignal,
 ): Promise<Provider> {
   return api.post<Provider>("/api/v1/providers", {
+    signal,
     body: {
       kind: input.kind,
       display_name: input.displayName.trim(),
@@ -54,8 +56,10 @@ export function updateAvailability(
   api: ApiClient,
   providerId: string,
   available: boolean,
+  signal?: AbortSignal,
 ): Promise<Provider> {
   return api.patch<Provider>(`/api/v1/providers/${providerId}`, {
+    signal,
     body: { available },
   });
 }
@@ -116,10 +120,12 @@ export function submitKyc(
   providerId: string,
   documentType: string,
   identifierMasked: string,
+  signal?: AbortSignal,
 ): Promise<{ id: string; status: string }> {
   return api.post<{ id: string; status: string }>(
     `/api/v1/providers/${providerId}/kyc`,
     {
+      signal,
       body: {
         document_type: documentType,
         identifier_masked: identifierMasked.trim() || null,

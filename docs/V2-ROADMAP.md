@@ -26,6 +26,7 @@ Legend: **Done** · **Next** · **Later** · **Deferred** (not planned for launc
 | Payment integrity: booking/payment locks, idempotent intents, webhook dedupe, gateway-evidence reconciliation | Done | `services/payments.py`, `migrations/versions/0002_payment_integrity.py` |
 | Admin: stats, KYC review, verification, roles, audit | Done | `api/v1/admin.py` |
 | Web app: all launch pages, EN/TA, cookie auth | Done | `apps/web/src/app` |
+| Native customer booking lifecycle: estimate band, idempotent create, detail/lifecycle | Done | `apps/mobile-customer/app/(app)/book.tsx`, `booking/[id].tsx`, `services/bookings.py` |
 | Initial schema + PostGIS indexes + migration | Done | `migrations/versions/0001_initial.py` |
 | Docker Compose, Caddy, systemd units | Done | `infra/` |
 
@@ -169,9 +170,11 @@ Two separate Expo/React Native applications share the existing API, contracts
 and domain helpers. The Next.js app remains the Admin console. The foundation
 ships in PR #6; delivery is sequenced in `docs/MOBILE-PRODUCTION-ROADMAP.md`.
 
-- **Customer app** (`apps/mobile-customer`): booking flow, vehicle selection,
-  server-quoted pricing, native map tracking, Razorpay hosted checkout, push
-  status updates.
+- **Customer app** (`apps/mobile-customer`): native booking lifecycle —
+  issue/service selection, real vehicle selection with shared plate validation,
+  native map pin with service-area check, server-side estimate band, idempotent
+  create, booking detail/lifecycle and server-fee cancellation. Razorpay hosted
+  checkout, live provider tracking and push delivery remain follow-ups.
 - **Provider app** (`apps/mobile-provider`): Virtual Garage first, then
   mechanics and physical garages; offer accept/decline, job state transitions,
   availability, KYC identifiers, push offer alerts.

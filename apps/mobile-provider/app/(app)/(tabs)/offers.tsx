@@ -1,4 +1,5 @@
 import type { BookingOffer } from "@clutchd/contracts";
+import { getIssueTag, getService, labelFor } from "@clutchd/domain";
 import { asMobileError } from "@clutchd/mobile-core/api";
 import { formatDistance, formatTime, bookingReference } from "@clutchd/mobile-core/format";
 import { useApiResource } from "@clutchd/mobile-core/hooks";
@@ -89,6 +90,12 @@ export default function OffersScreen() {
         <View style={styles.list}>
           {offers.data.map((offer) => {
             const busy = busyId === offer.id;
+            const job = offer.booking ?? null;
+            const jobTitle = job
+              ? labelFor(getIssueTag(job.issue_tag), locale) ||
+                labelFor(getService(job.service_id), locale) ||
+                t("offers.issue")
+              : null;
             return (
               <Card key={offer.id} style={styles.card}>
                 <View style={styles.header}>
@@ -98,6 +105,21 @@ export default function OffersScreen() {
                         id: bookingReference(offer.booking_id),
                       })}
                     </AppText>
+                    {jobTitle ? (
+                      <AppText variant="body" tone="inkSoft">
+                        {jobTitle}
+                      </AppText>
+                    ) : null}
+                    {job?.address ? (
+                      <AppText variant="caption" tone="inkSoft">
+                        {job.address}
+                      </AppText>
+                    ) : null}
+                    {job?.description ? (
+                      <AppText variant="caption" tone="inkFaint">
+                        {job.description}
+                      </AppText>
+                    ) : null}
                     <AppText variant="caption" tone="inkSoft">
                       {t("offers.distance", {
                         km: formatDistance(offer.distance_m),
