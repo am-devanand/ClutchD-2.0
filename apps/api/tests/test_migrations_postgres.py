@@ -41,7 +41,7 @@ ENGINE = "PostgreSQL + PostGIS"
 
 # The current Alembic head. Update this whenever a migration is added, so a
 # forgotten revision is caught here instead of only in a deploy.
-HEAD_REVISION = "0005_duplicate_reference_reason"
+HEAD_REVISION = "0006_booking_client_request"
 
 # Every application table the migrations create, apart from PostGIS-owned objects.
 APP_TABLES = {
@@ -405,6 +405,22 @@ def fresh_database():
 
 
 # ── tests ──────────────────────────────────────────────────────────────────
+
+
+def test_declared_head_matches_migration_scripts() -> None:
+    """Guard against a stale ``HEAD_REVISION`` when a migration is added.
+
+    The schema assertions below name the expected head explicitly. Reading the
+    live script directory proves that constant still matches the real chain, so
+    a new migration that forgets to update it fails here instead of in a deploy.
+    """
+    from alembic.script import ScriptDirectory
+
+    script = ScriptDirectory(str(API_DIR / "migrations"))
+    assert script.get_current_head() == HEAD_REVISION, (
+        f"HEAD_REVISION is {HEAD_REVISION!r} but the migration chain head is "
+        f"{script.get_current_head()!r}; update the constant"
+    )
 
 
 def test_upgrade_check_downgrade_roundtrip(fresh_database: str) -> None:

@@ -968,7 +968,7 @@ repair, concurrency races and evidence preservation.
 ### Verified
 | Command | Result |
 | --- | --- |
-| `make test` (API `pytest -q`) | 167 passed, 80 skipped |
+| `make test` (API `pytest -q`) | 167 passed, 81 skipped (PostgreSQL migration suite skipped without `TEST_POSTGRES_URL`) |
 | `make test` (domain) | 32 passed |
 | `make test` (web helpers) | 162 passed, 11 skipped |
 | `make lint` (`ruff check app tests`) | clean |
