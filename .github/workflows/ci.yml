@@ -414,6 +414,13 @@ jobs:
             scheme: ClutchDProvider
     steps:
       - uses: actions/checkout@v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android/sdk/emulator || true
+          sudo rm -rf /usr/local/lib/android/sdk/system-images || true
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup || true
+          sudo rm -rf /opt/hostedtoolcache/CodeQL || true
+          df -h /
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -439,7 +446,10 @@ jobs:
         run: npx expo prebuild --platform android --no-install
       - name: Gradle assembleDebug
         working-directory: apps/${{ matrix.app }}/android
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
+        # A single ABI keeps the CI verification build within the runner's
+        # disk budget. This is a debug artifact for smoke testing, not a
+        # Play Store release (which builds all ABIs via EAS).
+        run: ./gradlew assembleDebug --no-daemon --stacktrace -PreactNativeArchitectures=arm64-v8a
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
