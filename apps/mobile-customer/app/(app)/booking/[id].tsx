@@ -4,6 +4,7 @@ import {
   bookingEventNoteLabel,
   bookingStatusLabel,
   cancellationReasonLabel,
+  cancellationReasons,
   getIssueTag,
   getService,
   labelFor,
@@ -26,9 +27,9 @@ import {
   StateView,
 } from "@clutchd/mobile-core/ui";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
-  Alert,
+  Pressable,
   RefreshControl,
   StyleSheet,
   View,
@@ -38,6 +39,7 @@ import {
   cancelBooking,
   fetchBooking,
   fetchBookingEvents,
+  type CancelReason,
 } from "../../../src/lib/booking-api.ts";
 import { messageKeyFor } from "../../../src/lib/errors.ts";
 import { useI18n } from "../../../src/providers/i18n-provider.tsx";
@@ -95,28 +97,39 @@ export default function BookingDetailScreen() {
   const refetchBooking = booking.refetch;
   const refetchEvents = events.refetch;
 
+  // Tracks screen focus so the polling effect can stop on blur/unmount. A tab
+  // screen stays mounted when the customer switches away, so `useEffect` alone
+  // would keep polling a job nobody is looking at.
+  const [focused, setFocused] = useState(false);
+
   useFocusEffect(
     useCallback(() => {
+      setFocused(true);
       refetchBooking();
       refetchEvents();
+      return () => setFocused(false);
     }, [refetchBooking, refetchEvents]),
   );
 
-  // Poll only while the job is still moving. A terminal booking or a screen
-  // the user left stops the timer; the interval is not a fake realtime feed.
+  // Poll only while the screen is focused and the job is still moving. A
+  // terminal booking, a blurred tab or an unmounted screen stops the timer;
+  // this interval is not a fake realtime feed.
   useEffect(() => {
     const status = booking.data?.status;
-    if (!status || TERMINAL.has(status)) return;
+    if (!focused || !status || TERMINAL.has(status)) return;
     const timer = setInterval(() => {
       refetchBooking();
       refetchEvents();
     }, POLL_MS);
     return () => clearInterval(timer);
-  }, [booking.data?.status, refetchBooking, refetchEvents]);
+  }, [focused, booking.data?.status, refetchBooking, refetchEvents]);
+
+  const [cancelReason, setCancelReason] = useState<CancelReason>("changed_mind");
+  const [cancelPickerOpen, setCancelPickerOpen] = useState(false);
 
   const cancelAction = useAsyncAction(async (signal) => {
     if (!bookingId) return null;
-    return cancelBooking(api, bookingId, "changed_mind", null, signal);
+    return cancelBooking(api, bookingId, cancelReason, null, signal);
   });
 
   const reloadAll = () => {
@@ -179,19 +192,18 @@ export default function BookingDetailScreen() {
   const mapKey = statusMessageKey(data.status);
   const canCancel = CANCELLABLE.has(data.status) && !cancelAction.loading;
 
-  function confirmCancel() {
-    Alert.alert(t("book.detail.cancelConfirm"), t("book.detail.cancelBody"), [
-      { text: t("common.cancel"), style: "cancel" },
-      {
-        text: t("book.detail.cancel"),
-        style: "destructive",
-        onPress: () => {
-          cancelAction.run().then(() => {
-            reloadAll();
-          });
-        },
-      },
-    ]);
+  function openCancelPicker() {
+    setCancelReason("changed_mind");
+    setCancelPickerOpen(true);
+  }
+
+  function submitCancellation() {
+    cancelAction.run().then((result) => {
+      if (result) {
+        setCancelPickerOpen(false);
+        reloadAll();
+      }
+    });
   }
 
   return (
@@ -294,7 +306,7 @@ export default function BookingDetailScreen() {
         ) : null}
       </Card>
 
-      {data.total_paise > 0 || data.service_paise > 0 ? (
+      {data.total_paise > 0 ? (
         <Card style={styles.section}>
           <AppText variant="heading">{t("book.detail.total")}</AppText>
           <View style={styles.row}>
@@ -327,13 +339,6 @@ export default function BookingDetailScreen() {
               {formatPaise(data.total_paise)}
             </AppText>
           </View>
-          {data.cancellation_fee_paise > 0 ? (
-            <AppText variant="caption" tone="danger">
-              {t("book.detail.cancelFee", {
-                amount: formatPaise(data.cancellation_fee_paise),
-              })}
-            </AppText>
-          ) : null}
         </Card>
       ) : null}
 
@@ -343,6 +348,13 @@ export default function BookingDetailScreen() {
           {data.cancel_reason ? (
             <AppText variant="body" tone="inkSoft">
               {cancellationReasonLabel(data.cancel_reason, locale)}
+            </AppText>
+          ) : null}
+          {data.cancellation_fee_paise > 0 ? (
+            <AppText variant="caption" tone="danger">
+              {t("book.detail.cancelFee", {
+                amount: formatPaise(data.cancellation_fee_paise),
+              })}
             </AppText>
           ) : null}
           {cancelAction.loading ? (
@@ -386,12 +398,61 @@ export default function BookingDetailScreen() {
         )}
       </Card>
 
-      {canCancel ? (
+      {canCancel && cancelPickerOpen ? (
+        <Card style={styles.section}>
+          <AppText variant="heading">
+            {t("book.detail.cancelReasonTitle")}
+          </AppText>
+          <View style={styles.reasons} accessibilityRole="radiogroup">
+            {cancellationReasons.map((reason) => {
+              const selected = cancelReason === reason.id;
+              return (
+                <Pressable
+                  key={reason.id}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected }}
+                  accessibilityLabel={labelFor(reason, locale)}
+                  onPress={() => setCancelReason(reason.id as CancelReason)}
+                  style={[styles.reason, selected ? styles.reasonSelected : null]}
+                >
+                  <AppText variant="body" style={styles.reasonText}>
+                    {labelFor(reason, locale)}
+                  </AppText>
+                  {selected ? (
+                    <AppText variant="label" tone="inkSoft">
+                      ✓
+                    </AppText>
+                  ) : null}
+                </Pressable>
+              );
+            })}
+          </View>
+          <View style={styles.cancelActions}>
+            <Button
+              label={t("common.close")}
+              variant="secondary"
+              onPress={() => setCancelPickerOpen(false)}
+              disabled={cancelAction.loading}
+              fullWidth={false}
+              style={styles.flex}
+            />
+            <Button
+              label={t("book.detail.cancel")}
+              variant="danger"
+              onPress={submitCancellation}
+              loading={cancelAction.loading}
+              fullWidth={false}
+              style={styles.flex}
+            />
+          </View>
+        </Card>
+      ) : null}
+
+      {canCancel && !cancelPickerOpen ? (
         <Button
           label={t("book.detail.cancel")}
           variant="danger"
-          onPress={confirmCancel}
-          loading={cancelAction.loading}
+          onPress={openCancelPicker}
         />
       ) : null}
       {cancelAction.error ? (
@@ -417,6 +478,36 @@ const styles = StyleSheet.create({
   },
   section: {
     gap: spacing.sm,
+  },
+  flex: {
+    flex: 1,
+  },
+  reasons: {
+    gap: spacing.sm,
+  },
+  reason: {
+    minHeight: 48,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: spacing.md,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.lineStrong,
+    backgroundColor: colors.surface,
+  },
+  reasonSelected: {
+    borderColor: colors.electric,
+    backgroundColor: colors.electricSoft,
+  },
+  reasonText: {
+    flex: 1,
+  },
+  cancelActions: {
+    flexDirection: "row",
+    gap: spacing.md,
   },
   providerMeta: {
     flexDirection: "row",

@@ -22,6 +22,8 @@ export interface LocationPickerProps {
   point: LatLon;
   onPick: (point: LatLon) => void;
   unavailableLabel: string;
+  mapLabel: string;
+  markerLabel: string;
 }
 
 /**
@@ -36,6 +38,8 @@ export function LocationPicker({
   point,
   onPick,
   unavailableLabel,
+  mapLabel,
+  markerLabel,
 }: LocationPickerProps) {
   const mapRef = useRef<MapView | null>(null);
   const available = nativeMapAvailable(Platform.OS, GOOGLE_MAPS_KEY);
@@ -83,13 +87,14 @@ export function LocationPicker({
           longitudeDelta: 0.02,
         }}
         onPress={handlePress}
-        accessibilityLabel="Service location map"
+        accessibilityLabel={mapLabel}
       >
         <Marker
           coordinate={{ latitude: point.lat, longitude: point.lon }}
           draggable
           onDragEnd={handleDragEnd}
           pinColor={colors.electric}
+          accessibilityLabel={markerLabel}
         />
       </MapView>
     </View>

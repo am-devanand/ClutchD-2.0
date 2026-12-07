@@ -35,9 +35,14 @@ import {
 
 import { LocationPicker } from "../../src/components/location-picker.tsx";
 import {
+  afterCreateAttempt,
+  requestIdFor,
+  startDraft,
+  type BookingDraft,
+} from "../../src/lib/booking-draft.ts";
+import {
   createBooking,
   fetchEstimate,
-  newClientRequestId,
   reverseGeocode,
   searchPlaces,
   type GeocodePlace,
@@ -154,9 +159,12 @@ export default function BookScreen() {
   const [schedule, setSchedule] = useState<ScheduleChoice>("now");
   const [estimate, setEstimate] = useState<Estimate | null>(null);
 
-  const requestIdRef = useRef<string | null>(null);
-  if (requestIdRef.current === null) {
-    requestIdRef.current = newClientRequestId();
+  // One id per draft, not per render. The booking tab persists across
+  // navigation, so the id is held in a ref and rotated only after a create
+  // commits; a retry after a network failure reuses it.
+  const draftRef = useRef<BookingDraft | null>(null);
+  if (draftRef.current === null) {
+    draftRef.current = startDraft();
   }
 
   const createVehicle = useAsyncAction(async (signal) => {
@@ -198,7 +206,7 @@ export default function BookScreen() {
         lon: point.lon,
         address,
         scheduled_at: scheduledAtFor(schedule),
-        client_request_id: requestIdRef.current!,
+        client_request_id: requestIdFor(draftRef.current!),
       },
       signal,
     );
@@ -369,9 +377,52 @@ export default function BookScreen() {
     vehicles.reload();
   }
 
+  function resetWizard() {
+    setStep(0);
+    setIssueTag(null);
+    setServiceId(null);
+    setDescription("");
+    setVehicleId(null);
+    setShowVehicleForm(false);
+    setMake("");
+    setModel("");
+    setPlate("");
+    setNickname("");
+    setVehicleError(null);
+    setPoint(COIMBATORE_CENTRE);
+    setAddress(null);
+    setLocationConfirmed(false);
+    setPointChosen(false);
+    setLocationError(null);
+    setSearchQuery("");
+    setSearchResults([]);
+    setSearchError(null);
+    setSearchNotice(null);
+    setSearching(false);
+    setLocating(false);
+    setResolving(false);
+    setSchedule("now");
+    setEstimate(null);
+    confirmAction.reset();
+    estimateAction.reset();
+  }
+
   async function confirmBooking() {
     const booking = await confirmAction.run();
-    if (!booking) return;
+    if (!booking) {
+      // The draft is unchanged, so a retry sends the same client_request_id
+      // and the server can return the original booking if it was committed.
+      draftRef.current = afterCreateAttempt(draftRef.current!, "failure").draft;
+      return;
+    }
+
+    // The create committed. Close this draft, rotate the id and clear every
+    // field so reopening this persistent tab starts a genuinely new booking
+    // instead of silently reusing the previous request id.
+    const next = afterCreateAttempt(draftRef.current!, "success");
+    draftRef.current = next.draft;
+    if (next.created) resetWizard();
+
     router.replace({
       pathname: "/(app)/booking/[id]",
       params: { id: booking.id },
@@ -456,6 +507,7 @@ export default function BookScreen() {
                     <Pressable
                       key={service.id}
                       accessibilityRole="button"
+                      accessibilityLabel={labelFor(service, locale)}
                       accessibilityState={{ selected: serviceId === service.id }}
                       onPress={() => {
                         setServiceId(service.id);
@@ -591,6 +643,8 @@ export default function BookScreen() {
             point={point}
             onPick={handlePickLocation}
             unavailableLabel={t("book.location.mapUnavailable")}
+            mapLabel={t("book.location.mapLabel")}
+            markerLabel={t("book.location.markerLabel")}
           />
 
           <Card style={styles.section}>
@@ -682,6 +736,13 @@ export default function BookScreen() {
                 <Pressable
                   key={choice}
                   accessibilityRole="button"
+                  accessibilityLabel={t(
+                    choice === "now"
+                      ? "book.schedule.now"
+                      : choice === "in2h"
+                        ? "book.schedule.in2h"
+                        : "book.schedule.tomorrow",
+                  )}
                   accessibilityState={{ selected: schedule === choice }}
                   onPress={() => setSchedule(choice)}
                   style={[

@@ -56,6 +56,8 @@ export const ta: Record<keyof CustomerDictionary, string> = {
   "auth.restore.unavailable": "ClutchD-ஐ அணுக முடியவில்லை",
   "auth.restore.unavailableBody":
     "உங்கள் அமர்வு இன்னும் சேமிக்கப்பட்டுள்ளது. இணைப்பைச் சரிபார்த்து மீண்டும் முயற்சி செய்யுங்கள்.",
+  "auth.restore.storageBody":
+    "இந்த சாதனத்தில் பாதுகாப்பான சேமிப்பைத் திறக்க முடியவில்லை, எனவே சேமித்த அமர்வைப் படிக்க முடியாது. மீண்டும் உள்நுழையலாம், ஆனால் அது சேமிக்கப்படாமல் போகலாம்.",
   "auth.restore.signIn": "பதிலாக உள்நுழைக",
 
   "home.greeting": "வணக்கம், {name}",
@@ -82,6 +84,7 @@ export const ta: Record<keyof CustomerDictionary, string> = {
   "bookings.bookingRef": "பதிவு {id}",
   "bookings.created": "{date} அன்று பதிவு செய்யப்பட்டது",
   "bookings.total": "மொத்தம்",
+  "bookings.notQuoted": "இன்னும் விலை நிர்ணயிக்கப்படவில்லை",
   "bookings.service": "சேவை",
   "bookings.openBooking": "{title} திற",
 
@@ -152,6 +155,8 @@ export const ta: Record<keyof CustomerDictionary, string> = {
   "book.vehicle.save": "வாகனத்தைச் சேமி",
   "book.vehicle.saved": "வாகனம் சேர்க்கப்பட்டது.",
   "book.location.title": "எங்கு வர வேண்டும்?",
+  "book.location.mapLabel": "சேவை இருப்பிட வரைபடம்",
+  "book.location.markerLabel": "தேர்ந்தெடுத்த சேவை இருப்பிடம்",
   "book.location.subtitle":
     "பின்னை இழுக்கவும், முகவரியைத் தேடவும், அல்லது தற்போதைய இருப்பிடத்தைப் பயன்படுத்தவும்.",
   "book.location.search": "முகவரியைத் தேடு",
@@ -228,6 +233,7 @@ export const ta: Record<keyof CustomerDictionary, string> = {
   "book.detail.cancelConfirm": "இந்தப் பதிவை ரத்து செய்யவா?",
   "book.detail.cancelBody":
     "வழங்குநர் ஏற்கனவே ஒதுக்கப்பட்டிருந்தால் ரத்து கட்டணம் விதிக்கப்படலாம்.",
+  "book.detail.cancelReasonTitle": "ஏன் ரத்து செய்கிறீர்கள்?",
   "book.detail.cancelled": "பதிவு ரத்து செய்யப்பட்டது",
   "book.detail.cancelFee": "ரத்து கட்டணம்: {amount}",
   "book.detail.liveUnavailable":
@@ -257,6 +263,7 @@ export const ta: Record<keyof CustomerDictionary, string> = {
   "errors.rate_limited":
     "அதிக முயற்சிகள். சிறிது நேரம் கழித்து மீண்டும் முயற்சி செய்யுங்கள்.",
   "errors.validation_error": "நீங்கள் உள்ளிட்ட விவரங்களைச் சரிபார்க்கவும்.",
+  "errors.out_of_area": "அந்த இருப்பிடம் எங்கள் தற்போதைய சேவைப் பகுதிக்கு வெளியே உள்ளது.",
   "errors.unauthorized": "மீண்டும் உள்நுழையவும்.",
   "errors.invalid_refresh":
     "உங்கள் அமர்வு காலாவதியானது. மீண்டும் உள்நுழையவும்.",

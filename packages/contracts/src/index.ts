@@ -129,10 +129,6 @@ export interface OfferBooking {
   id: string;
   issue_tag: string | null;
   service_id: string | null;
-  description: string | null;
-  location_lat: number;
-  location_lon: number;
-  address: string | null;
   scheduled_at: string | null;
   created_at: string;
 }

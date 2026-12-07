@@ -53,6 +53,8 @@ export const en = {
   "auth.restore.unavailable": "We could not reach ClutchD",
   "auth.restore.unavailableBody":
     "Your session is still saved. Check your connection and try again.",
+  "auth.restore.storageBody":
+    "This device could not open secure storage, so the saved session cannot be read. You can sign in again, but it may not stay saved.",
   "auth.restore.signIn": "Sign in instead",
 
   "home.greeting": "Hello, {name}",
@@ -79,6 +81,7 @@ export const en = {
   "bookings.bookingRef": "Booking {id}",
   "bookings.created": "Booked {date}",
   "bookings.total": "Total",
+  "bookings.notQuoted": "Not yet quoted",
   "bookings.service": "Service",
   "bookings.openBooking": "Open {title}",
 
@@ -148,6 +151,8 @@ export const en = {
   "book.vehicle.save": "Save vehicle",
   "book.vehicle.saved": "Vehicle added.",
   "book.location.title": "Where should we come?",
+  "book.location.mapLabel": "Service location map",
+  "book.location.markerLabel": "Selected service location",
   "book.location.subtitle":
     "Drag the pin, search for an address, or use your current location.",
   "book.location.search": "Search address",
@@ -222,6 +227,7 @@ export const en = {
   "book.detail.cancelConfirm": "Cancel this booking?",
   "book.detail.cancelBody":
     "A cancellation fee may apply if a provider is already assigned.",
+  "book.detail.cancelReasonTitle": "Why are you cancelling?",
   "book.detail.cancelled": "Booking cancelled",
   "book.detail.cancelFee": "Cancellation fee: {amount}",
   "book.detail.liveUnavailable":
@@ -248,6 +254,7 @@ export const en = {
   "errors.invalid_credentials": "The email or password is incorrect.",
   "errors.rate_limited": "Too many attempts. Please wait a moment.",
   "errors.validation_error": "Please check the details you entered.",
+  "errors.out_of_area": "That location is outside our current service area.",
   "errors.unauthorized": "Please sign in again.",
   "errors.invalid_refresh": "Your session has expired. Please sign in again.",
   "errors.refresh_reused":

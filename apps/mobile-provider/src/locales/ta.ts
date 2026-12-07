@@ -134,6 +134,7 @@ export const ta: Record<keyof ProviderDictionary, string> = {
   "offers.declined": "சலுகை நிராகரிக்கப்பட்டது",
   "offers.distance": "{km} தொலைவில்",
   "offers.expires": "காலாவதி {time}",
+  "offers.scheduled": "திட்டமிடப்பட்டது {when}",
   "offers.loadError": "சலுகைகளை ஏற்ற முடியவில்லை.",
   "offers.booking": "பதிவு {id}",
   "offers.issue": "சேவை கோரிக்கை",
@@ -197,6 +198,7 @@ export const ta: Record<keyof ProviderDictionary, string> = {
   "errors.rate_limited":
     "அதிக முயற்சிகள். சிறிது நேரம் கழித்து மீண்டும் முயற்சி செய்யுங்கள்.",
   "errors.validation_error": "நீங்கள் உள்ளிட்ட விவரங்களைச் சரிபார்க்கவும்.",
+  "errors.out_of_area": "அந்த இருப்பிடம் எங்கள் தற்போதைய சேவைப் பகுதிக்கு வெளியே உள்ளது.",
   "errors.unauthorized": "மீண்டும் உள்நுழையவும்.",
   "errors.invalid_refresh":
     "உங்கள் அமர்வு காலாவதியானது. மீண்டும் உள்நுழையவும்.",

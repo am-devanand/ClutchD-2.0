@@ -55,7 +55,15 @@ export function BookingCard({ booking }: { booking: Booking }) {
               date: formatDate(booking.created_at, locale as Locale),
             })}
           </AppText>
-          <AppText variant="bodyStrong">{formatPaise(booking.total_paise)}</AppText>
+          {booking.total_paise > 0 ? (
+            <AppText variant="bodyStrong">
+              {formatPaise(booking.total_paise)}
+            </AppText>
+          ) : (
+            <AppText variant="caption" tone="inkFaint">
+              {t("bookings.notQuoted")}
+            </AppText>
+          )}
         </View>
       </Card>
     </Pressable>
