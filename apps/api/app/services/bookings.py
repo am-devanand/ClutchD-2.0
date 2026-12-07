@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import and_, exists, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -268,48 +269,137 @@ async def provider_for_user(
     return await owned_provider(db, provider_id, user_id)
 
 
+async def _close_pending_offers(
+    db: AsyncSession,
+    booking_id,
+    *,
+    exclude_offer_id=None,
+    status: str = "declined",
+) -> int:
+    """Close every still-pending offer for a booking in this transaction.
+
+    The conditional ``status == "pending"`` guard means an offer that another
+    request already accepted, declined or expired is never overwritten. Used
+    when a booking is claimed (competitors become ``declined``) and when it is
+    cancelled (no offer may remain actionable in ``/offers/mine``).
+    """
+    conditions = [
+        BookingOffer.booking_id == booking_id,
+        BookingOffer.status == "pending",
+    ]
+    if exclude_offer_id is not None:
+        conditions.append(BookingOffer.id != exclude_offer_id)
+    result = await db.execute(
+        update(BookingOffer)
+        .where(*conditions)
+        .values(status=status, responded_at=utcnow())
+        .execution_options(synchronize_session=False)
+    )
+    return result.rowcount or 0
+
+
 async def accept_offer(
     db: AsyncSession, offer_id, user: User
 ) -> Booking:
+    """Claim a booking for one provider, exactly once, under a row lock.
+
+    Two providers can tap accept at the same instant. The booking row is locked
+    with ``SELECT ... FOR UPDATE`` *before* its status is checked, and the
+    winning update is conditional on ``status == "searching"``. PostgreSQL
+    serialises the two transactions on that row, so the second one re-reads
+    ``assigned`` and is rejected with a 409 instead of overwriting the winner.
+
+    Lock order is booking first, then offer, matching ``cancel_booking``. That
+    keeps accept/cancel deadlock-free and makes them mutually exclusive: the
+    loser re-reads committed state and can never resurrect a cancelled booking.
+    """
+    # The first read only tells us which booking to lock. It is not trusted.
     offer = await db.get(BookingOffer, offer_id)
     if offer is None:
         raise ApiError("not_found", "Offer not found", status_code=404)
-    provider = await provider_for_user(db, offer.provider_id, user.id)
+    await provider_for_user(db, offer.provider_id, user.id)
 
-    if str(provider.owner_user_id) != str(user.id):
-        # Members may act on behalf of the provider.
-        pass
-
-    booking = await db.get(Booking, offer.booking_id)
+    booking = (
+        await db.execute(
+            select(Booking)
+            .where(Booking.id == offer.booking_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
     if booking is None:
         raise ApiError("not_found", "Booking not found", status_code=404)
 
+    # Re-read the offer under its own lock: while we waited for the booking
+    # lock it may have expired, been declined, or been accepted elsewhere.
+    offer = (
+        await db.execute(
+            select(BookingOffer)
+            .where(BookingOffer.id == offer_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if offer is None:
+        raise ApiError("not_found", "Offer not found", status_code=404)
+    # Ownership can only be decided from the locked offer row.
+    provider = await provider_for_user(db, offer.provider_id, user.id)
+
+    if booking.status != "searching":
+        # A cancellation, the expiry sweep or another provider's accept won.
+        raise ApiError(
+            "offer_closed", "This booking is no longer open", status_code=409
+        )
     if offer.status != "pending":
         raise ApiError("offer_closed", "This offer is no longer open", status_code=409)
     expires_at = as_utc(offer.expires_at)
     if expires_at is not None and expires_at <= utcnow():
-        offer.status = "expired"
+        await db.execute(
+            update(BookingOffer)
+            .where(BookingOffer.id == offer.id, BookingOffer.status == "pending")
+            .values(status="expired", responded_at=utcnow())
+            .execution_options(synchronize_session=False)
+        )
         await db.flush()
         raise ApiError("offer_expired", "This offer has expired", status_code=409)
 
     booking_state.assert_transition(booking.status, "assigned", "system")
+    now = utcnow()
+
+    # Conditional claim. The row lock already serialises us, but requiring the
+    # status we just validated makes the invariant explicit and protects the
+    # SQLite/no-op-lock path used by the unit tests.
+    claimed = await db.execute(
+        update(Booking)
+        .where(Booking.id == booking.id, Booking.status == "searching")
+        .values(status="assigned", provider_id=provider.id, assigned_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    if (claimed.rowcount or 0) != 1:
+        raise ApiError(
+            "offer_closed", "This booking is no longer open", status_code=409
+        )
+
+    accepted = await db.execute(
+        update(BookingOffer)
+        .where(BookingOffer.id == offer.id, BookingOffer.status == "pending")
+        .values(status="accepted", responded_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    if (accepted.rowcount or 0) != 1:
+        # Never leave a booking assigned without its offer marked accepted.
+        raise ApiError("offer_closed", "This offer is no longer open", status_code=409)
+
+    # Close every competing offer atomically in the same transaction.
+    await _close_pending_offers(db, booking.id, exclude_offer_id=offer.id)
+
+    # Mirror the conditional writes onto the loaded objects so the response and
+    # the single assignment event reflect what this transaction committed.
     booking.status = "assigned"
     booking.provider_id = provider.id
-    booking.assigned_at = utcnow()
+    booking.assigned_at = now
     offer.status = "accepted"
-    offer.responded_at = utcnow()
-
-    # Close the other offers for this booking.
-    others = await db.execute(
-        select(BookingOffer).where(
-            BookingOffer.booking_id == booking.id,
-            BookingOffer.id != offer.id,
-            BookingOffer.status == "pending",
-        )
-    )
-    for other in others.scalars():
-        other.status = "declined"
-        other.responded_at = utcnow()
+    offer.responded_at = now
 
     await _event(
         db,
@@ -329,10 +419,18 @@ async def decline_offer(db: AsyncSession, offer_id, user: User) -> None:
     if offer is None:
         raise ApiError("not_found", "Offer not found", status_code=404)
     await provider_for_user(db, offer.provider_id, user.id)
-    if offer.status != "pending":
+
+    # Conditional, so a decline that loses to an accept cannot overwrite an
+    # accepted offer with "declined". The read above is only for ownership and
+    # the 404; the write is decided by the current committed status.
+    result = await db.execute(
+        update(BookingOffer)
+        .where(BookingOffer.id == offer.id, BookingOffer.status == "pending")
+        .values(status="declined", responded_at=utcnow())
+        .execution_options(synchronize_session=False)
+    )
+    if (result.rowcount or 0) != 1:
         raise ApiError("offer_closed", "This offer is no longer open", status_code=409)
-    offer.status = "declined"
-    offer.responded_at = utcnow()
     await db.flush()
 
 
@@ -451,6 +549,10 @@ async def cancel_booking(
         reason=reason,
     )
 
+    # Close any still-pending offers in the same transaction so a cancelled
+    # booking can never remain actionable in a provider's offer list.
+    await _close_pending_offers(db, booking.id)
+
     # Invalidate open payment intents in the same transaction. A late gateway
     # capture for one of these is routed to refund/reconciliation by the
     # payment service rather than settling against the cancelled invoice.
@@ -465,6 +567,130 @@ async def cancel_booking(
     )
     await db.flush()
     return booking
+
+
+@dataclass(frozen=True)
+class ExpirySweepResult:
+    expired_offers: int
+    expired_bookings: int
+
+
+async def expire_stale_offers(
+    db: AsyncSession, *, limit: int = 500
+) -> ExpirySweepResult:
+    """Expire lapsed offers and close searching bookings left with none.
+
+    Run as a short-lived job (``python -m app.jobs.expire_offers``) on a
+    systemd timer or a compose one-shot service. It is idempotent: every write
+    is conditional on the state it replaces, and each booking is locked before
+    it is closed so the sweep cannot race a provider accepting the offer.
+
+    Lock order is booking first, then that booking's offers, for exactly the
+    same reason as ``accept_offer`` and ``cancel_booking``. A single bulk
+    ``UPDATE BookingOffer`` across all bookings used to run before any booking
+    lock; an accept that already held the booking row and was closing competing
+    offers could then deadlock with the sweep. Candidates are therefore every
+    booking that either needs closing or still has a lapsed pending offer, and
+    each is locked and handled one at a time.
+    """
+    now = utcnow()
+
+    live_offer = exists(
+        select(BookingOffer.id).where(
+            BookingOffer.booking_id == Booking.id,
+            BookingOffer.status == "pending",
+            BookingOffer.expires_at > now,
+        )
+    )
+    lapsed_offer = exists(
+        select(BookingOffer.id).where(
+            BookingOffer.booking_id == Booking.id,
+            BookingOffer.status == "pending",
+            BookingOffer.expires_at <= now,
+        )
+    )
+    candidate_ids = (
+        (
+            await db.execute(
+                select(Booking.id)
+                .where(
+                    or_(
+                        # A searching booking with no live offer must be closed.
+                        and_(Booking.status == "searching", ~live_offer),
+                        # Any booking carrying a lapsed pending offer needs the
+                        # offer expired, even if the booking itself is settled.
+                        lapsed_offer,
+                    )
+                )
+                .order_by(Booking.created_at.asc())
+                .limit(limit)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    expired_offers = 0
+    expired_bookings = 0
+    for booking_id in candidate_ids:
+        # Lock and re-check: an accept or cancel may have changed the booking
+        # between the candidate query and this statement.
+        booking = (
+            await db.execute(
+                select(Booking)
+                .where(Booking.id == booking_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        if booking is None:
+            continue
+
+        lapsed = await db.execute(
+            update(BookingOffer)
+            .where(
+                BookingOffer.booking_id == booking.id,
+                BookingOffer.status == "pending",
+                BookingOffer.expires_at <= now,
+            )
+            .values(status="expired", responded_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        expired_offers += lapsed.rowcount or 0
+
+        # Only a still-searching booking with no remaining live offer is closed.
+        if booking.status != "searching":
+            continue
+        still_live = await db.scalar(
+            select(
+                exists(
+                    select(BookingOffer.id).where(
+                        BookingOffer.booking_id == booking.id,
+                        BookingOffer.status == "pending",
+                        BookingOffer.expires_at > now,
+                    )
+                )
+            )
+        )
+        if still_live:
+            continue
+
+        booking.status = "expired"
+        await _event(
+            db,
+            booking,
+            actor_user_id=None,
+            actor_role="system",
+            from_status="searching",
+            to_status="expired",
+            note="no provider accepted before the offers expired",
+        )
+        expired_bookings += 1
+
+    await db.flush()
+    return ExpirySweepResult(
+        expired_offers=expired_offers, expired_bookings=expired_bookings
+    )
 
 
 async def finalize_quote(
@@ -562,6 +788,7 @@ def review_payload(review: Review) -> dict:
 
 __all__ = [
     "Booking",
+    "ExpirySweepResult",
     "Review",
     "ReviewOut",
     "accept_offer",
@@ -571,6 +798,7 @@ __all__ = [
     "create_booking",
     "decline_offer",
     "dispatch_offers",
+    "expire_stale_offers",
     "finalize_quote",
     "provider_for_user",
     "review_payload",

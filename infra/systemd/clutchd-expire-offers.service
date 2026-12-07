@@ -1,0 +1,25 @@
+[Unit]
+Description=ClutchD offer and booking expiry sweep
+Documentation=file:///srv/clutchd/docs/V2-API-PLAN.md
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=clutchd
+Group=clutchd
+WorkingDirectory=/srv/clutchd/apps/api
+EnvironmentFile=/etc/clutchd/api.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/srv/clutchd/.venv/bin/python -m app.jobs.expire_offers
+
+# Hardening: the job only needs its working directory and the network.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true

@@ -8,8 +8,14 @@ provider hand-off including a second provider racing for the same job.
 
 from __future__ import annotations
 
-import pytest
+from datetime import timedelta
+from uuid import UUID
 
+import pytest
+from sqlalchemy import update
+
+from app.db.base import utcnow
+from app.models import BookingOffer
 from tests.conftest import auth_header, register
 from tests.test_booking_flow import (
     create_booking,
@@ -247,7 +253,7 @@ async def test_duplicate_create_with_the_same_request_id_is_idempotent(
 
 
 @pytest.mark.asyncio
-async def test_offer_carries_the_booking_a_provider_is_deciding_on(
+async def test_offer_carries_only_the_work_a_provider_is_deciding_on(
     app_client, db_session
 ) -> None:
     customer = await register(app_client, email="offer-summary@example.com")
@@ -265,12 +271,55 @@ async def test_offer_carries_the_booking_a_provider_is_deciding_on(
 
     assert offers.status_code == 200, offers.text
     assert len(offers.json()) == 1
-    summary = offers.json()[0]["booking"]
+    offer = offers.json()[0]
+    summary = offer["booking"]
     assert summary["id"] == booking["id"]
     assert summary["issue_tag"] == "flat_tire"
-    assert summary["location_lat"] == COIMBATORE["lat"]
-    # The provider sees the job, never the customer's identity.
+    # The distance comes from the offer, not from a leaked coordinate.
+    assert isinstance(offer["distance_m"], (int, float))
+    # Privacy boundary: a pending offer is seen by every dispatched provider,
+    # so it must not carry the customer's exact point, street address or
+    # free-text description.
+    for leaked in ("location_lat", "location_lon", "address", "description"):
+        assert leaked not in summary, leaked
     assert "customer_id" not in summary
+
+    # The winning provider receives the full booking only after accepting.
+    accepted = await app_client.post(
+        f"/api/v1/offers/{offer['id']}/accept", headers=auth_header(provider["token"])
+    )
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["address"] == "RS Puram, Coimbatore"
+    assert accepted.json()["description"] == "Front left tyre is flat"
+    assert accepted.json()["location_lat"] == COIMBATORE["lat"]
+
+
+@pytest.mark.asyncio
+async def test_pending_provider_cannot_read_the_full_booking(
+    app_client, db_session
+) -> None:
+    customer = await register(app_client, email="pending-read@example.com")
+    token = customer["access_token"]
+    vehicle = await create_vehicle(app_client, token)
+    provider_user = await register(app_client, email="pending-provider@example.com")
+    provider = await onboard_provider(
+        app_client, db_session, provider_user["access_token"]
+    )
+
+    booking = await create_booking(app_client, token, vehicle["id"])
+    headers = auth_header(provider["token"])
+
+    # A dispatched but unaccepted provider must not be able to read the exact
+    # location or description through any other booking endpoint.
+    detail = await app_client.get(f"/api/v1/bookings/{booking['id']}", headers=headers)
+    assert detail.status_code == 404, detail.text
+    events = await app_client.get(
+        f"/api/v1/bookings/{booking['id']}/events", headers=headers
+    )
+    assert events.status_code == 404, events.text
+    listed = await app_client.get("/api/v1/bookings?as_role=provider", headers=headers)
+    assert listed.status_code == 200, listed.text
+    assert listed.json() == []
 
 
 @pytest.mark.asyncio
@@ -362,3 +411,233 @@ async def test_two_providers_racing_for_one_job_assign_only_one(
     )
     assert detail.status_code == 200, detail.text
     assert detail.json()["provider_id"] == first["id"]
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_booking_closes_pending_offers(
+    app_client, db_session
+) -> None:
+    customer = await register(app_client, email="cancel-offers@example.com")
+    token = customer["access_token"]
+    vehicle = await create_vehicle(app_client, token)
+    provider_user = await register(app_client, email="cancel-provider@example.com")
+    provider = await onboard_provider(
+        app_client, db_session, provider_user["access_token"]
+    )
+
+    booking = await create_booking(app_client, token, vehicle["id"])
+    offers = await app_client.get(
+        "/api/v1/offers/mine", headers=auth_header(provider["token"])
+    )
+    assert len(offers.json()) == 1
+    offer_id = offers.json()[0]["id"]
+
+    cancelled = await app_client.post(
+        f"/api/v1/bookings/{booking['id']}/cancel",
+        json={"reason": "changed_mind"},
+        headers=auth_header(token),
+    )
+    assert cancelled.status_code == 200, cancelled.text
+    assert cancelled.json()["status"] == "cancelled"
+
+    # The offer is no longer actionable for the provider.
+    after = await app_client.get(
+        "/api/v1/offers/mine", headers=auth_header(provider["token"])
+    )
+    assert after.status_code == 200, after.text
+    assert after.json() == []
+
+    accept = await app_client.post(
+        f"/api/v1/offers/{offer_id}/accept",
+        headers=auth_header(provider["token"]),
+    )
+    assert accept.status_code == 409, accept.text
+    assert accept.json()["error"]["code"] == "offer_closed"
+
+
+@pytest.mark.asyncio
+async def test_expired_offers_are_hidden_and_the_sweep_expires_the_booking(
+    app_client, db_session
+) -> None:
+    customer = await register(app_client, email="expiry@example.com")
+    token = customer["access_token"]
+    vehicle = await create_vehicle(app_client, token)
+    provider_user = await register(app_client, email="expiry-provider@example.com")
+    provider = await onboard_provider(
+        app_client, db_session, provider_user["access_token"]
+    )
+
+    booking = await create_booking(app_client, token, vehicle["id"])
+
+    # Age the offer past its TTL without going through the sweep yet.
+    past = utcnow() - timedelta(minutes=1)
+    await db_session.execute(
+        update(BookingOffer)
+        .where(BookingOffer.booking_id == UUID(booking["id"]))
+        .values(expires_at=past)
+    )
+    await db_session.commit()
+
+    # It is not actionable even before the sweep runs.
+    listed = await app_client.get(
+        "/api/v1/offers/mine", headers=auth_header(provider["token"])
+    )
+    assert listed.status_code == 200, listed.text
+    assert listed.json() == []
+
+    swept = await app_client.post(
+        "/api/v1/admin/offers/sweep",
+        headers=auth_header(provider["admin_token"]),
+    )
+    assert swept.status_code == 200, swept.text
+    assert swept.json()["expired_offers"] >= 1
+    assert swept.json()["expired_bookings"] >= 1
+
+    detail = await app_client.get(
+        f"/api/v1/bookings/{booking['id']}", headers=auth_header(token)
+    )
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["status"] == "expired"
+
+    events = await app_client.get(
+        f"/api/v1/bookings/{booking['id']}/events", headers=auth_header(token)
+    )
+    assert events.status_code == 200, events.text
+    assert any(
+        event["to_status"] == "expired" and event["actor_role"] == "system"
+        for event in events.json()
+    )
+
+
+@pytest.mark.asyncio
+async def test_scheduled_at_must_be_timezone_aware_and_in_the_future(
+    app_client,
+) -> None:
+    customer = await register(app_client, email="schedule-validation@example.com")
+    headers = auth_header(customer["access_token"])
+    base = {"lat": COIMBATORE["lat"], "lon": COIMBATORE["lon"]}
+
+    naive = await app_client.post(
+        "/api/v1/bookings/estimate",
+        json={**base, "scheduled_at": "2030-01-01T10:00:00"},
+        headers=headers,
+    )
+    assert naive.status_code == 422, naive.text
+
+    past = await app_client.post(
+        "/api/v1/bookings/estimate",
+        json={**base, "scheduled_at": "2020-01-01T10:00:00+05:30"},
+        headers=headers,
+    )
+    assert past.status_code == 422, past.text
+
+    future = await app_client.post(
+        "/api/v1/bookings/estimate",
+        json={**base, "scheduled_at": "2030-01-01T10:00:00+05:30"},
+        headers=headers,
+    )
+    assert future.status_code == 200, future.text
+
+
+@pytest.mark.asyncio
+async def test_sweep_leaves_a_booking_with_a_live_offer_alone(
+    app_client, db_session
+) -> None:
+    customer = await register(app_client, email="live-offer@example.com")
+    token = customer["access_token"]
+    vehicle = await create_vehicle(app_client, token)
+    provider_user = await register(app_client, email="live-provider@example.com")
+    provider = await onboard_provider(
+        app_client, db_session, provider_user["access_token"]
+    )
+
+    booking = await create_booking(app_client, token, vehicle["id"])
+    swept = await app_client.post(
+        "/api/v1/admin/offers/sweep",
+        headers=auth_header(provider["admin_token"]),
+    )
+    assert swept.status_code == 200, swept.text
+
+    detail = await app_client.get(
+        f"/api/v1/bookings/{booking['id']}", headers=auth_header(token)
+    )
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["status"] == "searching"
+    offers = await app_client.get(
+        "/api/v1/offers/mine", headers=auth_header(provider["token"])
+    )
+    assert len(offers.json()) == 1
+
+
+@pytest.mark.asyncio
+async def test_sweep_expires_one_lapsed_offer_and_keeps_the_booking_live(
+    app_client, db_session
+) -> None:
+    """A booking with one live and one lapsed offer stays open.
+
+    The sweep must run booking-first for every booking it touches, so it also
+    has to discover bookings that only need an individual lapsed offer expired
+    (the booking itself is still searching because another offer is live). It
+    must then be safe to run repeatedly.
+    """
+    customer = await register(app_client, email="mixed-offers@example.com")
+    token = customer["access_token"]
+    vehicle = await create_vehicle(app_client, token)
+
+    first_user = await register(app_client, email="mixed-a@example.com")
+    first = await onboard_provider(app_client, db_session, first_user["access_token"])
+    second = await onboard_extra_provider(
+        app_client,
+        db_session,
+        first["admin_token"],
+        email="mixed-b@example.com",
+        display_name="Mixed B",
+        lat=COIMBATORE["lat"] + 0.01,
+        lon=COIMBATORE["lon"] + 0.01,
+    )
+
+    booking = await create_booking(app_client, token, vehicle["id"])
+
+    first_offers = await app_client.get(
+        "/api/v1/offers/mine", headers=auth_header(first["token"])
+    )
+    second_offers = await app_client.get(
+        "/api/v1/offers/mine", headers=auth_header(second["token"])
+    )
+    assert len(first_offers.json()) == 1
+    assert len(second_offers.json()) == 1
+
+    # Only the first provider's offer lapses; the second stays live.
+    await db_session.execute(
+        update(BookingOffer)
+        .where(BookingOffer.id == UUID(first_offers.json()[0]["id"]))
+        .values(expires_at=utcnow() - timedelta(minutes=1))
+    )
+    await db_session.commit()
+
+    swept = await app_client.post(
+        "/api/v1/admin/offers/sweep",
+        headers=auth_header(first["admin_token"]),
+    )
+    assert swept.status_code == 200, swept.text
+    assert swept.json()["expired_offers"] == 1
+    assert swept.json()["expired_bookings"] == 0
+
+    # The booking is still open because the second offer has not expired.
+    detail = await app_client.get(
+        f"/api/v1/bookings/{booking['id']}", headers=auth_header(token)
+    )
+    assert detail.json()["status"] == "searching"
+    still_listed = await app_client.get(
+        "/api/v1/offers/mine", headers=auth_header(second["token"])
+    )
+    assert len(still_listed.json()) == 1
+
+    # A second run changes nothing: the sweep is idempotent.
+    again = await app_client.post(
+        "/api/v1/admin/offers/sweep",
+        headers=auth_header(first["admin_token"]),
+    )
+    assert again.status_code == 200, again.text
+    assert again.json()["expired_offers"] == 0
+    assert again.json()["expired_bookings"] == 0

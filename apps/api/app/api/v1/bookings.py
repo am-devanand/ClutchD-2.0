@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from app.api.deps import AuthDep, SessionDep
 from app.core.errors import ApiError
+from app.db.base import utcnow
 from app.models import (
     Booking,
     BookingEvent,
@@ -323,15 +324,25 @@ async def review_booking(
 
 @router.get("/offers/mine", response_model=list[OfferOut])
 async def my_offers(auth: AuthDep, db: SessionDep) -> list[OfferOut]:
+    """Live offers only.
+
+    An expired offer is not actionable, and neither is an offer on a booking
+    that is no longer searching (another provider accepted it, the customer
+    cancelled it, or the sweep closed it). Filtering in the query means a stale
+    row can never leak back into the provider's list before the sweep runs.
+    """
     provider_ids = await _my_provider_ids(db, auth.user_id)
     if not provider_ids:
         return []
+    now = utcnow()
     result = await db.execute(
         select(BookingOffer, Booking)
         .join(Booking, Booking.id == BookingOffer.booking_id)
         .where(
             BookingOffer.provider_id.in_([UUID(item) for item in provider_ids]),
             BookingOffer.status == "pending",
+            BookingOffer.expires_at > now,
+            Booking.status == "searching",
         )
         .order_by(BookingOffer.created_at.desc())
     )

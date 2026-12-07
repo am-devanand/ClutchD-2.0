@@ -212,7 +212,7 @@ jobs:
           REQUIRE_POSTGRES: "1"
 
   postgres-concurrency:
-    name: PostgreSQL payment concurrency (16 + PostGIS)
+    name: PostgreSQL concurrency (16 + PostGIS)
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -274,9 +274,15 @@ jobs:
           asyncio.run(main())
           PY
       - name: List the PostgreSQL tests that will run
-        run: pytest --collect-only -q tests/test_payments_postgres_concurrency.py
-      - name: Payment concurrency tests (must not skip)
-        run: pytest -q -ra tests/test_payments_postgres_concurrency.py
+        run: >
+          pytest --collect-only -q
+          tests/test_payments_postgres_concurrency.py
+          tests/test_booking_offers_postgres_concurrency.py
+      - name: Payment and booking concurrency tests (must not skip)
+        run: >
+          pytest -q -ra
+          tests/test_payments_postgres_concurrency.py
+          tests/test_booking_offers_postgres_concurrency.py
 
   web:
     name: Web (typecheck + unit + build)

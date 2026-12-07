@@ -1,0 +1,16 @@
+[Unit]
+Description=Run the ClutchD offer expiry sweep every minute
+Requires=clutchd-expire-offers.service
+
+[Timer]
+# Start shortly after boot, then once a minute. `Persistent` catches up after a
+# host was asleep, and the sweep is idempotent, so a missed or repeated tick is
+# harmless. Offer TTL is the authority; this timer only bounds the lag.
+OnBootSec=30s
+OnUnitActiveSec=60s
+AccuracySec=10s
+Unit=clutchd-expire-offers.service
+Persistent=true
+
+[Install]
+WantedBy=timers.target
