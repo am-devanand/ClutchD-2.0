@@ -305,12 +305,19 @@ it can never overwrite the winner or a cancellation.
 `POST /bookings/{id}/redispatch` re-runs dispatch for a booking still searching.
 Expiry is enforced on read (`/offers/mine` filters lapsed offers and
 non-searching bookings; accept rejects a lapsed offer with `409 offer_expired`)
-and persisted by the `app/jobs/expire_offers.py` sweep. The sweep expires lapsed
-pending offers and closes searching bookings with no live offer as `expired`
-(one `system` event). It is idempotent and runs from
-`infra/systemd/clutchd-expire-offers.timer` every minute in production, from the
-Compose `expire-offers` oneshot locally, and on demand through the audited
-`POST /admin/offers/sweep`. No customer notification is sent yet.
+and persisted by the `app/jobs/expire_offers.py` sweep. The offer TTL is the
+acceptance window: an immediate booking expires at `created_at + TTL`, while a
+scheduled booking expires at `scheduled_at − TTL` and needs `2 × TTL` of notice.
+The sweep expires lapsed pending offers and closes searching bookings with no
+live offer as `expired` (one `system` event), but never closes a scheduled
+booking before its own cutoff. It is idempotent. The timer at
+`infra/systemd/clutchd-expire-offers.timer` is configured to run every minute,
+but it is a repository asset: it is not deployed or observed running, it only
+takes effect once deployed and enabled (enabling `clutchd.target` starts the
+timer it `Wants`), and its `Persistent=true` does not replay `OnUnitActiveSec`
+ticks. The Compose `expire-offers` oneshot and the audited
+`POST /admin/offers/sweep` run the same function. No customer notification is
+sent yet.
 
 ### Pricing and cancellation
 

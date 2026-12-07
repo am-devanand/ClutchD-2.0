@@ -193,12 +193,18 @@ create returns the original booking instead of opening a second job.
 returns `service_paise_min/max`, `distance_*`, `convenience_fee_paise`,
 `gst_*`, `subtotal_*`, `total_paise_min/max`, `is_night`,
 `provider_available`, `nearest_provider_distance_m`, `search_radius_km` and the
-service-area bbox. The taxonomy supplies the service band; distances and fees
+service-area bbox. It also returns `scheduled_min_lead_minutes`: the minimum
+advance notice for a scheduled booking, derived from `OFFER_TTL_MINUTES` so the
+client shows exactly the number the server enforces. The taxonomy supplies the
+service band; distances and fees
 come from the same `build_quote` used for the final invoice. A location outside
 `GEOCODER_SERVICE_AREA` is rejected with `422 out_of_area` on both estimate and
 create. `scheduled_at` must carry a timezone offset and be in the future; a
 naive or past value is rejected with `422`, because the night-rate window and
-the cancellation notice are derived from it.
+the cancellation notice are derived from it. A scheduled instant that cannot
+fit a complete acceptance window (`scheduled_at < now + 2 × TTL`) is rejected
+with `422 scheduled_too_soon` and `details` carrying `scheduled_at`,
+`minimum_lead_minutes` and `offer_ttl_minutes`.
 
 #### Pending-offer privacy boundary
 
@@ -228,20 +234,43 @@ on `Booking.status = 'searching'` and `BookingOffer.status = 'pending'`, so:
   transaction, and `decline_offer` is itself conditional so it cannot overwrite
   an offer that was accepted concurrently.
 
-#### Offer expiry
+#### Offer expiry and scheduled acceptance
 
-Offers carry `expires_at` (15 minutes by default). Expiry is enforced on read:
-`/offers/mine` hides lapsed offers and offers on non-`searching` bookings, and
-accept rejects a lapsed offer with `409 offer_expired`. A sweep then persists
-the change:
+Offers carry `expires_at` (`OFFER_TTL_MINUTES`, 15 minutes by default). The TTL
+is the acceptance-window duration for both immediate and scheduled bookings,
+but the cutoff differs:
+
+- **Immediate** (`scheduled_at` absent): `expires_at = created_at + TTL`, the
+  original behaviour.
+- **Scheduled**: `expires_at = scheduled_at − TTL`, so a booking made days ahead
+  stays actionable until one full window before the slot instead of lapsing 15
+  minutes after the customer confirmed.
+- **Minimum notice**: a scheduled booking needs `2 × TTL` (30 minutes at the
+  default), one full window to accept plus one to expire before the slot. A
+  nearer instant is rejected with `422 scheduled_too_soon`.
+- All arithmetic is performed on timezone-aware UTC instants by
+  `app/domain/scheduling.py`; a naive datetime raises rather than being guessed.
+
+Expiry is enforced on read: `/offers/mine` hides lapsed offers and offers on
+non-`searching` bookings, and accept rejects a lapsed offer with
+`409 offer_expired`. A sweep then persists the change:
 
 - `python -m app.jobs.expire_offers` opens its own session, expires lapsed
   pending offers, moves searching bookings with no remaining live offer to
   `expired` (one `system` event each) and exits. It is idempotent, so repeated
   or overlapping ticks are safe.
-- In production `infra/systemd/clutchd-expire-offers.timer` runs it every
-  minute (with `OnBootSec` and `Persistent=true`); the hardened oneshot service
-  is pulled in by `clutchd.target`.
+- A scheduled booking is only closed once `scheduled_at − TTL <= now`, even if
+  its offer rows are missing or were written with the shorter immediate TTL by
+  an older build. The sweep cannot end a scheduled acceptance window early.
+- `infra/systemd/clutchd-expire-offers.timer` is **configured in the repository,
+  not deployed or observed running**. Once deployed it must be enabled (for
+  example `systemctl enable --now clutchd.target`, which `Wants` the timer, or
+  `systemctl enable --now clutchd-expire-offers.timer`); enabling
+  `clutchd.target` is what starts its `Wants=` units at boot.
+- `Persistent=true` on this timer is inert for catch-up. systemd only applies
+  `Persistent=` to `OnCalendar=` timers; for this `OnBootSec` /
+  `OnUnitActiveSec` pair a missed tick is not replayed, which is acceptable only
+  because the sweep is idempotent and the next minute's tick catches up.
 - Locally `infra/docker-compose.yml` has an `expire-offers` oneshot service that
   runs after `migrate`. This is deliberately not an in-process timer, so scaling
   API workers cannot multiply it.
@@ -252,9 +281,8 @@ The sweep locks each candidate booking before touching its offers, the same
 order as accept and cancel, so an accept holding a booking row cannot deadlock
 with a sweep that is closing that booking's offers.
 
-Expiry is not a push notification: no worker sends the customer alert yet. The
-systemd timer and Compose service have been added to the repository but are not
-claimed to be deployed or observed running anywhere.
+Expiry is not a push notification: no worker sends the customer alert yet. No
+deployment, enablement or production observation of the timer is claimed.
 
 ### 2.8 Payments — `/api/v1/payments`
 

@@ -19,7 +19,7 @@ import subprocess
 import sys
 import types
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -30,7 +30,8 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.errors import ApiError
-from app.db.base import utcnow
+from app.db.base import as_utc, utcnow
+from app.domain import scheduling
 from app.models import (  # noqa: F401 - importing registers every table
     Booking,
     BookingEvent,
@@ -519,3 +520,67 @@ async def test_accept_and_expiry_sweep_do_not_deadlock(factory) -> None:
         )
         == 0
     )
+
+
+# ── scheduled instant survives a timestamptz round-trip ───────────────────
+
+
+async def test_scheduled_instant_survives_a_postgres_timestamptz_round_trip(
+    factory,
+) -> None:
+    """SQLite drops the offset; PostgreSQL must keep the exact instant.
+
+    The policy derives an offer cutoff from ``scheduled_at``. If a non-UTC
+    offset were stored as a wall clock, a booking made at 09:00 IST would expire
+    at the wrong instant. This test writes through one session and reads through
+    another so the value genuinely round-trips through ``timestamptz``.
+    """
+    ist = timezone(timedelta(hours=5, minutes=30))
+    scheduled_ist = datetime(2026, 12, 8, 9, 0, tzinfo=ist)
+
+    async with factory() as session:
+        customer = User(
+            email=f"tz-customer-{uuid.uuid4().hex[:10]}@example.com",
+            full_name="Timezone Customer",
+            password_hash="x",
+        )
+        session.add(customer)
+        await session.flush()
+        vehicle = Vehicle(
+            owner_user_id=customer.id,
+            make="Honda",
+            model="City",
+            plate_normalized=uuid.uuid4().hex[:10],
+        )
+        session.add(vehicle)
+        await session.flush()
+        booking = Booking(
+            customer_id=customer.id,
+            vehicle_id=vehicle.id,
+            status="searching",
+            issue_tag="flat_tire",
+            description="Front left tyre is flat",
+            address="RS Puram, Coimbatore",
+            location_lat=11.0168,
+            location_lon=76.9558,
+            currency="INR",
+            scheduled_at=scheduled_ist,
+        )
+        session.add(booking)
+        await session.flush()
+        booking_id = booking.id
+        await session.commit()
+
+    async with factory() as session:
+        stored = await session.get(Booking, booking_id)
+        assert stored is not None
+        assert stored.scheduled_at.tzinfo is not None
+        assert as_utc(stored.scheduled_at) == scheduled_ist.astimezone(UTC)
+
+        expires = scheduling.offer_expires_at(
+            created_at=utcnow(),
+            scheduled_at=as_utc(stored.scheduled_at),
+            offer_ttl_minutes=15,
+        )
+        assert expires == scheduled_ist.astimezone(UTC) - timedelta(minutes=15)
+

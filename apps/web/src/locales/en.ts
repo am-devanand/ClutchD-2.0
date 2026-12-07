@@ -666,6 +666,8 @@ export const en = {
   "error.unknown_service": "That service option is not available.",
   "error.out_of_area":
     "That location is outside our current Coimbatore service area.",
+  "error.scheduled_too_soon":
+    "That time is too soon. Choose a later time so a provider has time to accept.",
   "error.already_reviewed": "This booking has already been reviewed.",
   "error.kyc_required": "Approve at least one KYC identifier before verifying this provider.",
   "error.booking_not_payable":

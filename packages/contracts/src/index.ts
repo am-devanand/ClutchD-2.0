@@ -192,6 +192,8 @@ export interface Estimate {
   service_area_max_lat: number;
   service_area_min_lon: number;
   service_area_max_lon: number;
+  /** Advance notice a scheduled booking needs, derived from the offer TTL. */
+  scheduled_min_lead_minutes: number;
 }
 
 export interface Quote {

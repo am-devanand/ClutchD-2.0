@@ -762,6 +762,13 @@ export default function BookScreen() {
                 </Pressable>
               ))}
             </View>
+            <AppText variant="caption" tone="inkFaint">
+              {estimate
+                ? t("book.schedule.minNotice", {
+                    minutes: estimate.scheduled_min_lead_minutes,
+                  })
+                : t("book.schedule.minNoticeGeneric")}
+            </AppText>
           </Card>
 
           {estimateAction.loading && !estimate ? (

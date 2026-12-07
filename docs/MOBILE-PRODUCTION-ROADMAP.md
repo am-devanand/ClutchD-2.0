@@ -134,6 +134,10 @@ part-time. Weeks are indicative; exit criteria are the contract.
 - Detail/lifecycle: `apps/mobile-customer/app/(app)/booking/[id].tsx`.
 - The estimate is a **band** from `POST /api/v1/bookings/estimate`; the
   confirmed invoice is still produced only after the provider finalizes.
+- The schedule step shows `Estimate.scheduled_min_lead_minutes` (derived from
+  the API's offer TTL) so the customer sees the notice the server enforces. A
+  near-term schedule is rejected by the API with `422 scheduled_too_soon`, which
+  the app localizes.
 - Create is idempotent via `client_request_id`: the id is stable across network
   failures and repeated taps and rotates only after a successful create
   (`src/lib/booking-draft.ts`, covered by node tests).

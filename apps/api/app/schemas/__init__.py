@@ -306,6 +306,9 @@ class EstimateOut(BaseModel):
     service_area_max_lat: float
     service_area_min_lon: float
     service_area_max_lon: float
+    #: Advance notice a scheduled booking needs, derived from the offer TTL so
+    #: the client shows the same minimum the server enforces.
+    scheduled_min_lead_minutes: int
 
 
 class BookingStatusIn(BaseModel):

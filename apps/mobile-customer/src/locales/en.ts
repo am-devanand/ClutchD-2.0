@@ -189,6 +189,10 @@ export const en = {
   "book.schedule.now": "As soon as possible",
   "book.schedule.in2h": "In 2 hours",
   "book.schedule.tomorrow": "Tomorrow morning",
+  "book.schedule.minNotice":
+    "Scheduled bookings need at least {minutes} minutes of notice so a provider has time to accept.",
+  "book.schedule.minNoticeGeneric":
+    "Scheduled bookings need advance notice so a provider has time to accept.",
   "book.estimate.title": "Your estimate",
   "book.estimate.note":
     "This is an estimate. Your provider confirms the final price after inspection; it includes travel, fees and GST.",
@@ -255,6 +259,8 @@ export const en = {
   "errors.rate_limited": "Too many attempts. Please wait a moment.",
   "errors.validation_error": "Please check the details you entered.",
   "errors.out_of_area": "That location is outside our current service area.",
+  "errors.scheduled_too_soon":
+    "That time is too soon. Choose a later time so a provider has time to accept.",
   "errors.unauthorized": "Please sign in again.",
   "errors.invalid_refresh": "Your session has expired. Please sign in again.",
   "errors.refresh_reused":

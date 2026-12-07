@@ -1075,6 +1075,66 @@ customer's exact location, street address or free text until one wins.
 
 ---
 
+## 2026-12-07 — Scheduled-booking acceptance window (PR #7 follow-up)
+
+### Changed
+
+- New `app/domain/scheduling.py` is the single policy for offer timing:
+  - `acceptance_window(ttl) = ttl`;
+  - `offer_expires_at(...) = created_at + ttl` when `scheduled_at` is absent and
+    `scheduled_at - ttl` when it is present;
+  - `minimum_scheduling_lead(ttl) = 2 × ttl`;
+  - `acceptance_window_closed(...)` is `True` for immediate bookings and
+    `scheduled_at - ttl <= now` for scheduled ones.
+  All calculations normalise to UTC and reject naive datetimes.
+- `app/services/bookings.py`
+  - `create_booking` and `estimate_booking` reject a scheduled instant with less
+    than `2 × OFFER_TTL_MINUTES` of notice as `422 scheduled_too_soon`, with
+    `details: {scheduled_at, minimum_lead_minutes, offer_ttl_minutes}`.
+  - `dispatch_offers` derives `expires_at` from the policy instead of
+    `now + TTL`, so a future booking stays actionable until one TTL before the
+    slot.
+  - `expire_stale_offers` does not close a scheduled booking before its own
+    cutoff, even when an older offer row carried the shorter immediate TTL.
+- `app/schemas/__init__.py` and `packages/contracts/src/index.ts`:
+  `Estimate.scheduled_min_lead_minutes` exposes the server-derived minimum so
+  the UI never hardcodes it.
+- Customer app: the schedule step shows the minimum notice from the estimate
+  (EN/TA), and `errors.scheduled_too_soon` is localized. Web maps the new code
+  in `ERROR_KEYS` and adds the EN/TA string.
+- Docs/timer: corrected the operational claims. The systemd timer is a
+  repository asset, not deployed or observed on this host; `Persistent=true` is
+  inert for this `OnBootSec`/`OnUnitActiveSec` timer; and `clutchd.target` must
+  be enabled (or the timer enabled directly) for it to start at boot.
+
+### Why
+
+The old behaviour expired every offer 15 minutes after creation. A booking made
+for tomorrow therefore lost its only offers almost immediately and stayed
+`searching` forever. The TTL is now an acceptance window anchored to the slot,
+with enough notice required to fit a complete window.
+
+### Verified (local, this tree)
+
+| Command | Result |
+| --- | --- |
+| `ruff check app tests` | pass |
+| `pytest -q` (SQLite, fake payments) | **194 passed, 87 skipped** |
+| new `tests/test_scheduling.py` | **13 passed** |
+| new `tests/test_booking_scheduling.py` | **8 passed** |
+
+PostgreSQL, mobile, web and build results for this change are recorded in the PR
+evidence, because this host still has no PostgreSQL/PostGIS, Android SDK or
+Xcode.
+
+### Open
+
+- The scheduled PostgreSQL instant-preservation test runs only in CI's
+  `postgres-concurrency` job.
+
+---
+
+
 
 
 ```

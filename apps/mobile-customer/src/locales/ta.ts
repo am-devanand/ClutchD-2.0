@@ -195,6 +195,10 @@ export const ta: Record<keyof CustomerDictionary, string> = {
   "book.schedule.now": "கூடிய விரைவில்",
   "book.schedule.in2h": "2 மணி நேரத்தில்",
   "book.schedule.tomorrow": "நாளை காலை",
+  "book.schedule.minNotice":
+    "திட்டமிட்ட பதிவுகளுக்கு குறைந்தது {minutes} நிமிட முன்னறிவிப்பு தேவை, வழங்குநர் ஏற்க நேரம் இருக்கும்.",
+  "book.schedule.minNoticeGeneric":
+    "திட்டமிட்ட பதிவுகளுக்கு முன்னறிவிப்பு தேவை, வழங்குநர் ஏற்க நேரம் இருக்கும்.",
   "book.estimate.title": "உங்கள் மதிப்பீடு",
   "book.estimate.note":
     "இது ஒரு மதிப்பீடு. பரிசோதனைக்குப் பின் வழங்குநர் இறுதி விலையை உறுதி செய்வார்; பயணம், கட்டணங்கள் மற்றும் GST அடங்கும்.",
@@ -264,6 +268,8 @@ export const ta: Record<keyof CustomerDictionary, string> = {
     "அதிக முயற்சிகள். சிறிது நேரம் கழித்து மீண்டும் முயற்சி செய்யுங்கள்.",
   "errors.validation_error": "நீங்கள் உள்ளிட்ட விவரங்களைச் சரிபார்க்கவும்.",
   "errors.out_of_area": "அந்த இருப்பிடம் எங்கள் தற்போதைய சேவைப் பகுதிக்கு வெளியே உள்ளது.",
+  "errors.scheduled_too_soon":
+    "அந்த நேரம் மிக விரைவில் உள்ளது. வழங்குநர் ஏற்க நேரம் இருக்க பிறகு ஒரு நேரத்தைத் தேர்ந்தெடுங்கள்.",
   "errors.unauthorized": "மீண்டும் உள்நுழையவும்.",
   "errors.invalid_refresh":
     "உங்கள் அமர்வு காலாவதியானது. மீண்டும் உள்நுழையவும்.",

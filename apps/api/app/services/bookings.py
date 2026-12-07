@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime
 
 from sqlalchemy import and_, exists, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.errors import ApiError
 from app.db.base import as_utc, utcnow
-from app.domain import booking_state
+from app.domain import booking_state, scheduling
 from app.domain.geo import haversine_m, is_within_service_area, parse_service_area
 from app.domain.pricing import CancellationContext, build_quote
 from app.domain.taxonomy import (
@@ -71,6 +71,7 @@ async def create_booking(
     await _vehicle_for_customer(db, payload.vehicle_id, customer.id)
     _validate_taxonomy(payload.issue_tag, payload.service_id)
     _assert_in_service_area(payload.lat, payload.lon)
+    _assert_supported_schedule(payload.scheduled_at)
 
     booking = Booking(
         customer_id=customer.id,
@@ -117,6 +118,38 @@ def _assert_in_service_area(lat: float, lon: float) -> None:
         )
 
 
+def _assert_supported_schedule(scheduled_at: datetime | None) -> None:
+    """Reject a scheduled instant that cannot fit a full acceptance window.
+
+    The lead time is derived from ``offer_ttl_minutes`` (two windows: one for
+    the provider to act, one to expire before the slot), so changing the TTL
+    changes the product policy in one place. The error is structured so a client
+    can show the exact minimum instead of a generic validation failure.
+    """
+    if scheduled_at is None:
+        return
+    settings = get_settings()
+    lead = scheduling.minimum_scheduling_lead(settings.offer_ttl_minutes)
+    scheduled = as_utc(scheduled_at)
+    if scheduled is None:
+        return
+    if scheduled - utcnow() < lead:
+        minutes = int(lead.total_seconds() // 60)
+        raise ApiError(
+            "scheduled_too_soon",
+            (
+                f"Scheduled bookings need at least {minutes} minutes of notice "
+                "so providers have a full acceptance window"
+            ),
+            status_code=422,
+            details={
+                "scheduled_at": scheduled.astimezone(UTC).isoformat(),
+                "minimum_lead_minutes": minutes,
+                "offer_ttl_minutes": settings.offer_ttl_minutes,
+            },
+        )
+
+
 async def _existing_booking_for_request(
     db: AsyncSession, customer_id, client_request_id: str | None
 ) -> Booking | None:
@@ -147,6 +180,7 @@ async def estimate_booking(
         await _vehicle_for_customer(db, payload.vehicle_id, customer.id)
     _validate_taxonomy(payload.issue_tag, payload.service_id)
     _assert_in_service_area(payload.lat, payload.lon)
+    _assert_supported_schedule(payload.scheduled_at)
 
     settings = get_settings()
     area = _service_area()
@@ -199,6 +233,10 @@ async def estimate_booking(
         service_area_max_lat=area[1],
         service_area_min_lon=area[2],
         service_area_max_lon=area[3],
+        scheduled_min_lead_minutes=int(
+            scheduling.minimum_scheduling_lead(settings.offer_ttl_minutes).total_seconds()
+            // 60
+        ),
     )
 
 
@@ -237,7 +275,14 @@ async def dispatch_offers(db: AsyncSession, booking: Booking) -> list[BookingOff
         limit=settings.offers_per_booking,
     )
     offers: list[BookingOffer] = []
-    expires_at = utcnow() + timedelta(minutes=settings.offer_ttl_minutes)
+    # An immediate booking keeps the TTL from creation. A scheduled booking
+    # expires one TTL before its slot, so booking far ahead does not make the
+    # offer lapse 15 minutes after the customer tapped confirm.
+    expires_at = scheduling.offer_expires_at(
+        created_at=utcnow(),
+        scheduled_at=as_utc(booking.scheduled_at),
+        offer_ttl_minutes=settings.offer_ttl_minutes,
+    )
     for match in matches:
         existing = await db.execute(
             select(BookingOffer).where(
@@ -673,6 +718,17 @@ async def expire_stale_offers(
             )
         )
         if still_live:
+            continue
+
+        # A scheduled booking must not close before its own acceptance cutoff,
+        # even if its offer rows are missing or were written with a shorter TTL
+        # by an older build. This is the "no live offer" edge, not the normal
+        # scheduled path (where expires_at already is scheduled_at - TTL).
+        if not scheduling.acceptance_window_closed(
+            as_utc(booking.scheduled_at),
+            now=now,
+            offer_ttl_minutes=get_settings().offer_ttl_minutes,
+        ):
             continue
 
         booking.status = "expired"
