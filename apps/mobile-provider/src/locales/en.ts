@@ -129,8 +129,10 @@ export const en = {
   "offers.declined": "Offer declined",
   "offers.distance": "{km} away",
   "offers.expires": "Expires {time}",
+  "offers.scheduled": "Scheduled {when}",
   "offers.loadError": "We could not load your offers.",
   "offers.booking": "Booking {id}",
+  "offers.issue": "Service request",
 
   "jobs.title": "Jobs",
   "jobs.empty": "No jobs right now",
@@ -187,6 +189,7 @@ export const en = {
   "errors.invalid_credentials": "The email or password is incorrect.",
   "errors.rate_limited": "Too many attempts. Please wait a moment.",
   "errors.validation_error": "Please check the details you entered.",
+  "errors.out_of_area": "That location is outside our current service area.",
   "errors.unauthorized": "Please sign in again.",
   "errors.invalid_refresh": "Your session has expired. Please sign in again.",
   "errors.refresh_reused":

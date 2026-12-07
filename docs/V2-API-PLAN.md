@@ -168,22 +168,121 @@ not public). `kind` must be one of the three provider kinds; `limit` 1–30.
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
-| POST | `/bookings` | customer | 201; validates vehicle ownership, taxonomy, dispatches offers |
-| GET | `/bookings?as_role=customer\|provider&limit` | user | customer's or assigned-provider's list; admin sees all |
-| GET | `/bookings/{id}` | party | customer, provider member or admin |
+| POST | `/bookings` | customer | 201; validates vehicle ownership, taxonomy, service area and a tz-aware future `scheduled_at`, dispatches offers; optional `client_request_id` makes a retry idempotent |
+| POST | `/bookings/estimate` | customer | pre-booking price band (`kind: "estimate"`); integer paise; never a confirmed quote |
+| GET | `/bookings?as_role=customer\|provider&limit` | user | customer's or assigned-provider's list; admin sees all; includes public provider identity once assigned |
+| GET | `/bookings/{id}` | party | customer, assigned provider, provider member or admin; includes public provider identity. A dispatched-but-unaccepted provider gets `404` |
 | GET | `/bookings/{id}/events` | party | append-only timeline |
 | POST | `/bookings/{id}/status` | provider/system | state machine; customers get `403 use_cancel` |
-| POST | `/bookings/{id}/cancel` | party | role-aware cancellation and conditional fee |
+| POST | `/bookings/{id}/cancel` | party | role-aware cancellation and conditional fee; closes pending offers and invalidates open intents in the same transaction |
 | POST | `/bookings/{id}/finalize` | assigned provider | `{service_paise}`; builds server quote, moves to `payment_pending` |
 | POST | `/bookings/{id}/review` | customer | 201; completed booking only; one per booking |
-| GET | `/offers/mine` | provider | pending/expired offers for caller's providers (`booking_id` included) |
-| POST | `/offers/{id}/accept` | provider | atomic accept; 409 if closed/expired |
-| POST | `/offers/{id}/decline` | provider | 204 |
+| GET | `/offers/mine` | provider | live offers only: `status = pending`, `expires_at > now` and the booking still `searching`; each with a non-identifying `booking` job summary |
+| POST | `/offers/{id}/accept` | provider | atomic accept under a booking-row lock; 409 if closed/expired/cancelled |
+| POST | `/offers/{id}/decline` | provider | 204; conditional on the offer still being `pending` (409 otherwise) |
 | POST | `/bookings/{id}/redispatch` | customer/admin | re-run dispatch while still `searching` |
 
 Request bodies never include prices, totals, provider assignment or
 authoritative status. `BookingStatusIn` carries only `status`, optional `note`
-and `reason`.
+and `reason`. `client_request_id` is a client-generated UUID used solely for
+idempotency; the unique key is `(customer_id, client_request_id)`, so a repeated
+create returns the original booking instead of opening a second job.
+
+`POST /bookings/estimate` accepts the same non-money inputs as create
+(`vehicle_id`, `issue_tag`, `service_id`, `lat`, `lon`, `scheduled_at`) and
+returns `service_paise_min/max`, `distance_*`, `convenience_fee_paise`,
+`gst_*`, `subtotal_*`, `total_paise_min/max`, `is_night`,
+`provider_available`, `nearest_provider_distance_m`, `search_radius_km` and the
+service-area bbox. It also returns `scheduled_min_lead_minutes`: the minimum
+advance notice for a scheduled booking, derived from `OFFER_TTL_MINUTES` so the
+client shows exactly the number the server enforces. The taxonomy supplies the
+service band; distances and fees
+come from the same `build_quote` used for the final invoice. A location outside
+`GEOCODER_SERVICE_AREA` is rejected with `422 out_of_area` on both estimate and
+create. `scheduled_at` must carry a timezone offset and be in the future; a
+naive or past value is rejected with `422`, because the night-rate window and
+the cancellation notice are derived from it. A scheduled instant that cannot
+fit a complete acceptance window (`scheduled_at < now + 2 × TTL`) is rejected
+with `422 scheduled_too_soon` and `details` carrying `scheduled_at`,
+`minimum_lead_minutes` and `offer_ttl_minutes`.
+
+#### Pending-offer privacy boundary
+
+A `searching` booking dispatches one offer to several providers, including
+providers who never win it. `GET /offers/mine` therefore returns an
+`OfferBookingOut` containing only `id`, `issue_tag`, `service_id`,
+`scheduled_at` and `created_at`; the distance comes from `OfferOut`. The
+customer's free-text `description`, street `address`, exact
+`location_lat`/`location_lon` and customer identity are withheld until that
+provider's offer is accepted. Accepting returns the full `BookingOut`. A
+pending provider hitting `/bookings/{id}` or `/bookings/{id}/events` directly
+gets `404`, not a redacted partial. The email/phone/name are never on either
+shape.
+
+#### Atomic offer acceptance
+
+`POST /offers/{id}/accept` locks the booking row first and then the offer row,
+matching `cancel_booking` and the expiry sweep. The winning write is conditional
+on `Booking.status = 'searching'` and `BookingOffer.status = 'pending'`, so:
+
+- two providers tapping accept at once produce exactly one `assigned` booking
+  and one `booking_events` row; the loser re-reads the committed state and gets
+  `409 offer_closed`;
+- a cancellation or expiry that wins the lock cannot be resurrected by a late
+  accept, and their conditional updates cannot overwrite each other;
+- the winner's competing pending offers are closed to `declined` in the same
+  transaction, and `decline_offer` is itself conditional so it cannot overwrite
+  an offer that was accepted concurrently.
+
+#### Offer expiry and scheduled acceptance
+
+Offers carry `expires_at` (`OFFER_TTL_MINUTES`, 15 minutes by default). The TTL
+is the acceptance-window duration for both immediate and scheduled bookings,
+but the cutoff differs:
+
+- **Immediate** (`scheduled_at` absent): `expires_at = created_at + TTL`, the
+  original behaviour.
+- **Scheduled**: `expires_at = scheduled_at − TTL`, so a booking made days ahead
+  stays actionable until one full window before the slot instead of lapsing 15
+  minutes after the customer confirmed.
+- **Minimum notice**: a scheduled booking needs `2 × TTL` (30 minutes at the
+  default), one full window to accept plus one to expire before the slot. A
+  nearer instant is rejected with `422 scheduled_too_soon`.
+- All arithmetic is performed on timezone-aware UTC instants by
+  `app/domain/scheduling.py`; a naive datetime raises rather than being guessed.
+
+Expiry is enforced on read: `/offers/mine` hides lapsed offers and offers on
+non-`searching` bookings, and accept rejects a lapsed offer with
+`409 offer_expired`. A sweep then persists the change:
+
+- `python -m app.jobs.expire_offers` opens its own session, expires lapsed
+  pending offers, moves searching bookings with no remaining live offer to
+  `expired` (one `system` event each) and exits. It is idempotent, so repeated
+  or overlapping ticks are safe.
+- A scheduled booking is only closed once `scheduled_at − TTL <= now`, even if
+  its offer rows are missing or were written with the shorter immediate TTL by
+  an older build. The sweep cannot end a scheduled acceptance window early.
+- `infra/systemd/clutchd-expire-offers.timer` is **configured in the repository,
+  not deployed or observed running**. Once deployed it must be enabled (for
+  example `systemctl enable --now clutchd.target`, which `Wants` the timer, or
+  `systemctl enable --now clutchd-expire-offers.timer`); enabling
+  `clutchd.target` is what starts its `Wants=` units at boot.
+- `Persistent=true` on this timer is inert for catch-up. systemd only applies
+  `Persistent=` to `OnCalendar=` timers; for this `OnBootSec` /
+  `OnUnitActiveSec` pair a missed tick is not replayed, which is acceptable only
+  because the sweep is idempotent and the next minute's tick catches up.
+- Locally `infra/docker-compose.yml` has an `expire-offers` oneshot service that
+  runs after `migrate`. This is deliberately not an in-process timer, so scaling
+  API workers cannot multiply it.
+- `POST /admin/offers/sweep` is the audited manual trigger for operations and
+  tests and calls the same `expire_stale_offers()` function.
+
+The sweep locks each candidate booking before touching its offers, the same
+order as accept and cancel, so an accept holding a booking row cannot deadlock
+with a sweep that is closing that booking's offers.
+
+Expiry is not a push notification: no worker sends the customer alert yet. No
+deployment, enablement or production observation of the timer is claimed.
 
 ### 2.8 Payments — `/api/v1/payments`
 
@@ -288,6 +387,7 @@ for mutations.
 | GET | `/kyc?status=pending&limit` | KYC queue |
 | POST | `/kyc/{document_id}/review` | approve/reject with notes; audited |
 | GET | `/bookings?status&limit` | cross-market booking list |
+| POST | `/offers/sweep` | run the offer/booking expiry sweep; audited as `offers.sweep` |
 | GET | `/payments/reconciliation?limit` | payments/outbox needing refund or manual reconciliation; read-only |
 | GET | `/payments/investigations?limit&offset` | paginated read-only evidence for unmatched/unknown-order webhooks and duplicate manual references |
 | POST | `/users/{id}/roles` | grant/revoke a role; audited |

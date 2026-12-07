@@ -22,10 +22,18 @@ from app.db.base import Base, Timestamps, UUIDPrimaryKey, utcnow
 
 class Booking(UUIDPrimaryKey, Timestamps, Base):
     __tablename__ = "bookings"
+    __table_args__ = (
+        # A client-generated request id makes a retried "create booking" call
+        # return the original booking instead of opening a second one.
+        UniqueConstraint(
+            "customer_id", "client_request_id", name="customer_booking_request"
+        ),
+    )
 
     customer_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="RESTRICT"), index=True
     )
+    client_request_id: Mapped[str | None] = mapped_column(String(64))
     vehicle_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("vehicles.id", ondelete="RESTRICT"), index=True
     )

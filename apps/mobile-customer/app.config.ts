@@ -38,6 +38,14 @@ const displayName = isProduction
     ? "ClutchD Customer (Preview)"
     : "ClutchD Customer (Dev)";
 
+/**
+ * Android map tiles come from Google Maps and require an owner-supplied key.
+ * iOS uses Apple Maps (no key). When the Android key is absent the app still
+ * builds and falls back to the manual address path at runtime; no key is ever
+ * invented here.
+ */
+const googleMapsApiKey = (process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY ?? "").trim();
+
 const config: ExpoConfig = {
   name: displayName,
   slug: "clutchd-customer",
@@ -77,6 +85,9 @@ const config: ExpoConfig = {
     ],
   },
   plugins: [
+    // Listed first so its Info.plist/entitlements pass runs after the other
+    // plugins that can add development-only keys.
+    ["./plugins/with-release-hardening", { variant }],
     "expo-router",
     [
       "expo-build-properties",
@@ -117,6 +128,14 @@ const config: ExpoConfig = {
       },
     ],
     "expo-notifications",
+    [
+      "react-native-maps",
+      {
+        // Only the Android key is supplied. Passing an iOS key would switch
+        // iOS to Google Maps and add its pods; Apple Maps needs none.
+        ...(googleMapsApiKey ? { androidGoogleMapsApiKey: googleMapsApiKey } : {}),
+      },
+    ],
   ],
   extra: {
     appVariant: variant,

@@ -53,6 +53,9 @@ export const en = {
   "auth.restore.unavailable": "We could not reach ClutchD",
   "auth.restore.unavailableBody":
     "Your session is still saved. Check your connection and try again.",
+  "auth.restore.storageBody":
+    "This device could not open secure storage, so the saved session cannot be read. You can sign in again, but it may not stay saved.",
+  "auth.restore.signIn": "Sign in instead",
 
   "home.greeting": "Hello, {name}",
   "home.subtitle": "What does your vehicle need today?",
@@ -78,7 +81,9 @@ export const en = {
   "bookings.bookingRef": "Booking {id}",
   "bookings.created": "Booked {date}",
   "bookings.total": "Total",
+  "bookings.notQuoted": "Not yet quoted",
   "bookings.service": "Service",
+  "bookings.openBooking": "Open {title}",
 
   "vehicles.title": "Vehicles",
   "vehicles.empty": "No vehicles yet",
@@ -117,9 +122,134 @@ export const en = {
   "account.version": "Version {version}",
   "account.privacy": "Privacy",
   "account.terms": "Terms",
+  "account.storageWarning":
+    "This device could not save your session securely. You may need to sign in again after closing the app.",
 
-  "tabs.home": "Home",
-  "tabs.bookings": "Bookings",
+  "book.title": "Book a service",
+  "book.step.issue": "What's wrong?",
+  "book.step.vehicle": "Vehicle",
+  "book.step.location": "Service address",
+  "book.step.estimate": "Estimate",
+  "book.stepOf": "Step {current} of {total}",
+  "book.next": "Continue",
+  "book.back": "Back",
+  "book.issue.title": "Common issues",
+  "book.issue.services": "Services",
+  "book.issue.description": "Describe the problem",
+  "book.issue.descriptionHint":
+    "Optional, but it helps the provider arrive prepared.",
+  "book.issue.select": "Choose one issue or service to continue.",
+  "book.issue.selected": "Selected",
+  "book.vehicle.title": "Which vehicle?",
+  "book.vehicle.empty": "Add your vehicle to continue.",
+  "book.vehicle.add": "Add vehicle",
+  "book.vehicle.addTitle": "New vehicle",
+  "book.vehicle.make": "Make",
+  "book.vehicle.model": "Model",
+  "book.vehicle.plate": "Registration number",
+  "book.vehicle.nickname": "Nickname",
+  "book.vehicle.save": "Save vehicle",
+  "book.vehicle.saved": "Vehicle added.",
+  "book.location.title": "Where should we come?",
+  "book.location.mapLabel": "Service location map",
+  "book.location.markerLabel": "Selected service location",
+  "book.location.subtitle":
+    "Drag the pin, search for an address, or use your current location.",
+  "book.location.search": "Search address",
+  "book.location.searchAction": "Search",
+  "book.location.useCurrent": "Use my location",
+  "book.location.locating": "Finding you…",
+  "book.location.permissionDenied":
+    "Location permission was denied. Search for an address or drag the pin instead.",
+  "book.location.permissionTitle": "Allow location?",
+  "book.location.permissionBody":
+    "We use your location only to place the service pin. You can also search or drag the pin.",
+  "book.location.mapUnavailable":
+    "The interactive map is not configured in this build. Search for an address or use your current location.",
+  "book.location.outOfArea":
+    "We don't serve that area yet. Move the pin inside Coimbatore.",
+  "book.location.addressUnavailable":
+    "Address not available for this point. You can still continue.",
+  "book.location.confirm": "Confirm this location",
+  "book.location.confirmed": "Location confirmed",
+  "book.location.chooseFirst":
+    "Choose a point on the map, search for an address or use your current location first.",
+  "book.location.searchTooShort": "Type at least a few characters.",
+  "book.location.searchUnavailable":
+    "Address search is not available right now. Try the map or current location.",
+  "book.location.searchLimited":
+    "Too many searches. Try again in {seconds} seconds.",
+  "book.location.noResults": "No matches. Try a landmark or area name.",
+  "book.location.searchDegraded": "Showing limited results.",
+  "book.location.manual": "Enter an address",
+  "book.location.manualHint":
+    "We will find it on the map so you can fine-tune the pin.",
+  "book.location.resolve": "Find on map",
+  "book.schedule.title": "When?",
+  "book.schedule.now": "As soon as possible",
+  "book.schedule.in2h": "In 2 hours",
+  "book.schedule.tomorrow": "Tomorrow morning",
+  "book.schedule.minNotice":
+    "Scheduled bookings need at least {minutes} minutes of notice so a provider has time to accept.",
+  "book.schedule.minNoticeGeneric":
+    "Scheduled bookings need advance notice so a provider has time to accept.",
+  "book.estimate.title": "Your estimate",
+  "book.estimate.note":
+    "This is an estimate. Your provider confirms the final price after inspection; it includes travel, fees and GST.",
+  "book.estimate.service": "Service",
+  "book.estimate.distance": "Travel",
+  "book.estimate.convenience": "Convenience fee",
+  "book.estimate.gst": "GST ({rate}%)",
+  "book.estimate.total": "Estimated total",
+  "book.estimate.providerAvailable": "Providers are available nearby.",
+  "book.estimate.noProvider":
+    "No provider is online right now. We will keep searching after you book.",
+  "book.estimate.loading": "Calculating your estimate…",
+  "book.estimate.error": "We could not calculate an estimate.",
+  "book.confirm": "Confirm booking",
+  "book.confirmHint":
+    "Availability and price are checked again on the server when you confirm.",
+  "book.confirmError": "The booking could not be created.",
+  "book.summary": "Summary",
+  "book.summary.issue": "Issue",
+  "book.summary.vehicle": "Vehicle",
+  "book.summary.address": "Address",
+  "book.summary.when": "When",
+  "book.detail.title": "Booking",
+  "book.detail.searching": "Finding a provider",
+  "book.detail.searchingBody":
+    "We are sending your request to nearby providers. Pull down to refresh.",
+  "book.detail.assigned": "A provider accepted your request.",
+  "book.detail.enRoute": "Your provider is on the way.",
+  "book.detail.inProgress": "Work is in progress.",
+  "book.detail.paymentPending": "Work is done. Payment is pending.",
+  "book.detail.completed": "This job is complete.",
+  "book.detail.expired": "This request expired without a provider.",
+  "book.detail.provider": "Your provider",
+  "book.detail.timeline": "Timeline",
+  "book.detail.cancel": "Cancel booking",
+  "book.detail.cancelConfirm": "Cancel this booking?",
+  "book.detail.cancelBody":
+    "A cancellation fee may apply if a provider is already assigned.",
+  "book.detail.cancelReasonTitle": "Why are you cancelling?",
+  "book.detail.cancelled": "Booking cancelled",
+  "book.detail.cancelFee": "Cancellation fee: {amount}",
+  "book.detail.liveUnavailable":
+    "Live provider movement is not available for this job.",
+  "book.detail.refresh": "Refresh",
+  "book.detail.notFound": "We could not load this booking.",
+  "book.detail.noEvents": "No updates yet.",
+  "book.detail.scheduledFor": "Scheduled for {when}",
+  "book.detail.total": "Total",
+  "book.detail.viewOnHome": "Back to home",
+  "book.cancelReason.changed_mind": "Changed my mind",
+  "book.cancelReason.found_other_provider": "Found another provider",
+  "book.cancelReason.provider_too_late": "Provider is too late",
+  "book.cancelReason.price_too_high": "Price is too high",
+  "book.cancelReason.emergency": "Emergency",
+  "book.cancelReason.other": "Other",
+
+  "tabs.home": "Home",  "tabs.bookings": "Bookings",
   "tabs.vehicles": "Vehicles",
   "tabs.account": "Account",
 
@@ -128,6 +258,9 @@ export const en = {
   "errors.invalid_credentials": "The email or password is incorrect.",
   "errors.rate_limited": "Too many attempts. Please wait a moment.",
   "errors.validation_error": "Please check the details you entered.",
+  "errors.out_of_area": "That location is outside our current service area.",
+  "errors.scheduled_too_soon":
+    "That time is too soon. Choose a later time so a provider has time to accept.",
   "errors.unauthorized": "Please sign in again.",
   "errors.invalid_refresh": "Your session has expired. Please sign in again.",
   "errors.refresh_reused":

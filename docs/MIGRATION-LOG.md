@@ -917,7 +917,225 @@ repair, concurrency races and evidence preservation.
 
 ---
 
-## Template for future entries
+## 2026-12-06 — Native customer booking lifecycle (PR #7)
+
+### Changed
+- API: added `POST /api/v1/bookings/estimate`, a server-derived integer-paise
+  price band (`kind: "estimate"`) built from the canonical taxonomy and the
+  same `build_quote` used for invoices. It is never presented as a confirmed
+  quote.
+- API: `BookingIn.client_request_id` plus a unique `(customer_id,
+  client_request_id)` key and `0006_booking_client_request` migration make a
+  retried create idempotent; a duplicate tap returns the original booking.
+- API: `GET /bookings`, `GET /bookings/{id}` now include public provider
+  identity (`provider_name`, `provider_kind`, `provider_rating`,
+  `provider_city`); `GET /offers/mine` includes a non-identifying booking
+  summary so a provider can decide on a real job.
+- API: service-area enforcement (`app/domain/geo.py`, default bbox
+  `10.7,11.4,76.5,77.4` from `GEOCODER_SERVICE_AREA`) on estimate and create;
+  outside the box is `422 out_of_area`, mirrored in the web error map.
+- Customer app: native 4-step booking wizard (`app/(app)/book.tsx`) for
+  issue/service + description, real vehicle selection with shared plate
+  validation and add-vehicle, native map pin with address search/current
+  location/manual fallback and service-area confirmation, honest schedule
+  presets, server estimate and idempotent confirm.
+- Customer app: booking detail/lifecycle (`app/(app)/booking/[id].tsx`) with
+  status messaging, assigned provider identity, scheduled time, integer-paise
+  breakdown, events timeline, pull-to-refresh, bounded polling for active
+  bookings and server-fee cancellation. Booking cards now open the detail.
+- Mobile core: `AsyncActionRunner` provides framework-free cancellation,
+  unmount/sign-out suppression and “newer run wins”; `useAsyncAction` now
+  passes an `AbortSignal` as the first argument. SecureStore read failures
+  surface as `unavailable` with a retry instead of a false sign-out; write
+  failures are surfaced without losing the in-memory session.
+- Native config: `react-native-maps@1.29.11` (Apple Maps on iOS; Android Google
+  key injected only when `EXPO_PUBLIC_GOOGLE_MAPS_API_KEY` is set) and a
+  `plugins/with-release-hardening.js` config plugin that removes
+  `NSBonjourServices`, `NSLocalNetworkUsageDescription` and
+  `NSMotionUsageDescription` from production builds and sets `aps-environment`
+  per variant.
+- CI: iOS simulator builds now use `-derivedDataPath build` and fail when the
+  resulting `.app` bundle set is not exactly one; an empty `find` can no longer
+  pass. Locales updated in EN/TA for the wizard, detail states and new error
+  code.
+
+### Why
+- A customer must be able to complete a real booking natively, see an honest
+  price band before committing, and never be charged or assigned a provider by
+  client input. Provider offers must carry enough job context to accept safely,
+  and duplicate taps must not create duplicate work.
+
+### Verified
+| Command | Result |
+| --- | --- |
+| `make test` (API `pytest -q`) | 167 passed, 81 skipped (PostgreSQL migration suite skipped without `TEST_POSTGRES_URL`) |
+| `make test` (domain) | 32 passed |
+| `make test` (web helpers) | 162 passed, 11 skipped |
+| `make lint` (`ruff check app tests`) | clean |
+| `make typecheck` (web `tsc --noEmit`) | clean |
+| `make secret-scan` | clean |
+| `npm run typecheck:mobile` | clean (core + both apps) |
+| `npm run test:mobile` | 120 passed (52 core, 46 customer, 22 provider) |
+| `npm run doctor:mobile` | 20/20 checks passed, both apps |
+| `npx expo export` (customer, android + ios) | Hermes bundles produced |
+| `npx expo prebuild --platform ios` (production) | no Bonjour/local-network/motion keys; `aps-environment=production` |
+| `npx expo prebuild --platform android` (with/without key) | Maps meta-data only when key present; debug fallback otherwise |
+| `alembic upgrade head` + `alembic check` (SQLite) | clean through `0006_booking_client_request` |
+
+### Native compilation status
+- Local Android/iOS compilation is still unavailable on this Linux host (no
+  Android SDK/NDK, no Xcode/CocoaPods). CI performs real `assembleDebug` and
+  simulator builds; this entry does not claim a local APK/IPA.
+
+### Open
+- Owner-supplied Google Maps Android key, EAS project id, production store
+  identifiers and Razorpay keys.
+- Full Razorpay checkout, push delivery worker, live provider tracking,
+  account deletion and additional cities remain in later milestones.
+
+---
+
+## 2026-12-07 — Booking concurrency, privacy and expiry hardening (PR #7 follow-up)
+
+### Changed
+
+- `app/services/bookings.py`
+  - `accept_offer` locks the booking row before the offer row, re-reads the
+    offer under its own lock, and claims the booking with a conditional
+    `UPDATE ... WHERE status = 'searching'` followed by a conditional offer
+    update. Competitors are closed in the same transaction. This is the same
+    order as `cancel_booking`, so accept and cancel are mutually exclusive and
+    deadlock-free.
+  - `_close_pending_offers()` closes pending offers atomically with
+    `WHERE status = 'pending'`; `cancel_booking()` calls it, so a cancelled
+    booking can never leave an actionable offer.
+  - `decline_offer` is now a conditional update, so a decline that loses to an
+    accept cannot overwrite the accepted offer.
+  - `expire_stale_offers()` locks each candidate booking before touching its
+    offers. It no longer performs a global offer `UPDATE` first, which inverted
+    the booking→offer lock order of accept/cancel. It is idempotent and expires
+    lapsed offers on bookings that are otherwise settled, while leaving a
+    searching booking with a live offer alone.
+- `app/api/v1/bookings.py`: `/offers/mine` returns only live offers
+  (`pending`, `expires_at > now`, booking `searching`).
+- `app/api/v1/admin.py`: `POST /admin/offers/sweep` runs the same service
+  function and writes an `offers.sweep` audit entry.
+- `app/schemas/__init__.py`: `OfferBookingOut` no longer carries
+  `description`, `address`, `location_lat` or `location_lon`; `scheduled_at`
+  must be timezone-aware and in the future on both `BookingIn` and
+  `EstimateIn`.
+- `app/jobs/expire_offers.py`, `infra/systemd/clutchd-expire-offers.{service,timer}`
+  and the Compose `expire-offers` oneshot: the sweeper runs out of process, not
+  on an in-process timer.
+- `packages/contracts/src/index.ts`: `OfferBooking` matches the reduced shape;
+  the provider offers screen shows the schedule instead of address/description.
+- Customer app: polling stops on blur/unmount; cancellation uses a localized
+  reason picker and sends the chosen reason; a ₹0/not-yet-quoted total is hidden;
+  location-picker map/marker labels are localized; `out_of_area` is translated;
+  the restore screen distinguishes a secure-storage failure from being offline
+  and always offers the documented "Sign in instead" path.
+- Customer app: `src/lib/booking-draft.ts` owns the `client_request_id`
+  lifecycle — stable across retries/failures, rotated only after a successful
+  create.
+
+### Why
+
+Two problems motivated this pass. First, SQLite cannot test `FOR UPDATE`, so
+the earlier accept path was only sequentially correct; the booking-first lock
+and conditional writes make the PostgreSQL guarantee explicit. Second, a
+pending offer is visible to several providers, so it must not carry the
+customer's exact location, street address or free text until one wins.
+
+### Verified (local, this tree)
+
+| Command | Result |
+| --- | --- |
+| `ruff check app tests` | pass |
+| `pytest -q` (SQLite, fake payments) | **173 passed, 86 skipped** |
+| `node --test` customer | **51 passed** |
+| `node --test` provider | **22 passed** |
+| `node --test` domain | **32 passed** |
+| `tsc --noEmit` customer/provider/mobile-core | pass |
+| Web unit tests | **162 passed, 11 skipped** |
+| Web `tsc --noEmit` | pass |
+| Web production build | pass (21 routes) |
+| `scripts/scan-secrets.sh` | "No obvious credentials found." |
+
+### Not verified locally
+
+- PostgreSQL migration/upgrade and the booking/payment concurrency suites:
+  this host has no PostgreSQL/PostGIS or Docker. The new
+  `tests/test_booking_offers_postgres_concurrency.py` (two simultaneous
+  accepts, accept-vs-cancel, accept-vs-sweep, already-cancelled) is written for
+  CI's `postgres-concurrency` job, which now runs it with `REQUIRE_POSTGRES=1`.
+- Expo Doctor and Android/iOS native builds: no Android SDK or Xcode here. CI
+  performs the native builds; no local APK/IPA or simulator run is claimed.
+- The systemd timer, Compose service and admin sweep are committed, not
+  deployed or observed running.
+
+---
+
+## 2026-12-07 — Scheduled-booking acceptance window (PR #7 follow-up)
+
+### Changed
+
+- New `app/domain/scheduling.py` is the single policy for offer timing:
+  - `acceptance_window(ttl) = ttl`;
+  - `offer_expires_at(...) = created_at + ttl` when `scheduled_at` is absent and
+    `scheduled_at - ttl` when it is present;
+  - `minimum_scheduling_lead(ttl) = 2 × ttl`;
+  - `acceptance_window_closed(...)` is `True` for immediate bookings and
+    `scheduled_at - ttl <= now` for scheduled ones.
+  All calculations normalise to UTC and reject naive datetimes.
+- `app/services/bookings.py`
+  - `create_booking` and `estimate_booking` reject a scheduled instant with less
+    than `2 × OFFER_TTL_MINUTES` of notice as `422 scheduled_too_soon`, with
+    `details: {scheduled_at, minimum_lead_minutes, offer_ttl_minutes}`.
+  - `dispatch_offers` derives `expires_at` from the policy instead of
+    `now + TTL`, so a future booking stays actionable until one TTL before the
+    slot.
+  - `expire_stale_offers` does not close a scheduled booking before its own
+    cutoff, even when an older offer row carried the shorter immediate TTL.
+- `app/schemas/__init__.py` and `packages/contracts/src/index.ts`:
+  `Estimate.scheduled_min_lead_minutes` exposes the server-derived minimum so
+  the UI never hardcodes it.
+- Customer app: the schedule step shows the minimum notice from the estimate
+  (EN/TA), and `errors.scheduled_too_soon` is localized. Web maps the new code
+  in `ERROR_KEYS` and adds the EN/TA string.
+- Docs/timer: corrected the operational claims. The systemd timer is a
+  repository asset, not deployed or observed on this host; `Persistent=true` is
+  inert for this `OnBootSec`/`OnUnitActiveSec` timer; and `clutchd.target` must
+  be enabled (or the timer enabled directly) for it to start at boot.
+
+### Why
+
+The old behaviour expired every offer 15 minutes after creation. A booking made
+for tomorrow therefore lost its only offers almost immediately and stayed
+`searching` forever. The TTL is now an acceptance window anchored to the slot,
+with enough notice required to fit a complete window.
+
+### Verified (local, this tree)
+
+| Command | Result |
+| --- | --- |
+| `ruff check app tests` | pass |
+| `pytest -q` (SQLite, fake payments) | **194 passed, 87 skipped** |
+| new `tests/test_scheduling.py` | **13 passed** |
+| new `tests/test_booking_scheduling.py` | **8 passed** |
+
+PostgreSQL, mobile, web and build results for this change are recorded in the PR
+evidence, because this host still has no PostgreSQL/PostGIS, Android SDK or
+Xcode.
+
+### Open
+
+- The scheduled PostgreSQL instant-preservation test runs only in CI's
+  `postgres-concurrency` job.
+
+---
+
+
+
 
 ```
 ## YYYY-MM-DD — <milestone>

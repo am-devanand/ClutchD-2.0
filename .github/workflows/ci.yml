@@ -212,7 +212,7 @@ jobs:
           REQUIRE_POSTGRES: "1"
 
   postgres-concurrency:
-    name: PostgreSQL payment concurrency (16 + PostGIS)
+    name: PostgreSQL concurrency (16 + PostGIS)
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -274,9 +274,15 @@ jobs:
           asyncio.run(main())
           PY
       - name: List the PostgreSQL tests that will run
-        run: pytest --collect-only -q tests/test_payments_postgres_concurrency.py
-      - name: Payment concurrency tests (must not skip)
-        run: pytest -q -ra tests/test_payments_postgres_concurrency.py
+        run: >
+          pytest --collect-only -q
+          tests/test_payments_postgres_concurrency.py
+          tests/test_booking_offers_postgres_concurrency.py
+      - name: Payment and booking concurrency tests (must not skip)
+        run: >
+          pytest -q -ra
+          tests/test_payments_postgres_concurrency.py
+          tests/test_booking_offers_postgres_concurrency.py
 
   web:
     name: Web (typecheck + unit + build)
@@ -497,9 +503,20 @@ jobs:
             -configuration Debug \
             -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             build
       - name: Confirm simulator app bundle
         working-directory: apps/${{ matrix.app }}/ios
         run: |
-          find build -name "*.app" -maxdepth 6 -print
+          # A build that "succeeds" but produces no bundle is a silent failure.
+          # Collect matches into a file so this works on macOS bash 3.2 (no
+          # mapfile/arrays), then fail when the set is empty or ambiguous.
+          apps_file="$RUNNER_TEMP/ios-app-bundles.txt"
+          find build -maxdepth 6 -name "*.app" -type d -print > "$apps_file"
+          cat "$apps_file"
+          count=$(wc -l < "$apps_file" | tr -d '[:space:]')
+          if [ "$count" -ne 1 ]; then
+            echo "Expected exactly one .app bundle under ios/build, found $count" >&2
+            exit 1
+          fi

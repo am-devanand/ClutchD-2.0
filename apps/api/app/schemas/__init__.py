@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
 
@@ -215,6 +215,23 @@ class ProviderMatchOut(ProviderOut):
 
 
 # ── Bookings ────────────────────────────────────────────────────────────
+def _validate_scheduled_at(value: datetime | None) -> datetime | None:
+    """Require an explicit timezone and a future instant.
+
+    The pricing engine decides the day/night rate and the cancellation notice
+    from this value. A naive timestamp would be interpreted as UTC (shifting
+    the IST night window) and a past instant would be treated as zero-notice,
+    so both are rejected instead of silently producing the wrong money.
+    """
+    if value is None:
+        return None
+    if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
+        raise ValueError("scheduled_at must include a timezone offset")
+    if value <= datetime.now(UTC):
+        raise ValueError("scheduled_at must be in the future")
+    return value
+
+
 class BookingIn(BaseModel):
     vehicle_id: UUID
     issue_tag: str | None = Field(default=None, max_length=40)
@@ -224,6 +241,74 @@ class BookingIn(BaseModel):
     lon: float = Field(ge=-180, le=180)
     address: str | None = Field(default=None, max_length=255)
     scheduled_at: datetime | None = None
+    #: Client-generated UUID used to make a retried create request idempotent.
+    #: It is not a price, state or provider hint; the server still validates
+    #: every input and owns pricing, dispatch and the initial status.
+    client_request_id: str | None = Field(default=None, min_length=8, max_length=64)
+
+    @field_validator("scheduled_at")
+    @classmethod
+    def _check_scheduled_at(cls, value: datetime | None) -> datetime | None:
+        return _validate_scheduled_at(value)
+
+
+class EstimateIn(BaseModel):
+    """Inputs for a pre-booking estimate.
+
+    Deliberately excludes every money field. The server derives the service
+    band, distance and fees; a client can never propose a total.
+    """
+
+    vehicle_id: UUID | None = None
+    issue_tag: str | None = Field(default=None, max_length=40)
+    service_id: str | None = Field(default=None, max_length=40)
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+    scheduled_at: datetime | None = None
+
+    @field_validator("scheduled_at")
+    @classmethod
+    def _check_scheduled_at(cls, value: datetime | None) -> datetime | None:
+        return _validate_scheduled_at(value)
+
+
+class EstimateOut(BaseModel):
+    """An honest pre-booking band, never a confirmed invoice.
+
+    ``kind`` is always ``estimate``. The confirmed ``QuoteOut`` is produced by
+    the provider's finalize call after the real service amount is known.
+    """
+
+    kind: Literal["estimate"] = "estimate"
+    currency: str = "INR"
+    issue_tag: str | None
+    service_id: str | None
+    service_paise_min: int
+    service_paise_max: int
+    distance_km_min: float
+    distance_km_max: float
+    distance_rate_paise_per_km: int
+    distance_fee_paise_min: int
+    distance_fee_paise_max: int
+    convenience_fee_paise: int
+    gst_rate_bp: int
+    gst_paise_min: int
+    gst_paise_max: int
+    subtotal_paise_min: int
+    subtotal_paise_max: int
+    total_paise_min: int
+    total_paise_max: int
+    is_night: bool
+    provider_available: bool
+    nearest_provider_distance_m: float | None
+    search_radius_km: float
+    service_area_min_lat: float
+    service_area_max_lat: float
+    service_area_min_lon: float
+    service_area_max_lon: float
+    #: Advance notice a scheduled booking needs, derived from the offer TTL so
+    #: the client shows the same minimum the server enforces.
+    scheduled_min_lead_minutes: int
 
 
 class BookingStatusIn(BaseModel):
@@ -249,6 +334,24 @@ class CancelIn(BaseModel):
     note: str | None = Field(default=None, max_length=255)
 
 
+class OfferBookingOut(ORMModel):
+    """The booking facts a provider may see before accepting an offer.
+
+    Privacy boundary: a pending offer is visible to every dispatched provider,
+    including ones who never win the job. It therefore carries only what is
+    needed to decide (the work, the schedule and the distance already supplied
+    by ``OfferOut``). The customer's free-text description, street address and
+    exact coordinates are withheld until that provider accepts; the accepted
+    provider then receives the full ``BookingOut``.
+    """
+
+    id: UUID
+    issue_tag: str | None
+    service_id: str | None
+    scheduled_at: datetime | None
+    created_at: datetime
+
+
 class OfferOut(ORMModel):
     id: UUID
     booking_id: UUID
@@ -258,6 +361,7 @@ class OfferOut(ORMModel):
     distance_m: float
     expires_at: datetime
     created_at: datetime
+    booking: OfferBookingOut | None = None
 
 
 class BookingOut(ORMModel):
@@ -270,6 +374,11 @@ class BookingOut(ORMModel):
     # cash, but never gain invoicing from a client-supplied role claim.
     can_invoice: bool = False
     provider_owner_user_id: UUID | None = None
+    #: Public provider identity shown to the customer once assigned.
+    provider_name: str | None = None
+    provider_kind: str | None = None
+    provider_rating: float | None = None
+    provider_city: str | None = None
     status: str
     issue_tag: str | None
     service_id: str | None

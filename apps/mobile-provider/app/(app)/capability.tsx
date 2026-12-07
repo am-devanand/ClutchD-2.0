@@ -43,7 +43,7 @@ export default function CapabilityScreen() {
   const [locationError, setLocationError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const create = useAsyncAction(async () => {
+  const create = useAsyncAction(async (signal) => {
     const location = coords ?? COIMBATORE_CENTRE;
     await createProvider(api, {
       kind,
@@ -54,7 +54,7 @@ export default function CapabilityScreen() {
       phone: phone || null,
       description: description || null,
       addressLine: address || null,
-    });
+    }, signal);
     await reloadAsync();
     router.replace("/(app)");
   });

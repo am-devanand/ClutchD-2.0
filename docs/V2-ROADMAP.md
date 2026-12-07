@@ -26,6 +26,7 @@ Legend: **Done** · **Next** · **Later** · **Deferred** (not planned for launc
 | Payment integrity: booking/payment locks, idempotent intents, webhook dedupe, gateway-evidence reconciliation | Done | `services/payments.py`, `migrations/versions/0002_payment_integrity.py` |
 | Admin: stats, KYC review, verification, roles, audit | Done | `api/v1/admin.py` |
 | Web app: all launch pages, EN/TA, cookie auth | Done | `apps/web/src/app` |
+| Native customer booking lifecycle: estimate band, idempotent create, detail/lifecycle | Done | `apps/mobile-customer/app/(app)/book.tsx`, `booking/[id].tsx`, `services/bookings.py` |
 | Initial schema + PostGIS indexes + migration | Done | `migrations/versions/0001_initial.py` |
 | Docker Compose, Caddy, systemd units | Done | `infra/` |
 
@@ -47,8 +48,15 @@ real provider can accept, serve and get paid; an admin can verify and audit.
 - [ ] SMS/OTP for phone verification (India DLT-compliant provider).
 - [ ] Notification worker: consume `outbox_events`, write `notifications`,
       send push via FCM, retry with backoff.
-- [ ] Offer expiry sweeper: expire `booking_offers` past `expires_at`, move
-      stale `searching` bookings to `expired`, notify the customer.
+- [x] Offer expiry sweeper: `app/jobs/expire_offers.py` expires
+      `booking_offers` past `expires_at` and moves stale `searching` bookings to
+      `expired` (system event). Immediate offers expire at `created_at + TTL`;
+      scheduled offers expire at `scheduled_at - TTL` and need `2 × TTL` notice.
+      Runnable via the systemd timer (a repository asset, not confirmed
+      deployed), the Compose `expire-offers` oneshot and the audited
+      `POST /admin/offers/sweep`.
+- [ ] Customer notification when an offer/booking expires (the worker does not
+      send push or email yet).
 - [ ] Multi-worker WebSocket fan-out via Redis pub/sub (or sticky sessions as
       an interim control).
 
@@ -169,9 +177,11 @@ Two separate Expo/React Native applications share the existing API, contracts
 and domain helpers. The Next.js app remains the Admin console. The foundation
 ships in PR #6; delivery is sequenced in `docs/MOBILE-PRODUCTION-ROADMAP.md`.
 
-- **Customer app** (`apps/mobile-customer`): booking flow, vehicle selection,
-  server-quoted pricing, native map tracking, Razorpay hosted checkout, push
-  status updates.
+- **Customer app** (`apps/mobile-customer`): native booking lifecycle —
+  issue/service selection, real vehicle selection with shared plate validation,
+  native map pin with service-area check, server-side estimate band, idempotent
+  create, booking detail/lifecycle and server-fee cancellation. Razorpay hosted
+  checkout, live provider tracking and push delivery remain follow-ups.
 - **Provider app** (`apps/mobile-provider`): Virtual Garage first, then
   mechanics and physical garages; offer accept/decline, job state transitions,
   availability, KYC identifiers, push offer alerts.

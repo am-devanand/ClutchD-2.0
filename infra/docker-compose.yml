@@ -57,6 +57,25 @@ services:
         condition: service_healthy
     restart: "no"
 
+  # One-shot expiry sweep. Compose runs it once per `up` (like migrate); in
+  # production the systemd timer runs the same module every minute. It is not
+  # an in-process timer, so scaling the API to more workers cannot multiply it.
+  expire-offers:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+    command: ["python", "-m", "app.jobs.expire_offers"]
+    env_file:
+      - ../.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-clutchd}:${POSTGRES_PASSWORD:-clutchd}@db:5432/${POSTGRES_DB:-clutchd}
+      SYNC_DATABASE_URL: postgresql://${POSTGRES_USER:-clutchd}:${POSTGRES_PASSWORD:-clutchd}@db:5432/${POSTGRES_DB:-clutchd}
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
   api:
     build:
       context: ..

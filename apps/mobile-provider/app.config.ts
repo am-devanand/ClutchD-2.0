@@ -77,6 +77,9 @@ const config: ExpoConfig = {
     ],
   },
   plugins: [
+    // Listed first so its Info.plist/entitlements pass runs after the other
+    // plugins that can add development-only keys.
+    ["./plugins/with-release-hardening", { variant }],
     "expo-router",
     [
       "expo-build-properties",

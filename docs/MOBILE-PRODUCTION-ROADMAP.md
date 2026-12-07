@@ -117,7 +117,7 @@ part-time. Weeks are indicative; exit criteria are the contract.
 - CI runs typecheck, tests, doctor and export; Android debug build runs where an
   SDK is available.
 
-### Milestone 1 — Customer booking flow (Weeks 1–3)
+### Milestone 1 — Customer booking flow (Weeks 1–3) — **implemented**
 
 **Scope**
 
@@ -126,6 +126,36 @@ part-time. Weeks are indicative; exit criteria are the contract.
 - Server quote preview (distance, convenience, GST) with integer paise.
 - Schedule and create booking; booking detail with status timeline.
 - Cancel with the server-calculated fee.
+
+**Implementation notes**
+
+- Wizard: `apps/mobile-customer/app/(app)/book.tsx` (issue/service, vehicle,
+  native map + address confirmation, schedule + estimate + confirm).
+- Detail/lifecycle: `apps/mobile-customer/app/(app)/booking/[id].tsx`.
+- The estimate is a **band** from `POST /api/v1/bookings/estimate`; the
+  confirmed invoice is still produced only after the provider finalizes.
+- The schedule step shows `Estimate.scheduled_min_lead_minutes` (derived from
+  the API's offer TTL) so the customer sees the notice the server enforces. A
+  near-term schedule is rejected by the API with `422 scheduled_too_soon`, which
+  the app localizes.
+- Create is idempotent via `client_request_id`: the id is stable across network
+  failures and repeated taps and rotates only after a successful create
+  (`src/lib/booking-draft.ts`, covered by node tests).
+- Maps use `react-native-maps` (Apple Maps on iOS; Android key injected at
+  build time). Without an Android key the wizard falls back to address search
+  and manual pin confirmation rather than mounting a blank map. Map and marker
+  accessibility labels are localized in EN/TA.
+- Booking detail shows provider identity, scheduled time, integer-paise
+  breakdown and events timeline. It polls only while the screen is focused and
+  the booking is non-terminal, so a backgrounded tab stops fetching.
+- Cancellation opens an inline reason picker (the six canonical
+  `cancellation_reasons`, localized) and sends the chosen reason to the API. A
+  booking that has not been quoted hides its total instead of showing ₹0.
+- The session-restore screen can tell a Keychain/Keystore failure from being
+  offline and always offers "Sign in instead" as the documented fallback.
+- Provider offers show the schedule and distance only. The customer's exact
+  coordinates, street address and description are withheld until that provider
+  accepts.
 
 **Exit criteria**
 
@@ -195,6 +225,15 @@ part-time. Weeks are indicative; exit criteria are the contract.
 - EAS production builds, signing, versioning, store assets and screenshots.
 - Reviewer/demo accounts and a scripted review path.
 - Crash/error reporting with PII scrubbing.
+- Release config hardening: a local config plugin strips
+  `NSBonjourServices`, `NSLocalNetworkUsageDescription` and
+  `NSMotionUsageDescription` from production builds and sets
+  `aps-environment` per variant (`development` for preview, `production` for
+  release). Android Maps keys are build-injected only when provided; a missing
+  key degrades to the manual address path.
+- iOS CI now builds into a known `-derivedDataPath build` and fails when no
+  (or more than one) `.app` bundle is produced, so a "successful" build with no
+  artifact cannot pass.
 
 **Exit criteria**
 

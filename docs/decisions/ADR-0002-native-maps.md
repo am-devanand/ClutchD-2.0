@@ -1,6 +1,6 @@
 # ADR-0002 — Native maps provider
 
-- **Status:** Accepted (implementation deferred to the Customer milestone 2)
+- **Status:** Accepted (implemented in the Customer booking milestone)
 - **Date:** 2026-12-05
 - **Deciders:** ClutchD engineering
 
@@ -27,6 +27,28 @@ Use **`react-native-maps`** for the Customer milestone 2:
 | iOS | Apple Maps (`PROVIDER_DEFAULT`) | No key; respects system privacy settings |
 
 - No maps are added in PR #6; this ADR locks the choice before work starts.
+
+### Implementation (customer booking milestone)
+
+- `react-native-maps@1.29.11` is wired through its Expo config plugin in
+  `apps/mobile-customer/app.config.ts`.
+- Android receives `androidGoogleMapsApiKey` from
+  `EXPO_PUBLIC_GOOGLE_MAPS_API_KEY` **only when the value is non-empty**. With
+  no key the native map is not mounted at runtime
+  (`nativeMapAvailable("android", "") === false`) and the wizard presents the
+  address search, current location and manual confirmation paths instead — the
+  app never mounts a blank map and never ships a placeholder key.
+- iOS deliberately receives no Google key, so `react-native-maps` uses Apple
+  Maps and the Google pod is not added.
+- The pin is draggable and map taps move it; every pick is checked against the
+  shared service-area bbox (`10.7,11.4,76.5,77.4` by default) before the
+  customer can confirm.
+- Address search uses the API's explicit `/api/v1/geocode` endpoint on submit
+  only. There is no type-ahead, no reverse-engineering of OSM tiles and no
+  fabricated address: if reverse geocoding is unavailable the pin coordinates
+  are used and the address is left blank.
+- Permission is still requested contextually from "use my location", with a
+  manual fallback on denial. No background/always location is added.
 - Location permission is requested **only when the user chooses "use my
   location"** for an address or base, never at launch.
 - Background location is **not** requested. If live provider tracking is later

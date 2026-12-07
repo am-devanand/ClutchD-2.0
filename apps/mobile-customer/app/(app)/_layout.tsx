@@ -86,6 +86,9 @@ export default function AppLayout() {
           ),
         }}
       />
+      {/* Reached from Home and booking cards, not from the tab bar. */}
+      <Tabs.Screen name="book" options={{ href: null }} />
+      <Tabs.Screen name="booking/[id]" options={{ href: null }} />
     </Tabs>
   );
 }

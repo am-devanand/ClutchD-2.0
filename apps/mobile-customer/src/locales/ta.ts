@@ -56,6 +56,9 @@ export const ta: Record<keyof CustomerDictionary, string> = {
   "auth.restore.unavailable": "ClutchD-ஐ அணுக முடியவில்லை",
   "auth.restore.unavailableBody":
     "உங்கள் அமர்வு இன்னும் சேமிக்கப்பட்டுள்ளது. இணைப்பைச் சரிபார்த்து மீண்டும் முயற்சி செய்யுங்கள்.",
+  "auth.restore.storageBody":
+    "இந்த சாதனத்தில் பாதுகாப்பான சேமிப்பைத் திறக்க முடியவில்லை, எனவே சேமித்த அமர்வைப் படிக்க முடியாது. மீண்டும் உள்நுழையலாம், ஆனால் அது சேமிக்கப்படாமல் போகலாம்.",
+  "auth.restore.signIn": "பதிலாக உள்நுழைக",
 
   "home.greeting": "வணக்கம், {name}",
   "home.subtitle": "இன்று உங்கள் வாகனத்திற்கு என்ன தேவை?",
@@ -81,7 +84,9 @@ export const ta: Record<keyof CustomerDictionary, string> = {
   "bookings.bookingRef": "பதிவு {id}",
   "bookings.created": "{date} அன்று பதிவு செய்யப்பட்டது",
   "bookings.total": "மொத்தம்",
+  "bookings.notQuoted": "இன்னும் விலை நிர்ணயிக்கப்படவில்லை",
   "bookings.service": "சேவை",
+  "bookings.openBooking": "{title} திற",
 
   "vehicles.title": "வாகனங்கள்",
   "vehicles.empty": "இன்னும் வாகனங்கள் இல்லை",
@@ -121,6 +126,134 @@ export const ta: Record<keyof CustomerDictionary, string> = {
   "account.version": "பதிப்பு {version}",
   "account.privacy": "தனியுரிமை",
   "account.terms": "விதிமுறைகள்",
+  "account.storageWarning":
+    "இந்த சாதனத்தால் உங்கள் அமர்வைப் பாதுகாப்பாகச் சேமிக்க முடியவில்லை. செயலியை மூடிய பின் மீண்டும் உள்நுழைய வேண்டியிருக்கலாம்.",
+
+  "book.title": "சேவையைப் பதிவு செய்",
+  "book.step.issue": "என்ன பிரச்சினை?",
+  "book.step.vehicle": "வாகனம்",
+  "book.step.location": "சேவை முகவரி",
+  "book.step.estimate": "மதிப்பீடு",
+  "book.stepOf": "படி {current} / {total}",
+  "book.next": "தொடரவும்",
+  "book.back": "பின்செல்",
+  "book.issue.title": "பொதுவான பிரச்சினைகள்",
+  "book.issue.services": "சேவைகள்",
+  "book.issue.description": "பிரச்சினையை விவரிக்கவும்",
+  "book.issue.descriptionHint": "விருப்பம், ஆனால் வழங்குநர் தயாராக வர உதவும்.",
+  "book.issue.select":
+    "தொடர ஒரு பிரச்சினை அல்லது சேவையைத் தேர்ந்தெடுக்கவும்.",
+  "book.issue.selected": "தேர்ந்தெடுக்கப்பட்டது",
+  "book.vehicle.title": "எந்த வாகனம்?",
+  "book.vehicle.empty": "தொடர உங்கள் வாகனத்தைச் சேர்க்கவும்.",
+  "book.vehicle.add": "வாகனம் சேர்",
+  "book.vehicle.addTitle": "புதிய வாகனம்",
+  "book.vehicle.make": "உற்பத்தியாளர்",
+  "book.vehicle.model": "மாடல்",
+  "book.vehicle.plate": "பதிவு எண்",
+  "book.vehicle.nickname": "புனைப்பெயர்",
+  "book.vehicle.save": "வாகனத்தைச் சேமி",
+  "book.vehicle.saved": "வாகனம் சேர்க்கப்பட்டது.",
+  "book.location.title": "எங்கு வர வேண்டும்?",
+  "book.location.mapLabel": "சேவை இருப்பிட வரைபடம்",
+  "book.location.markerLabel": "தேர்ந்தெடுத்த சேவை இருப்பிடம்",
+  "book.location.subtitle":
+    "பின்னை இழுக்கவும், முகவரியைத் தேடவும், அல்லது தற்போதைய இருப்பிடத்தைப் பயன்படுத்தவும்.",
+  "book.location.search": "முகவரியைத் தேடு",
+  "book.location.searchAction": "தேடு",
+  "book.location.useCurrent": "என் இருப்பிடத்தைப் பயன்படுத்து",
+  "book.location.locating": "உங்களைக் கண்டறிகிறது…",
+  "book.location.permissionDenied":
+    "இருப்பிட அனுமதி மறுக்கப்பட்டது. முகவரியைத் தேடவும் அல்லது பின்னை இழுக்கவும்.",
+  "book.location.permissionTitle": "இருப்பிடத்தை அனுமதிக்கவா?",
+  "book.location.permissionBody":
+    "சேவை பின்னை வைக்க மட்டுமே உங்கள் இருப்பிடத்தைப் பயன்படுத்துகிறோம். தேடவும் அல்லது பின்னை இழுக்கவும் முடியும்.",
+  "book.location.mapUnavailable":
+    "இந்த build-இல் ஊடாடும் வரைபடம் அமைக்கப்படவில்லை. முகவரியைத் தேடவும் அல்லது தற்போதைய இருப்பிடத்தைப் பயன்படுத்தவும்.",
+  "book.location.outOfArea":
+    "இந்தப் பகுதியில் இன்னும் சேவை இல்லை. பின்னை கோயம்புத்தூருக்குள் நகர்த்தவும்.",
+  "book.location.addressUnavailable":
+    "இந்த இடத்திற்கு முகவரி கிடைக்கவில்லை. தொடரலாம்.",
+  "book.location.confirm": "இந்த இருப்பிடத்தை உறுதி செய்",
+  "book.location.confirmed": "இருப்பிடம் உறுதி செய்யப்பட்டது",
+  "book.location.chooseFirst":
+    "முதலில் வரைபடத்தில் ஒரு இடத்தைத் தேர்ந்தெடுக்கவும், முகவரியைத் தேடவும் அல்லது தற்போதைய இருப்பிடத்தைப் பயன்படுத்தவும்.",
+  "book.location.searchTooShort":
+    "குறைந்தது சில எழுத்துகளைத் தட்டச்சு செய்யவும்.",
+  "book.location.searchUnavailable":
+    "முகவரித் தேடல் இப்போது கிடைக்கவில்லை. வரைபடம் அல்லது தற்போதைய இருப்பிடத்தை முயற்சிக்கவும்.",
+  "book.location.searchLimited":
+    "அதிக தேடல்கள். {seconds} வினாடிகளில் மீண்டும் முயற்சி செய்யவும்.",
+  "book.location.noResults":
+    "பொருத்தங்கள் இல்லை. அடையாளம் அல்லது பகுதிப் பெயரை முயற்சிக்கவும்.",
+  "book.location.searchDegraded": "வரையறுக்கப்பட்ட முடிவுகள் காட்டப்படுகின்றன.",
+  "book.location.manual": "முகவரியை உள்ளிடவும்",
+  "book.location.manualHint":
+    "வரைபடத்தில் கண்டுபிடித்து பின்னை நுட்பமாக்கலாம்.",
+  "book.location.resolve": "வரைபடத்தில் கண்டுபிடி",
+  "book.schedule.title": "எப்போது?",
+  "book.schedule.now": "கூடிய விரைவில்",
+  "book.schedule.in2h": "2 மணி நேரத்தில்",
+  "book.schedule.tomorrow": "நாளை காலை",
+  "book.schedule.minNotice":
+    "திட்டமிட்ட பதிவுகளுக்கு குறைந்தது {minutes} நிமிட முன்னறிவிப்பு தேவை, வழங்குநர் ஏற்க நேரம் இருக்கும்.",
+  "book.schedule.minNoticeGeneric":
+    "திட்டமிட்ட பதிவுகளுக்கு முன்னறிவிப்பு தேவை, வழங்குநர் ஏற்க நேரம் இருக்கும்.",
+  "book.estimate.title": "உங்கள் மதிப்பீடு",
+  "book.estimate.note":
+    "இது ஒரு மதிப்பீடு. பரிசோதனைக்குப் பின் வழங்குநர் இறுதி விலையை உறுதி செய்வார்; பயணம், கட்டணங்கள் மற்றும் GST அடங்கும்.",
+  "book.estimate.service": "சேவை",
+  "book.estimate.distance": "பயணம்",
+  "book.estimate.convenience": "வசதிக் கட்டணம்",
+  "book.estimate.gst": "GST ({rate}%)",
+  "book.estimate.total": "மதிப்பிடப்பட்ட மொத்தம்",
+  "book.estimate.providerAvailable": "அருகில் வழங்குநர்கள் உள்ளனர்.",
+  "book.estimate.noProvider":
+    "இப்போது எந்த வழங்குநரும் ஆன்லைனில் இல்லை. பதிவு செய்த பின் தேடிக்கொண்டே இருப்போம்.",
+  "book.estimate.loading": "உங்கள் மதிப்பீட்டைக் கணக்கிடுகிறது…",
+  "book.estimate.error": "மதிப்பீட்டைக் கணக்கிட முடியவில்லை.",
+  "book.confirm": "பதிவை உறுதி செய்",
+  "book.confirmHint":
+    "நீங்கள் உறுதி செய்யும் போது சேவையகம் கிடைக்கும் தன்மையையும் விலையையும் மீண்டும் சரிபார்க்கும்.",
+  "book.confirmError": "பதிவை உருவாக்க முடியவில்லை.",
+  "book.summary": "சுருக்கம்",
+  "book.summary.issue": "பிரச்சினை",
+  "book.summary.vehicle": "வாகனம்",
+  "book.summary.address": "முகவரி",
+  "book.summary.when": "எப்போது",
+  "book.detail.title": "பதிவு",
+  "book.detail.searching": "வழங்குநரைத் தேடுகிறது",
+  "book.detail.searchingBody":
+    "அருகிலுள்ள வழங்குநர்களுக்கு உங்கள் கோரிக்கையை அனுப்புகிறோம். புதுப்பிக்க கீழே இழுக்கவும்.",
+  "book.detail.assigned": "ஒரு வழங்குநர் உங்கள் கோரிக்கையை ஏற்றுக்கொண்டார்.",
+  "book.detail.enRoute": "உங்கள் வழங்குநர் வந்துகொண்டிருக்கிறார்.",
+  "book.detail.inProgress": "வேலை நடைபெறுகிறது.",
+  "book.detail.paymentPending": "வேலை முடிந்தது. பணம் செலுத்த வேண்டியுள்ளது.",
+  "book.detail.completed": "இந்த வேலை முடிந்தது.",
+  "book.detail.expired": "வழங்குநர் இல்லாமல் இந்தக் கோரிக்கை காலாவதியானது.",
+  "book.detail.provider": "உங்கள் வழங்குநர்",
+  "book.detail.timeline": "நேரவரிசை",
+  "book.detail.cancel": "பதிவை ரத்து செய்",
+  "book.detail.cancelConfirm": "இந்தப் பதிவை ரத்து செய்யவா?",
+  "book.detail.cancelBody":
+    "வழங்குநர் ஏற்கனவே ஒதுக்கப்பட்டிருந்தால் ரத்து கட்டணம் விதிக்கப்படலாம்.",
+  "book.detail.cancelReasonTitle": "ஏன் ரத்து செய்கிறீர்கள்?",
+  "book.detail.cancelled": "பதிவு ரத்து செய்யப்பட்டது",
+  "book.detail.cancelFee": "ரத்து கட்டணம்: {amount}",
+  "book.detail.liveUnavailable":
+    "இந்த வேலைக்கு வழங்குநரின் நேரடி இயக்கம் கிடைக்கவில்லை.",
+  "book.detail.refresh": "புதுப்பி",
+  "book.detail.notFound": "இந்தப் பதிவை ஏற்ற முடியவில்லை.",
+  "book.detail.noEvents": "இன்னும் புதுப்பிப்புகள் இல்லை.",
+  "book.detail.scheduledFor": "{when} அன்று திட்டமிடப்பட்டது",
+  "book.detail.total": "மொத்தம்",
+  "book.detail.viewOnHome": "முகப்புக்குத் திரும்பு",
+  "book.cancelReason.changed_mind": "மனம் மாறிவிட்டது",
+  "book.cancelReason.found_other_provider": "வேறு வழங்குநரைக் கண்டேன்",
+  "book.cancelReason.provider_too_late": "வழங்குநர் அதிக தாமதம்",
+  "book.cancelReason.price_too_high": "விலை அதிகம்",
+  "book.cancelReason.emergency": "அவசரம்",
+  "book.cancelReason.other": "மற்றவை",
 
   "tabs.home": "முகப்பு",
   "tabs.bookings": "பதிவுகள்",
@@ -134,6 +267,9 @@ export const ta: Record<keyof CustomerDictionary, string> = {
   "errors.rate_limited":
     "அதிக முயற்சிகள். சிறிது நேரம் கழித்து மீண்டும் முயற்சி செய்யுங்கள்.",
   "errors.validation_error": "நீங்கள் உள்ளிட்ட விவரங்களைச் சரிபார்க்கவும்.",
+  "errors.out_of_area": "அந்த இருப்பிடம் எங்கள் தற்போதைய சேவைப் பகுதிக்கு வெளியே உள்ளது.",
+  "errors.scheduled_too_soon":
+    "அந்த நேரம் மிக விரைவில் உள்ளது. வழங்குநர் ஏற்க நேரம் இருக்க பிறகு ஒரு நேரத்தைத் தேர்ந்தெடுங்கள்.",
   "errors.unauthorized": "மீண்டும் உள்நுழையவும்.",
   "errors.invalid_refresh":
     "உங்கள் அமர்வு காலாவதியானது. மீண்டும் உள்நுழையவும்.",

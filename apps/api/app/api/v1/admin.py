@@ -20,6 +20,7 @@ from app.models import (
     User,
 )
 from app.schemas import KycReviewIn, ProviderOut, ProviderVerifyIn, RoleChangeIn
+from app.services import bookings as booking_service
 from app.services import providers as provider_service
 from app.services.payments import (
     TOPIC_MANUAL_REFERENCE_DUPLICATE,
@@ -688,3 +689,33 @@ async def audit_log(
         }
         for item in result.scalars()
     ]
+
+
+@router.post("/offers/sweep")
+async def sweep_expired_offers(
+    db: SessionDep,
+    auth=Depends(require_roles("admin")),
+) -> dict:
+    """Run the offer/booking expiry sweep on demand.
+
+    The scheduled worker (``python -m app.jobs.expire_offers``) calls the same
+    service function, so this endpoint is a manual trigger for operations and
+    for tests, not a second implementation.
+    """
+    result = await booking_service.expire_stale_offers(db)
+    await _audit(
+        db,
+        actor_id=auth.user_id,
+        action="offers.sweep",
+        entity_type="booking_offer",
+        payload={
+            "expired_offers": result.expired_offers,
+            "expired_bookings": result.expired_bookings,
+        },
+        ip=None,
+    )
+    await db.commit()
+    return {
+        "expired_offers": result.expired_offers,
+        "expired_bookings": result.expired_bookings,
+    }
