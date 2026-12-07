@@ -134,14 +134,24 @@ part-time. Weeks are indicative; exit criteria are the contract.
 - Detail/lifecycle: `apps/mobile-customer/app/(app)/booking/[id].tsx`.
 - The estimate is a **band** from `POST /api/v1/bookings/estimate`; the
   confirmed invoice is still produced only after the provider finalizes.
-- Create is idempotent via `client_request_id`; a duplicate tap returns the
-  same booking.
+- Create is idempotent via `client_request_id`: the id is stable across network
+  failures and repeated taps and rotates only after a successful create
+  (`src/lib/booking-draft.ts`, covered by node tests).
 - Maps use `react-native-maps` (Apple Maps on iOS; Android key injected at
   build time). Without an Android key the wizard falls back to address search
-  and manual pin confirmation rather than mounting a blank map.
+  and manual pin confirmation rather than mounting a blank map. Map and marker
+  accessibility labels are localized in EN/TA.
 - Booking detail shows provider identity, scheduled time, integer-paise
-  breakdown, events timeline and server-fee cancellation; it polls only while
-  the booking is non-terminal.
+  breakdown and events timeline. It polls only while the screen is focused and
+  the booking is non-terminal, so a backgrounded tab stops fetching.
+- Cancellation opens an inline reason picker (the six canonical
+  `cancellation_reasons`, localized) and sends the chosen reason to the API. A
+  booking that has not been quoted hides its total instead of showing ₹0.
+- The session-restore screen can tell a Keychain/Keystore failure from being
+  offline and always offers "Sign in instead" as the documented fallback.
+- Provider offers show the schedule and distance only. The customer's exact
+  coordinates, street address and description are withheld until that provider
+  accepts.
 
 **Exit criteria**
 

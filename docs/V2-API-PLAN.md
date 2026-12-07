@@ -168,18 +168,18 @@ not public). `kind` must be one of the three provider kinds; `limit` 1–30.
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
-| POST | `/bookings` | customer | 201; validates vehicle ownership, taxonomy and service area, dispatches offers; optional `client_request_id` makes a retry idempotent |
+| POST | `/bookings` | customer | 201; validates vehicle ownership, taxonomy, service area and a tz-aware future `scheduled_at`, dispatches offers; optional `client_request_id` makes a retry idempotent |
 | POST | `/bookings/estimate` | customer | pre-booking price band (`kind: "estimate"`); integer paise; never a confirmed quote |
 | GET | `/bookings?as_role=customer\|provider&limit` | user | customer's or assigned-provider's list; admin sees all; includes public provider identity once assigned |
-| GET | `/bookings/{id}` | party | customer, provider member or admin; includes public provider identity |
+| GET | `/bookings/{id}` | party | customer, assigned provider, provider member or admin; includes public provider identity. A dispatched-but-unaccepted provider gets `404` |
 | GET | `/bookings/{id}/events` | party | append-only timeline |
 | POST | `/bookings/{id}/status` | provider/system | state machine; customers get `403 use_cancel` |
-| POST | `/bookings/{id}/cancel` | party | role-aware cancellation and conditional fee |
+| POST | `/bookings/{id}/cancel` | party | role-aware cancellation and conditional fee; closes pending offers and invalidates open intents in the same transaction |
 | POST | `/bookings/{id}/finalize` | assigned provider | `{service_paise}`; builds server quote, moves to `payment_pending` |
 | POST | `/bookings/{id}/review` | customer | 201; completed booking only; one per booking |
-| GET | `/offers/mine` | provider | pending offers for caller's providers, each with a non-identifying `booking` job summary |
-| POST | `/offers/{id}/accept` | provider | atomic accept; 409 if closed/expired |
-| POST | `/offers/{id}/decline` | provider | 204 |
+| GET | `/offers/mine` | provider | live offers only: `status = pending`, `expires_at > now` and the booking still `searching`; each with a non-identifying `booking` job summary |
+| POST | `/offers/{id}/accept` | provider | atomic accept under a booking-row lock; 409 if closed/expired/cancelled |
+| POST | `/offers/{id}/decline` | provider | 204; conditional on the offer still being `pending` (409 otherwise) |
 | POST | `/bookings/{id}/redispatch` | customer/admin | re-run dispatch while still `searching` |
 
 Request bodies never include prices, totals, provider assignment or
@@ -196,7 +196,65 @@ returns `service_paise_min/max`, `distance_*`, `convenience_fee_paise`,
 service-area bbox. The taxonomy supplies the service band; distances and fees
 come from the same `build_quote` used for the final invoice. A location outside
 `GEOCODER_SERVICE_AREA` is rejected with `422 out_of_area` on both estimate and
-create.
+create. `scheduled_at` must carry a timezone offset and be in the future; a
+naive or past value is rejected with `422`, because the night-rate window and
+the cancellation notice are derived from it.
+
+#### Pending-offer privacy boundary
+
+A `searching` booking dispatches one offer to several providers, including
+providers who never win it. `GET /offers/mine` therefore returns an
+`OfferBookingOut` containing only `id`, `issue_tag`, `service_id`,
+`scheduled_at` and `created_at`; the distance comes from `OfferOut`. The
+customer's free-text `description`, street `address`, exact
+`location_lat`/`location_lon` and customer identity are withheld until that
+provider's offer is accepted. Accepting returns the full `BookingOut`. A
+pending provider hitting `/bookings/{id}` or `/bookings/{id}/events` directly
+gets `404`, not a redacted partial. The email/phone/name are never on either
+shape.
+
+#### Atomic offer acceptance
+
+`POST /offers/{id}/accept` locks the booking row first and then the offer row,
+matching `cancel_booking` and the expiry sweep. The winning write is conditional
+on `Booking.status = 'searching'` and `BookingOffer.status = 'pending'`, so:
+
+- two providers tapping accept at once produce exactly one `assigned` booking
+  and one `booking_events` row; the loser re-reads the committed state and gets
+  `409 offer_closed`;
+- a cancellation or expiry that wins the lock cannot be resurrected by a late
+  accept, and their conditional updates cannot overwrite each other;
+- the winner's competing pending offers are closed to `declined` in the same
+  transaction, and `decline_offer` is itself conditional so it cannot overwrite
+  an offer that was accepted concurrently.
+
+#### Offer expiry
+
+Offers carry `expires_at` (15 minutes by default). Expiry is enforced on read:
+`/offers/mine` hides lapsed offers and offers on non-`searching` bookings, and
+accept rejects a lapsed offer with `409 offer_expired`. A sweep then persists
+the change:
+
+- `python -m app.jobs.expire_offers` opens its own session, expires lapsed
+  pending offers, moves searching bookings with no remaining live offer to
+  `expired` (one `system` event each) and exits. It is idempotent, so repeated
+  or overlapping ticks are safe.
+- In production `infra/systemd/clutchd-expire-offers.timer` runs it every
+  minute (with `OnBootSec` and `Persistent=true`); the hardened oneshot service
+  is pulled in by `clutchd.target`.
+- Locally `infra/docker-compose.yml` has an `expire-offers` oneshot service that
+  runs after `migrate`. This is deliberately not an in-process timer, so scaling
+  API workers cannot multiply it.
+- `POST /admin/offers/sweep` is the audited manual trigger for operations and
+  tests and calls the same `expire_stale_offers()` function.
+
+The sweep locks each candidate booking before touching its offers, the same
+order as accept and cancel, so an accept holding a booking row cannot deadlock
+with a sweep that is closing that booking's offers.
+
+Expiry is not a push notification: no worker sends the customer alert yet. The
+systemd timer and Compose service have been added to the repository but are not
+claimed to be deployed or observed running anywhere.
 
 ### 2.8 Payments — `/api/v1/payments`
 
@@ -301,6 +359,7 @@ for mutations.
 | GET | `/kyc?status=pending&limit` | KYC queue |
 | POST | `/kyc/{document_id}/review` | approve/reject with notes; audited |
 | GET | `/bookings?status&limit` | cross-market booking list |
+| POST | `/offers/sweep` | run the offer/booking expiry sweep; audited as `offers.sweep` |
 | GET | `/payments/reconciliation?limit` | payments/outbox needing refund or manual reconciliation; read-only |
 | GET | `/payments/investigations?limit&offset` | paginated read-only evidence for unmatched/unknown-order webhooks and duplicate manual references |
 | POST | `/users/{id}/roles` | grant/revoke a role; audited |

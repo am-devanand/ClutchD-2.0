@@ -283,16 +283,34 @@ and admin action records actor, role, from/to status, note and timestamp.
 
 On booking creation the API scores eligible providers, creates
 `booking_offers` with a TTL (15 minutes default) and the score/distance, and
-returns the booking. Accepting an offer:
+returns the booking. A pending offer carries only the work summary, schedule
+and distance: description, street address, exact coordinates and customer
+identity stay hidden from every dispatched provider until that provider wins.
+Accepting an offer:
 
 1. verifies the caller belongs to the offered provider;
-2. rejects closed or expired offers (409);
-3. asserts `searching → assigned`;
-4. assigns the provider, marks the offer accepted and competing offers declined;
-5. writes the timeline event.
+2. locks the booking row, then re-reads and locks the offer row;
+3. rejects a booking that is no longer `searching` and a closed or expired
+   offer (409);
+4. conditionally assigns the provider (`WHERE status = 'searching'`), marks the
+   offer accepted (`WHERE status = 'pending'`) and closes competing pending
+   offers as declined;
+5. writes exactly one `searching → assigned` timeline event.
+
+The booking-first lock order is shared with cancellation and the expiry sweep,
+so accept, cancel and expiry serialise on one row and cannot deadlock. The
+loser of an accept race re-reads committed state and gets `409 offer_closed`;
+it can never overwrite the winner or a cancellation.
 
 `POST /bookings/{id}/redispatch` re-runs dispatch for a booking still searching.
-Expiry is enforced on read/accept; a sweeper is on the roadmap.
+Expiry is enforced on read (`/offers/mine` filters lapsed offers and
+non-searching bookings; accept rejects a lapsed offer with `409 offer_expired`)
+and persisted by the `app/jobs/expire_offers.py` sweep. The sweep expires lapsed
+pending offers and closes searching bookings with no live offer as `expired`
+(one `system` event). It is idempotent and runs from
+`infra/systemd/clutchd-expire-offers.timer` every minute in production, from the
+Compose `expire-offers` oneshot locally, and on demand through the audited
+`POST /admin/offers/sweep`. No customer notification is sent yet.
 
 ### Pricing and cancellation
 
@@ -442,7 +460,9 @@ See `.env.example` for every variable with placeholders.
 2. No email/SMS provider yet; reset delivery is a stub.
 3. No push notification delivery worker; device tokens are stored only.
 4. No payout/settlement ledger.
-5. Offer expiry relies on read-time checks plus a future sweeper.
+5. Offer expiry is persisted by the `expire_offers` sweep (systemd timer /
+   Compose oneshot / audited admin trigger); it does not notify the customer,
+   and its units are in the repo, not confirmed deployed.
 6. Search is distance/expertise based; no ranking by conversion or recency.
 7. Google OAuth is not implemented.
 8. Media storage is a local directory; object storage is a deployment task.

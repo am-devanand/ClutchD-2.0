@@ -48,8 +48,12 @@ real provider can accept, serve and get paid; an admin can verify and audit.
 - [ ] SMS/OTP for phone verification (India DLT-compliant provider).
 - [ ] Notification worker: consume `outbox_events`, write `notifications`,
       send push via FCM, retry with backoff.
-- [ ] Offer expiry sweeper: expire `booking_offers` past `expires_at`, move
-      stale `searching` bookings to `expired`, notify the customer.
+- [x] Offer expiry sweeper: `app/jobs/expire_offers.py` expires
+      `booking_offers` past `expires_at` and moves stale `searching` bookings to
+      `expired` (system event). Runnable via the systemd timer, the Compose
+      `expire-offers` oneshot and the audited `POST /admin/offers/sweep`.
+- [ ] Customer notification when an offer/booking expires (the worker does not
+      send push or email yet).
 - [ ] Multi-worker WebSocket fan-out via Redis pub/sub (or sticky sessions as
       an interim control).
 

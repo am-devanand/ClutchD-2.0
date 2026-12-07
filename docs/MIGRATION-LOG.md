@@ -995,7 +995,87 @@ repair, concurrency races and evidence preservation.
 
 ---
 
-## Template for future entries
+## 2026-12-07 — Booking concurrency, privacy and expiry hardening (PR #7 follow-up)
+
+### Changed
+
+- `app/services/bookings.py`
+  - `accept_offer` locks the booking row before the offer row, re-reads the
+    offer under its own lock, and claims the booking with a conditional
+    `UPDATE ... WHERE status = 'searching'` followed by a conditional offer
+    update. Competitors are closed in the same transaction. This is the same
+    order as `cancel_booking`, so accept and cancel are mutually exclusive and
+    deadlock-free.
+  - `_close_pending_offers()` closes pending offers atomically with
+    `WHERE status = 'pending'`; `cancel_booking()` calls it, so a cancelled
+    booking can never leave an actionable offer.
+  - `decline_offer` is now a conditional update, so a decline that loses to an
+    accept cannot overwrite the accepted offer.
+  - `expire_stale_offers()` locks each candidate booking before touching its
+    offers. It no longer performs a global offer `UPDATE` first, which inverted
+    the booking→offer lock order of accept/cancel. It is idempotent and expires
+    lapsed offers on bookings that are otherwise settled, while leaving a
+    searching booking with a live offer alone.
+- `app/api/v1/bookings.py`: `/offers/mine` returns only live offers
+  (`pending`, `expires_at > now`, booking `searching`).
+- `app/api/v1/admin.py`: `POST /admin/offers/sweep` runs the same service
+  function and writes an `offers.sweep` audit entry.
+- `app/schemas/__init__.py`: `OfferBookingOut` no longer carries
+  `description`, `address`, `location_lat` or `location_lon`; `scheduled_at`
+  must be timezone-aware and in the future on both `BookingIn` and
+  `EstimateIn`.
+- `app/jobs/expire_offers.py`, `infra/systemd/clutchd-expire-offers.{service,timer}`
+  and the Compose `expire-offers` oneshot: the sweeper runs out of process, not
+  on an in-process timer.
+- `packages/contracts/src/index.ts`: `OfferBooking` matches the reduced shape;
+  the provider offers screen shows the schedule instead of address/description.
+- Customer app: polling stops on blur/unmount; cancellation uses a localized
+  reason picker and sends the chosen reason; a ₹0/not-yet-quoted total is hidden;
+  location-picker map/marker labels are localized; `out_of_area` is translated;
+  the restore screen distinguishes a secure-storage failure from being offline
+  and always offers the documented "Sign in instead" path.
+- Customer app: `src/lib/booking-draft.ts` owns the `client_request_id`
+  lifecycle — stable across retries/failures, rotated only after a successful
+  create.
+
+### Why
+
+Two problems motivated this pass. First, SQLite cannot test `FOR UPDATE`, so
+the earlier accept path was only sequentially correct; the booking-first lock
+and conditional writes make the PostgreSQL guarantee explicit. Second, a
+pending offer is visible to several providers, so it must not carry the
+customer's exact location, street address or free text until one wins.
+
+### Verified (local, this tree)
+
+| Command | Result |
+| --- | --- |
+| `ruff check app tests` | pass |
+| `pytest -q` (SQLite, fake payments) | **173 passed, 86 skipped** |
+| `node --test` customer | **51 passed** |
+| `node --test` provider | **22 passed** |
+| `node --test` domain | **32 passed** |
+| `tsc --noEmit` customer/provider/mobile-core | pass |
+| Web unit tests | **162 passed, 11 skipped** |
+| Web `tsc --noEmit` | pass |
+| Web production build | pass (21 routes) |
+| `scripts/scan-secrets.sh` | "No obvious credentials found." |
+
+### Not verified locally
+
+- PostgreSQL migration/upgrade and the booking/payment concurrency suites:
+  this host has no PostgreSQL/PostGIS or Docker. The new
+  `tests/test_booking_offers_postgres_concurrency.py` (two simultaneous
+  accepts, accept-vs-cancel, accept-vs-sweep, already-cancelled) is written for
+  CI's `postgres-concurrency` job, which now runs it with `REQUIRE_POSTGRES=1`.
+- Expo Doctor and Android/iOS native builds: no Android SDK or Xcode here. CI
+  performs the native builds; no local APK/IPA or simulator run is claimed.
+- The systemd timer, Compose service and admin sweep are committed, not
+  deployed or observed running.
+
+---
+
+
 
 ```
 ## YYYY-MM-DD — <milestone>
