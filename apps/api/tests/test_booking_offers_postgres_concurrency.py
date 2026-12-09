@@ -635,8 +635,13 @@ async def test_redispatch_and_accept_cannot_assign_two_providers(factory) -> Non
         asyncio.gather(do_accept(), do_redispatch()), timeout=15
     )
 
-    assert "accepted" in outcomes, outcomes
-    assert sorted(str(item) for item in outcomes) == ["409", "accepted"], outcomes
+    accepted_outcome, redispatch_outcome = outcomes
+    # Redispatch never assigns a provider, so the accept always succeeds. If
+    # redispatch won the lock first the booking is still `searching` when the
+    # accept runs; if accept won, redispatch re-reads `assigned` and gets 409.
+    # Both orderings are safe and must end with exactly one accepted offer.
+    assert accepted_outcome == "accepted", outcomes
+    assert redispatch_outcome in {"redispatched", 409}, outcomes
 
     booking = await _booking(factory, seeded.booking_id)
     assert booking.status == "assigned"
