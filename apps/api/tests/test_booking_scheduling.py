@@ -10,16 +10,22 @@ act and one to expire before the slot.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta, timezone
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.core.config import get_settings
 from app.db.base import as_utc, utcnow
-from app.models import BookingOffer
+from app.models import Booking, BookingOffer, User, Vehicle
+from app.services.bookings import expire_stale_offers
 from tests.conftest import auth_header, register
-from tests.test_booking_flow import create_booking, create_vehicle, onboard_provider
+from tests.test_booking_flow import (
+    create_booking,
+    create_vehicle,
+    make_admin,
+    onboard_provider,
+)
 
 COIMBATORE = {"lat": 11.0168, "lon": 76.9558}
 
@@ -189,19 +195,21 @@ async def test_sweep_waits_for_the_scheduled_acceptance_window(
 
 @pytest.mark.asyncio
 async def test_scheduled_booking_with_a_stale_short_offer_waits_for_the_cutoff(
-    app_client, db_session
+    app_client, db_session, monkeypatch
 ) -> None:
-    """A legacy offer written with the immediate TTL must not close the job.
+    """A future scheduled booking is not a sweep candidate at all.
 
-    The offer row already lapsed, so the sweep has no live offer to keep the
-    booking open. The scheduled-instant guard must still prevent an early
-    ``expired`` transition until the real cutoff.
+    An older build could have written an offer with the shorter immediate TTL
+    (already lapsed). The sweep must not touch a booking whose own cutoff is
+    still in the future: the offer stays hidden by ``expires_at`` until the
+    cutoff, when both the offer and the booking are expired in one pass.
     """
     token, vehicle, provider = await _seed(
         app_client, db_session, "sched-legacy@example.com"
     )
     scheduled_at = (utcnow() + timedelta(days=1)).replace(microsecond=0)
     booking = await _create_scheduled(app_client, token, vehicle["id"], scheduled_at)
+    cutoff = scheduled_at - timedelta(minutes=_ttl_minutes())
 
     await db_session.execute(
         BookingOffer.__table__.update()
@@ -210,9 +218,20 @@ async def test_scheduled_booking_with_a_stale_short_offer_waits_for_the_cutoff(
     )
     await db_session.commit()
 
-    swept = await _sweep(app_client, provider["admin_token"])
-    assert swept["expired_bookings"] == 0
+    early = await _sweep(app_client, provider["admin_token"])
+    assert early["expired_offers"] == 0
+    assert early["expired_bookings"] == 0
     assert (await _detail(app_client, token, booking["id"]))["status"] == "searching"
+    assert (await _offer_for(db_session, booking["id"])).status == "pending"
+
+    monkeypatch.setattr(
+        "app.services.bookings.utcnow",
+        lambda: cutoff + timedelta(seconds=1),
+    )
+    swept = await _sweep(app_client, provider["admin_token"])
+    assert swept["expired_offers"] == 1
+    assert swept["expired_bookings"] == 1
+    assert (await _detail(app_client, token, booking["id"]))["status"] == "expired"
     assert (await _offer_for(db_session, booking["id"])).status == "expired"
 
 
@@ -296,3 +315,261 @@ async def test_estimate_reports_the_derived_minimum_lead(app_client, db_session)
     )
     assert response.status_code == 200, response.text
     assert response.json()["scheduled_min_lead_minutes"] == _ttl_minutes() * 2
+
+
+# ── a scheduled booking stays open until its own cutoff ───────────────────
+
+
+@pytest.mark.asyncio
+async def test_scheduled_booking_with_no_matching_providers_stays_open_before_cutoff(
+    app_client, db_session, monkeypatch
+) -> None:
+    customer = await register(app_client, email="sched-no-match@example.com")
+    token = customer["access_token"]
+    vehicle = await create_vehicle(app_client, token)
+    # An admin is needed for the sweep, but no provider is onboarded, so this
+    # booking dispatches zero offers.
+    admin_token = await make_admin(db_session)
+
+    scheduled_at = (utcnow() + timedelta(days=1)).replace(microsecond=0)
+    booking = await _create_scheduled(app_client, token, vehicle["id"], scheduled_at)
+    cutoff = scheduled_at - timedelta(minutes=_ttl_minutes())
+
+    assert (
+        await db_session.scalar(
+            select(func.count())
+            .select_from(BookingOffer)
+            .where(BookingOffer.booking_id == UUID(booking["id"]))
+        )
+    ) == 0
+
+    swept = await _sweep(app_client, admin_token)
+    assert swept["expired_bookings"] == 0
+    assert (await _detail(app_client, token, booking["id"]))["status"] == "searching"
+
+    monkeypatch.setattr(
+        "app.services.bookings.utcnow",
+        lambda: cutoff + timedelta(seconds=1),
+    )
+    swept = await _sweep(app_client, admin_token)
+    assert swept["expired_bookings"] == 1
+    assert (await _detail(app_client, token, booking["id"]))["status"] == "expired"
+
+
+@pytest.mark.asyncio
+async def test_scheduled_booking_with_all_offers_declined_stays_open_before_cutoff(
+    app_client, db_session, monkeypatch
+) -> None:
+    token, vehicle, provider = await _seed(
+        app_client, db_session, "sched-all-declined@example.com"
+    )
+    scheduled_at = (utcnow() + timedelta(days=1)).replace(microsecond=0)
+    booking = await _create_scheduled(app_client, token, vehicle["id"], scheduled_at)
+    cutoff = scheduled_at - timedelta(minutes=_ttl_minutes())
+
+    offers = await app_client.get(
+        "/api/v1/offers/mine", headers=auth_header(provider["token"])
+    )
+    assert offers.status_code == 200, offers.text
+    assert len(offers.json()) == 1
+    declined = await app_client.post(
+        f"/api/v1/offers/{offers.json()[0]['id']}/decline",
+        headers=auth_header(provider["token"]),
+    )
+    assert declined.status_code == 204, declined.text
+    assert (await _detail(app_client, token, booking["id"]))["status"] == "searching"
+
+    swept = await _sweep(app_client, provider["admin_token"])
+    assert swept["expired_bookings"] == 0
+    assert (await _detail(app_client, token, booking["id"]))["status"] == "searching"
+
+    monkeypatch.setattr(
+        "app.services.bookings.utcnow",
+        lambda: cutoff + timedelta(seconds=1),
+    )
+    swept = await _sweep(app_client, provider["admin_token"])
+    assert swept["expired_bookings"] == 1
+    assert (await _detail(app_client, token, booking["id"]))["status"] == "expired"
+
+
+@pytest.mark.asyncio
+async def test_future_scheduled_bookings_do_not_starve_an_expired_immediate_booking(
+    db_session, monkeypatch
+) -> None:
+    """The candidate window is ordered by ``created_at``; future scheduled jobs
+    must not fill it while an immediate job is genuinely ready to expire."""
+    fixed_now = utcnow().replace(microsecond=0)
+    customer = User(
+        email=f"starve-{uuid4().hex[:8]}@example.com",
+        full_name="Starvation Customer",
+        password_hash="x",
+    )
+    db_session.add(customer)
+    await db_session.flush()
+    vehicle = Vehicle(
+        owner_user_id=customer.id,
+        make="Honda",
+        model="City",
+        plate_normalized=uuid4().hex[:10],
+    )
+    db_session.add(vehicle)
+    await db_session.flush()
+
+    future_ids = []
+    for index in range(3):
+        future = Booking(
+            customer_id=customer.id,
+            vehicle_id=vehicle.id,
+            status="searching",
+            issue_tag="flat_tire",
+            location_lat=11.0168,
+            location_lon=76.9558,
+            scheduled_at=fixed_now + timedelta(days=2),
+            created_at=fixed_now - timedelta(hours=3 - index),
+        )
+        db_session.add(future)
+        await db_session.flush()
+        future_ids.append(future.id)
+
+    immediate = Booking(
+        customer_id=customer.id,
+        vehicle_id=vehicle.id,
+        status="searching",
+        issue_tag="flat_tire",
+        location_lat=11.0168,
+        location_lon=76.9558,
+        created_at=fixed_now,
+    )
+    db_session.add(immediate)
+    await db_session.flush()
+    immediate_id = immediate.id
+    await db_session.commit()
+
+    monkeypatch.setattr("app.services.bookings.utcnow", lambda: fixed_now)
+    # The future bookings sort first; with limit=1 they would consume the whole
+    # window if they were still candidates.
+    result = await expire_stale_offers(db_session, limit=1)
+    await db_session.commit()
+
+    assert result.expired_bookings == 1
+    assert (
+        await db_session.scalar(
+            select(Booking.status).where(Booking.id == immediate_id)
+        )
+    ) == "expired"
+    for booking_id in future_ids:
+        assert (
+            await db_session.scalar(
+                select(Booking.status).where(Booking.id == booking_id)
+            )
+        ) == "searching"
+
+
+# ── redispatch is a locked, cutoff-aware operation ────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_redispatch_before_cutoff_reaches_a_newly_available_provider(
+    app_client, db_session
+) -> None:
+    customer = await register(app_client, email="redispatch-ok@example.com")
+    token = customer["access_token"]
+    vehicle = await create_vehicle(app_client, token)
+    scheduled_at = (utcnow() + timedelta(days=1)).replace(microsecond=0)
+    booking = await _create_scheduled(app_client, token, vehicle["id"], scheduled_at)
+
+    provider_user = await register(app_client, email="redispatch-provider@example.com")
+    provider = await onboard_provider(
+        app_client, db_session, provider_user["access_token"]
+    )
+
+    response = await app_client.post(
+        f"/api/v1/bookings/{booking['id']}/redispatch",
+        headers=auth_header(token),
+    )
+    assert response.status_code == 200, response.text
+    offers = response.json()
+    assert len(offers) == 1
+    expires_at = as_utc(datetime.fromisoformat(offers[0]["expires_at"]))
+    expected = scheduled_at - timedelta(minutes=_ttl_minutes())
+    assert abs(expires_at - expected) < timedelta(seconds=2)
+
+    visible = await app_client.get(
+        "/api/v1/offers/mine", headers=auth_header(provider["token"])
+    )
+    assert visible.status_code == 200, visible.text
+    assert [item["id"] for item in visible.json()] == [offers[0]["id"]]
+    assert (await _detail(app_client, token, booking["id"]))["status"] == "searching"
+
+
+@pytest.mark.asyncio
+async def test_redispatch_after_cutoff_is_rejected_without_creating_offers(
+    app_client, db_session, monkeypatch
+) -> None:
+    customer = await register(app_client, email="redispatch-late@example.com")
+    token = customer["access_token"]
+    vehicle = await create_vehicle(app_client, token)
+    scheduled_at = (utcnow() + timedelta(days=1)).replace(microsecond=0)
+    booking = await _create_scheduled(app_client, token, vehicle["id"], scheduled_at)
+
+    provider_user = await register(app_client, email="late-provider@example.com")
+    await onboard_provider(app_client, db_session, provider_user["access_token"])
+
+    cutoff = scheduled_at - timedelta(minutes=_ttl_minutes())
+    monkeypatch.setattr(
+        "app.services.bookings.utcnow",
+        lambda: cutoff + timedelta(seconds=1),
+    )
+    response = await app_client.post(
+        f"/api/v1/bookings/{booking['id']}/redispatch",
+        headers=auth_header(token),
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "booking_window_closed"
+    assert (
+        await db_session.scalar(
+            select(func.count())
+            .select_from(BookingOffer)
+            .where(BookingOffer.booking_id == UUID(booking["id"]))
+        )
+    ) == 0
+
+
+@pytest.mark.asyncio
+async def test_redispatch_rejects_a_non_owner(app_client, db_session) -> None:
+    customer = await register(app_client, email="redispatch-owner@example.com")
+    token = customer["access_token"]
+    vehicle = await create_vehicle(app_client, token)
+    scheduled_at = (utcnow() + timedelta(days=1)).replace(microsecond=0)
+    booking = await _create_scheduled(app_client, token, vehicle["id"], scheduled_at)
+
+    other = await register(app_client, email="redispatch-other@example.com")
+    response = await app_client.post(
+        f"/api/v1/bookings/{booking['id']}/redispatch",
+        headers=auth_header(other["access_token"]),
+    )
+    assert response.status_code == 404, response.text
+
+
+@pytest.mark.asyncio
+async def test_redispatch_keeps_the_immediate_booking_behaviour(
+    app_client, db_session
+) -> None:
+    customer = await register(app_client, email="redispatch-now@example.com")
+    token = customer["access_token"]
+    vehicle = await create_vehicle(app_client, token)
+    booking = await create_booking(app_client, token, vehicle["id"])
+
+    provider_user = await register(app_client, email="now-provider@example.com")
+    await onboard_provider(app_client, db_session, provider_user["access_token"])
+
+    response = await app_client.post(
+        f"/api/v1/bookings/{booking['id']}/redispatch",
+        headers=auth_header(token),
+    )
+    assert response.status_code == 200, response.text
+    assert len(response.json()) == 1
+    expires_at = as_utc(datetime.fromisoformat(response.json()[0]["expires_at"]))
+    assert abs(expires_at - (utcnow() + timedelta(minutes=_ttl_minutes()))) < (
+        timedelta(seconds=5)
+    )

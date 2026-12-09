@@ -52,6 +52,12 @@ real provider can accept, serve and get paid; an admin can verify and audit.
       `booking_offers` past `expires_at` and moves stale `searching` bookings to
       `expired` (system event). Immediate offers expire at `created_at + TTL`;
       scheduled offers expire at `scheduled_at - TTL` and need `2 × TTL` notice.
+      A scheduled booking stays `searching` until that cutoff even if no provider
+      matched or every dispatched provider declined early. Future scheduled
+      bookings are excluded from the sweep's candidate window (`scheduled_at >
+      now + TTL`) so they cannot starve an immediate booking that is due.
+      Re-dispatch is locked on the booking row and rejected after the cutoff with
+      `409 booking_window_closed`; no automatic repeated-dispatch rounds yet.
       Runnable via the systemd timer (a repository asset, not confirmed
       deployed), the Compose `expire-offers` oneshot and the audited
       `POST /admin/offers/sweep`.

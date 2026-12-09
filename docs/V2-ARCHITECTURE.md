@@ -302,15 +302,27 @@ so accept, cancel and expiry serialise on one row and cannot deadlock. The
 loser of an accept race re-reads committed state and gets `409 offer_closed`;
 it can never overwrite the winner or a cancellation.
 
-`POST /bookings/{id}/redispatch` re-runs dispatch for a booking still searching.
+`POST /bookings/{id}/redispatch` also takes the booking row lock before
+re-reading the status, so it is mutually exclusive with accept, cancel and
+expiry. It only dispatches a booking that is still `searching` and, for a
+scheduled booking, only before `scheduled_at − TTL`; a later call is rejected
+with `409 booking_window_closed` instead of inserting offers that would already
+be invisible or expired. Immediate bookings keep the previous behaviour.
+
 Expiry is enforced on read (`/offers/mine` filters lapsed offers and
 non-searching bookings; accept rejects a lapsed offer with `409 offer_expired`)
 and persisted by the `app/jobs/expire_offers.py` sweep. The offer TTL is the
 acceptance window: an immediate booking expires at `created_at + TTL`, while a
 scheduled booking expires at `scheduled_at − TTL` and needs `2 × TTL` of notice.
-The sweep expires lapsed pending offers and closes searching bookings with no
-live offer as `expired` (one `system` event), but never closes a scheduled
-booking before its own cutoff. It is idempotent. The timer at
+A scheduled booking therefore stays `searching` for its whole window even when
+zero providers matched or every offer was declined early; it is only closed at
+the cutoff. The sweep expires lapsed pending offers and closes searching
+bookings with no live offer as `expired` (one `system` event), but never closes a
+scheduled booking before its own cutoff. Its candidate query excludes future
+scheduled bookings (`scheduled_at > now + TTL`) entirely, in both branches, so
+a backlog of future jobs cannot fill the `limit` window and starve an immediate
+booking that is genuinely due; when each cutoff arrives the booking and its
+offers are handled in one pass. It is idempotent. The timer at
 `infra/systemd/clutchd-expire-offers.timer` is configured to run every minute,
 but it is a repository asset: it is not deployed or observed running, it only
 takes effect once deployed and enabled (enabling `clutchd.target` starts the

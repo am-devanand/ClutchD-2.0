@@ -49,8 +49,12 @@ const TERMINAL = new Set(["completed", "cancelled", "expired"]);
 const CANCELLABLE = new Set(["searching", "assigned", "en_route"]);
 const POLL_MS = 15_000;
 
-function statusMessageKey(status: string):
+function statusMessageKey(
+  status: string,
+  isScheduled: boolean,
+):
   | "book.detail.searchingBody"
+  | "book.detail.searchingScheduledBody"
   | "book.detail.assigned"
   | "book.detail.enRoute"
   | "book.detail.inProgress"
@@ -60,7 +64,12 @@ function statusMessageKey(status: string):
   | null {
   switch (status) {
     case "searching":
-      return "book.detail.searchingBody";
+      // A scheduled booking may sit in ``searching`` for hours (or days) until
+      // its acceptance cutoff; saying "we are sending your request" would be
+      // wrong, and no provider has accepted yet.
+      return isScheduled
+        ? "book.detail.searchingScheduledBody"
+        : "book.detail.searchingBody";
     case "assigned":
       return "book.detail.assigned";
     case "en_route":
@@ -189,7 +198,9 @@ export default function BookingDetailScreen() {
   const issue = getIssueTag(data.issue_tag);
   const service = getService(data.service_id);
   const title = labelFor(issue, locale) || labelFor(service, locale) || t("book.title");
-  const mapKey = statusMessageKey(data.status);
+  const isScheduledSearch =
+    data.status === "searching" && Boolean(data.scheduled_at);
+  const mapKey = statusMessageKey(data.status, isScheduledSearch);
   const canCancel = CANCELLABLE.has(data.status) && !cancelAction.loading;
 
   function openCancelPicker() {
@@ -232,7 +243,11 @@ export default function BookingDetailScreen() {
         <Card style={styles.section}>
           <AppText variant="heading">
             {data.status === "searching"
-              ? t("book.detail.searching")
+              ? t(
+                  isScheduledSearch
+                    ? "book.detail.searchingScheduled"
+                    : "book.detail.searching",
+                )
               : bookingStatusLabel(data.status, locale)}
           </AppText>
           <AppText variant="body" tone="inkSoft">

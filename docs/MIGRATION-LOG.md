@@ -1134,6 +1134,87 @@ Xcode.
 
 ---
 
+## 2026-12-08 — Scheduling and dispatch reliability (PR #8)
+
+### Changed
+
+- `app/domain/scheduling.py`: new pure `dispatch_window_open(...)` returns
+  `True` for an immediate booking and `not acceptance_window_closed(...)` for a
+  scheduled one. Re-dispatch uses it so the cutoff rule cannot drift from the
+  expiry rule.
+- `app/services/bookings.py`
+  - New `redispatch_offers(db, booking_id, *, user_id, is_admin)` locks the
+    booking row first (same order as accept, cancel and the sweep), re-reads the
+    status, checks owner/admin, and rejects a scheduled booking at or after
+    `scheduled_at - TTL` with `409 booking_window_closed`. It delegates to
+    `dispatch_offers` only after those checks, so it cannot create offers for a
+    closed booking or an already-closed acceptance window.
+  - `expire_stale_offers` computes `cutoff = now + TTL` once and adds
+    `scheduled_at IS NULL OR scheduled_at <= cutoff` to both candidate
+    branches. Future scheduled bookings are excluded from the `limit` window
+    entirely rather than skipped inside the loop, so they cannot starve a due
+    immediate booking. Their offers are hidden by `expires_at` until the cutoff,
+    when the booking and its offers expire in one pass.
+  - A scheduled booking with zero matches or all offers declined early stays
+    `searching` until the cutoff; no automatic repeated dispatch is introduced.
+- `app/api/v1/bookings.py`: the redispatch route now delegates to
+  `redispatch_offers` instead of doing an unlocked read/authorize/dispatch.
+- Customer app: `searching` on a scheduled booking renders dedicated EN/TA copy
+  (`book.detail.searchingScheduled[Body]`) that says no provider has accepted
+  yet and the request is open until just before the slot, instead of implying a
+  provider accepted or that the request is being sent right now. The web booking
+  detail, still an active customer-facing route (linked from dashboard, history,
+  schedule and after booking), shows the same explanation in its customer
+  actions card via `booking.searchingScheduled` in EN/TA.
+- Web: `booking_window_closed` is mapped in `ERROR_KEYS` with EN/TA strings.
+  Mobile customer locales also carry `errors.booking_window_closed`.
+- Tests:
+  - `tests/test_booking_scheduling.py`: zero-match and all-declined bookings
+    stay open before the cutoff and expire at it; future scheduled bookings are
+    excluded from the candidate window (including the legacy lapsed-offer case);
+    a batch of future bookings cannot starve a due immediate booking with
+    `limit=1`; redispatch before cutoff reaches a newly available provider,
+    after cutoff returns `409 booking_window_closed` without creating offers,
+    non-owners get `404`, and immediate redispatch keeps its TTL.
+  - `tests/test_booking_offers_postgres_concurrency.py`: redispatch-vs-accept,
+    redispatch-vs-cancel and redispatch-vs-sweep run on real PostgreSQL sessions
+    under row locks; a repeated-sweep test proves future bookings are untouched
+    and the second sweep is a no-op.
+- No migration: `ix_bookings_status` and `ix_booking_offers_booking_id` already
+  serve the filtered candidate branches; the cutoff is a comparison in the same
+  row filter, and the support query is a per-candidate `EXISTS`. A composite
+  index was not justified for the current data volume.
+
+### Why
+
+PR #7's scheduled acceptance window was correct for normal offers, but two
+edges remained. A future booking whose offers lapsed could consume the sweep's
+limited candidate slots ordered by `created_at`, delaying genuinely expired
+immediate bookings. And re-dispatch had no booking-row lock and no cutoff check,
+so it could race accept/cancel/expiry and insert offers that were already
+invisible. The product rule is also now explicit: a scheduled booking stays
+`searching` for its whole window, including zero-match and all-declined cases,
+and only expires at `scheduled_at - TTL`.
+
+### Verified (local, this tree)
+
+| Command | Result |
+| --- | --- |
+| `ruff check app tests` | pass |
+| `pytest -q` (SQLite, fake payments) | **201 passed, 91 skipped** |
+| `tests/test_booking_scheduling.py` | **15 passed** |
+| `tests/test_booking_offers_postgres_concurrency.py` | **10 collected, 10 skipped** locally (`TEST_POSTGRES_URL` unset); run in CI with `REQUIRE_POSTGRES=1` |
+
+### Open
+
+- The PostgreSQL row-locking and concurrency tests for redispatch and the sweep
+  run only in CI's `postgres-concurrency` job; this host has no
+  PostgreSQL/PostGIS.
+- Native Android/iOS builds still run only in CI.
+- No customer push/email notification is sent when a scheduled booking expires.
+
+---
+
 
 
 
