@@ -155,6 +155,152 @@ async def test_scheduled_offer_is_visible_and_actionable_before_the_cutoff(
     assert accepted_at == as_utc(scheduled_at)
 
 
+# ── accept enforces the booking cutoff, not just the offer expiry ─────────
+
+
+async def _set_offer_expiry(db_session, booking_id: str, expires_at: datetime) -> None:
+    await db_session.execute(
+        BookingOffer.__table__.update()
+        .where(BookingOffer.booking_id == UUID(booking_id))
+        .values(expires_at=expires_at)
+    )
+    await db_session.commit()
+
+
+async def _accept(client, provider_token: str, offer_id):
+    return await client.post(
+        f"/api/v1/offers/{offer_id}/accept",
+        headers=auth_header(provider_token),
+    )
+
+
+@pytest.mark.asyncio
+async def test_immediate_acceptance_is_unchanged_by_the_booking_cutoff_check(
+    app_client, db_session
+) -> None:
+    """An immediate booking has no slot, so only its offer window applies."""
+    token, vehicle, provider = await _seed(app_client, db_session, "accept-now@example.com")
+    booking = await create_booking(app_client, token, vehicle["id"])
+    offer = await _offer_for(db_session, booking["id"])
+
+    accepted = await _accept(app_client, provider["token"], offer.id)
+    assert accepted.status_code == 200, accepted.text
+    body = accepted.json()
+    assert body["status"] == "assigned"
+    assert body["provider_id"] == provider["id"]
+    assert body["scheduled_at"] is None
+    db_session.expire_all()
+    assert (await _offer_for(db_session, booking["id"])).status == "accepted"
+
+
+@pytest.mark.asyncio
+async def test_scheduled_acceptance_before_the_cutoff_succeeds(app_client, db_session) -> None:
+    token, vehicle, provider = await _seed(
+        app_client, db_session, "accept-before-cutoff@example.com"
+    )
+    scheduled_at = (utcnow() + timedelta(days=1)).replace(microsecond=0)
+    booking = await _create_scheduled(app_client, token, vehicle["id"], scheduled_at)
+    offer = await _offer_for(db_session, booking["id"])
+
+    accepted = await _accept(app_client, provider["token"], offer.id)
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["status"] == "assigned"
+    assert as_utc(datetime.fromisoformat(accepted.json()["scheduled_at"])) == as_utc(scheduled_at)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offset", [timedelta(0), timedelta(seconds=1)])
+async def test_scheduled_acceptance_at_or_after_the_cutoff_is_rejected(
+    app_client, db_session, monkeypatch, offset: timedelta
+) -> None:
+    token, vehicle, provider = await _seed(
+        app_client, db_session, f"accept-cutoff-{uuid4().hex[:8]}@example.com"
+    )
+    scheduled_at = (utcnow() + timedelta(days=1)).replace(microsecond=0)
+    booking = await _create_scheduled(app_client, token, vehicle["id"], scheduled_at)
+    offer = await _offer_for(db_session, booking["id"])
+    cutoff = scheduled_at - timedelta(minutes=_ttl_minutes())
+
+    # Keep the offer row itself live: this test isolates the booking-level
+    # cutoff, which the offer expiry alone would not enforce.
+    await _set_offer_expiry(db_session, booking["id"], scheduled_at)
+
+    monkeypatch.setattr(
+        "app.services.bookings.utcnow",
+        lambda: cutoff + offset,
+    )
+    rejected = await _accept(app_client, provider["token"], offer.id)
+
+    assert rejected.status_code == 409, rejected.text
+    assert rejected.json()["error"]["code"] == "booking_window_closed"
+    assert (await _detail(app_client, token, booking["id"]))["status"] == "searching"
+    db_session.expire_all()
+    assert (await _offer_for(db_session, booking["id"])).status == "pending"
+    assert (await _detail(app_client, token, booking["id"]))["provider_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_live_offer_past_the_booking_cutoff_is_rejected(
+    app_client, db_session, monkeypatch
+) -> None:
+    """An offer whose expiry is later than the current cutoff must not win."""
+    token, vehicle, provider = await _seed(
+        app_client, db_session, "accept-live-past-cutoff@example.com"
+    )
+    scheduled_at = (utcnow() + timedelta(days=1)).replace(microsecond=0)
+    booking = await _create_scheduled(app_client, token, vehicle["id"], scheduled_at)
+    offer = await _offer_for(db_session, booking["id"])
+    cutoff = scheduled_at - timedelta(minutes=_ttl_minutes())
+
+    # A malformed/manually extended offer can still be live at the cutoff.
+    await _set_offer_expiry(db_session, booking["id"], scheduled_at + timedelta(hours=1))
+
+    monkeypatch.setattr(
+        "app.services.bookings.utcnow",
+        lambda: cutoff + timedelta(minutes=1),
+    )
+    rejected = await _accept(app_client, provider["token"], offer.id)
+
+    assert rejected.status_code == 409, rejected.text
+    assert rejected.json()["error"]["code"] == "booking_window_closed"
+    assert (await _detail(app_client, token, booking["id"]))["status"] == "searching"
+    db_session.expire_all()
+    assert (await _offer_for(db_session, booking["id"])).status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_legacy_offer_from_a_shorter_ttl_cannot_bypass_the_current_cutoff(
+    app_client, db_session, monkeypatch
+) -> None:
+    """An offer written when OFFER_TTL_MINUTES was smaller expires too late.
+
+    The booking cutoff is derived from the current TTL, so a legacy offer whose
+    own expiry sits after that cutoff is still refused at acceptance time.
+    """
+    token, vehicle, provider = await _seed(app_client, db_session, "accept-legacy-ttl@example.com")
+    scheduled_at = (utcnow() + timedelta(days=1)).replace(microsecond=0)
+    booking = await _create_scheduled(app_client, token, vehicle["id"], scheduled_at)
+    offer = await _offer_for(db_session, booking["id"])
+    cutoff = scheduled_at - timedelta(minutes=_ttl_minutes())
+    legacy_ttl = max(1, _ttl_minutes() - 5)
+    legacy_expiry = scheduled_at - timedelta(minutes=legacy_ttl)
+    assert legacy_expiry > cutoff
+
+    await _set_offer_expiry(db_session, booking["id"], legacy_expiry)
+
+    monkeypatch.setattr(
+        "app.services.bookings.utcnow",
+        lambda: cutoff + timedelta(seconds=1),
+    )
+    rejected = await _accept(app_client, provider["token"], offer.id)
+
+    assert rejected.status_code == 409, rejected.text
+    assert rejected.json()["error"]["code"] == "booking_window_closed"
+    assert (await _detail(app_client, token, booking["id"]))["status"] == "searching"
+    db_session.expire_all()
+    assert (await _offer_for(db_session, booking["id"])).status == "pending"
+
+
 @pytest.mark.asyncio
 async def test_sweep_waits_for_the_scheduled_acceptance_window(
     app_client, db_session, monkeypatch

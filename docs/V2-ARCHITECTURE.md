@@ -311,7 +311,11 @@ be invisible or expired. Immediate bookings keep the previous behaviour.
 
 Expiry is enforced on read (`/offers/mine` filters lapsed offers and
 non-searching bookings; accept rejects a lapsed offer with `409 offer_expired`)
-and persisted by the `app/jobs/expire_offers.py` sweep. The offer TTL is the
+and persisted by the `app/jobs/expire_offers.py` sweep. Accept also recomputes
+the scheduled cutoff from the current TTL after locking the booking, so a live
+offer written under an older, shorter TTL is rejected with
+`409 booking_window_closed` at or after `scheduled_at − TTL` instead of
+bypassing the current window; immediate bookings keep their offer-only rule. The offer TTL is the
 acceptance window: an immediate booking expires at `created_at + TTL`, while a
 scheduled booking expires at `scheduled_at − TTL` and needs `2 × TTL` of notice.
 A scheduled booking therefore stays `searching` for its whole window even when

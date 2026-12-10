@@ -457,6 +457,22 @@ async def accept_offer(
         await db.flush()
         raise ApiError("offer_expired", "This offer has expired", status_code=409)
 
+    # The offer row is not the only deadline. A scheduled booking's acceptance
+    # cutoff is derived from the *current* OFFER_TTL_MINUTES, so an offer written
+    # under an older/shorter TTL (or otherwise left live past the cutoff) must
+    # not bypass it. Immediate bookings keep their offer-only window.
+    scheduled_at = as_utc(booking.scheduled_at)
+    if scheduled_at is not None and scheduling.acceptance_window_closed(
+        scheduled_at,
+        now=utcnow(),
+        offer_ttl_minutes=get_settings().offer_ttl_minutes,
+    ):
+        raise ApiError(
+            "booking_window_closed",
+            "The acceptance window for this scheduled booking has closed",
+            status_code=409,
+        )
+
     booking_state.assert_transition(booking.status, "assigned", "system")
     now = utcnow()
 

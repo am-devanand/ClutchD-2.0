@@ -29,6 +29,7 @@ import pytest_asyncio
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.core.config import get_settings
 from app.core.errors import ApiError
 from app.db.base import as_utc, utcnow
 from app.domain import scheduling
@@ -847,3 +848,147 @@ async def test_repeated_scheduled_sweeps_exclude_future_and_are_idempotent(
 
     assert (await _booking(factory, future_id)).status == "searching"
     assert (await _booking(factory, due_id)).status == "expired"
+
+
+# ── a live offer cannot bypass the scheduled booking cutoff ───────────────
+
+
+async def _seed_scheduled_live_offers(
+    factory, *, scheduled_at: datetime, offer_expires_at: datetime
+) -> Seeded:
+    """A scheduled booking with two pending offers that outlive its cutoff."""
+    async with factory() as session:
+        customer = User(
+            email=f"cutoff-customer-{uuid.uuid4().hex[:10]}@example.com",
+            full_name="Cutoff Customer",
+            password_hash="x",
+        )
+        session.add(customer)
+        await session.flush()
+        vehicle = Vehicle(
+            owner_user_id=customer.id,
+            make="Honda",
+            model="City",
+            plate_normalized=uuid.uuid4().hex[:10],
+        )
+        session.add(vehicle)
+        await session.flush()
+        booking = Booking(
+            customer_id=customer.id,
+            vehicle_id=vehicle.id,
+            status="searching",
+            issue_tag="flat_tire",
+            description="Front left tyre is flat",
+            address="RS Puram, Coimbatore",
+            location_lat=11.0168,
+            location_lon=76.9558,
+            currency="INR",
+            scheduled_at=scheduled_at,
+        )
+        session.add(booking)
+        await session.flush()
+
+        offers: dict[str, uuid.UUID] = {}
+        providers: dict[str, uuid.UUID] = {}
+        owners: dict[str, uuid.UUID] = {}
+        for label in ("a", "b"):
+            owner = User(
+                email=f"cutoff-provider-{label}-{uuid.uuid4().hex[:10]}@example.com",
+                full_name=f"Cutoff Provider {label.upper()}",
+                password_hash="x",
+            )
+            session.add(owner)
+            await session.flush()
+            provider = Provider(
+                owner_user_id=owner.id,
+                kind="mechanic",
+                display_name=f"Cutoff Provider {label.upper()}",
+                status="verified",
+                verified=True,
+                available=True,
+                base_lat=11.02,
+                base_lon=76.96,
+            )
+            session.add(provider)
+            await session.flush()
+            offer = BookingOffer(
+                booking_id=booking.id,
+                provider_id=provider.id,
+                status="pending",
+                expires_at=offer_expires_at,
+            )
+            session.add(offer)
+            await session.flush()
+            offers[label] = offer.id
+            providers[label] = provider.id
+            owners[label] = owner.id
+
+        await session.commit()
+        return Seeded(
+            customer_id=customer.id,
+            booking_id=booking.id,
+            offer_ids=offers,
+            provider_ids=providers,
+            owner_ids=owners,
+        )
+
+
+async def test_live_offers_past_the_scheduled_cutoff_are_rejected(factory) -> None:
+    """The booking-level cutoff wins even when the offer row is still live.
+
+    ``scheduled_at`` is written with a non-UTC offset so PostgreSQL stores and
+    returns the exact instant, and the offers expire a day later. Two providers
+    race to accept under ``FOR UPDATE``; both must be refused by the cutoff,
+    never by the offer expiry, and neither may assign the booking.
+    """
+    ist = timezone(timedelta(hours=5, minutes=30))
+    scheduled_at = (utcnow() - timedelta(minutes=5)).astimezone(ist)
+    offer_expires_at = utcnow() + timedelta(days=1)
+    seeded = await _seed_scheduled_live_offers(
+        factory,
+        scheduled_at=scheduled_at,
+        offer_expires_at=offer_expires_at,
+    )
+
+    stored = await _booking(factory, seeded.booking_id)
+    assert stored is not None
+    assert stored.scheduled_at.tzinfo is not None
+    assert as_utc(stored.scheduled_at) == scheduled_at.astimezone(UTC)
+    # The offer is live while the booking's acceptance window is already shut.
+    assert offer_expires_at > utcnow()
+    assert scheduling.acceptance_window_closed(
+        as_utc(stored.scheduled_at),
+        now=utcnow(),
+        offer_ttl_minutes=get_settings().offer_ttl_minutes,
+    )
+
+    barrier = asyncio.Barrier(2)
+
+    async def attempt(label: str) -> str:
+        async with factory() as session, session.begin():
+            await barrier.wait()
+            try:
+                await accept_offer(
+                    session,
+                    seeded.offer_ids[label],
+                    types.SimpleNamespace(id=seeded.owner_ids[label]),
+                )
+                return "accepted"
+            except ApiError as exc:
+                return exc.code
+
+    outcomes = await asyncio.wait_for(
+        asyncio.gather(attempt("a"), attempt("b")), timeout=15
+    )
+
+    assert outcomes == ["booking_window_closed", "booking_window_closed"], outcomes
+
+    booking = await _booking(factory, seeded.booking_id)
+    assert booking.status == "searching"
+    assert booking.provider_id is None
+    assert (
+        await _count(
+            factory, BookingOffer, booking_id=seeded.booking_id, status="pending"
+        )
+        == 2
+    )

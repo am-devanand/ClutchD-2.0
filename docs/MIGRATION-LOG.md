@@ -1215,6 +1215,56 @@ and only expires at `scheduled_at - TTL`.
 
 ---
 
+## 2026-12-10 — Accept enforces the scheduled booking cutoff (PR #8 follow-up)
+
+### Changed
+
+- `app/services/bookings.py`: `accept_offer` now re-derives the booking-level
+  acceptance cutoff with `scheduling.acceptance_window_closed(...)` and the
+  current `OFFER_TTL_MINUTES`, after the booking lock, the offer re-read, the
+  status checks and the existing offer-expiry check. A scheduled booking at or
+  after `scheduled_at − TTL` is rejected with `409 booking_window_closed` even
+  when its offer row is still live. Immediate bookings (`scheduled_at` absent)
+  keep the offer-only window. The check runs before `assert_transition` and any
+  writes, so the booking-first/offer-second lock order, conditional updates and
+  transaction boundaries are unchanged.
+- `tests/test_booking_scheduling.py`: immediate acceptance still succeeds;
+  scheduled acceptance before the cutoff succeeds; acceptance exactly at and
+  after the cutoff is rejected; an offer expiring later than the cutoff is
+  rejected; and a legacy offer written under a shorter TTL cannot bypass the
+  current cutoff.
+- `tests/test_booking_offers_postgres_concurrency.py`: two providers race to
+  accept live offers on a scheduled booking whose cutoff has passed. Both are
+  refused with `booking_window_closed` under real row locks and a
+  `timestamptz` round-trip from a non-UTC offset, and the booking stays
+  `searching` with both offers pending.
+- `docs/V2-API-PLAN.md` and `docs/V2-ARCHITECTURE.md`: document that the
+  booking-level cutoff is enforced independently of `BookingOffer.expires_at`.
+
+### Why
+
+Freebuff F-1: offer-only expiry let an offer written under an older, shorter
+TTL remain live past the booking's current cutoff, so a provider could accept
+after the configured acceptance window had closed.
+
+### Verified (local, this tree)
+
+| Command | Result |
+| --- | --- |
+| `ruff check app tests` | pass |
+| `pytest -q` (SQLite, fake payments) | **207 passed, 92 skipped** |
+| `pytest tests/test_booking_scheduling.py` | **21 passed** |
+| `pytest tests/test_booking_flow.py tests/test_booking_wizard.py tests/test_booking_scheduling.py tests/test_scheduling.py` | **56 passed** |
+| `pytest tests/test_booking_offers_postgres_concurrency.py --collect-only` | **11 collected**; run in CI with `REQUIRE_POSTGRES=1` |
+
+### Open
+
+- The PostgreSQL concurrency evidence runs in CI's `postgres-concurrency` job;
+  this host has no PostgreSQL/PostGIS.
+- Full-suite and CI results are recorded on PR #8.
+
+---
+
 
 
 

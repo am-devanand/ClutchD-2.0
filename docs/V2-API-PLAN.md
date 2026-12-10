@@ -253,7 +253,13 @@ but the cutoff differs:
 
 Expiry is enforced on read: `/offers/mine` hides lapsed offers and offers on
 non-`searching` bookings, and accept rejects a lapsed offer with
-`409 offer_expired`. A sweep then persists the change:
+`409 offer_expired`. Acceptance also derives the booking-level cutoff from the
+*current* `OFFER_TTL_MINUTES` and rejects a scheduled booking at or after
+`scheduled_at − TTL` with `409 booking_window_closed`, even when its offer row
+is still live. A legacy offer written under a shorter TTL (and therefore
+expiring later than the current cutoff) can no longer bypass the window.
+Immediate bookings (`scheduled_at` absent) keep the offer-only behaviour. A
+sweep then persists the change:
 
 - `python -m app.jobs.expire_offers` opens its own session, expires lapsed
   pending offers, moves searching bookings with no remaining live offer to
