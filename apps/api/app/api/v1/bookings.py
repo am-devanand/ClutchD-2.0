@@ -377,15 +377,11 @@ async def decline_offer(
 async def redispatch(
     booking_id: UUID, auth: AuthDep, db: SessionDep
 ) -> list[BookingOffer]:
-    booking = await _load_booking(db, booking_id)
-    if "admin" not in auth.roles and str(booking.customer_id) != str(auth.user_id):
-        raise ApiError("not_found", "Booking not found", status_code=404)
-    if booking.status != "searching":
-        raise ApiError(
-            "invalid_status",
-            "Only searching bookings can be re-dispatched",
-            status_code=409,
-        )
-    offers = await booking_service.dispatch_offers(db, booking)
+    offers = await booking_service.redispatch_offers(
+        db,
+        booking_id,
+        user_id=auth.user_id,
+        is_admin="admin" in auth.roles,
+    )
     await db.commit()
     return offers

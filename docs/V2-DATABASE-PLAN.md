@@ -298,6 +298,14 @@ Beyond primary/foreign-key indexes:
   the naming convention cannot double the prefix.
 - Functional indexes are created only when the dialect is PostgreSQL; SQLite
   tests skip them, so no `geoalchemy2` types are imported by models.
+- The scheduled dispatch/expiry change (PR #8) adds no index. The sweep's
+  candidate filter uses the existing `ix_bookings_status` and
+  `ix_booking_offers_booking_id`; the added cutoff predicate
+  (`scheduled_at IS NULL OR scheduled_at <= now + TTL`) is a comparison on rows
+  already selected by status/offer existence, and the support query is a
+  per-candidate `EXISTS`. A composite `(status, scheduled_at)` index was
+  considered but not justified at the current data volume; re-evaluate if the
+  candidate scan becomes measurable.
 
 Search uses a bounding box/radius filter in SQL where possible and falls back
 to haversine in `domain/geo.py`; the pure Python path is what unit tests cover.

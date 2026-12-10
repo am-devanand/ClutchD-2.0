@@ -180,7 +180,7 @@ not public). `kind` must be one of the three provider kinds; `limit` 1–30.
 | GET | `/offers/mine` | provider | live offers only: `status = pending`, `expires_at > now` and the booking still `searching`; each with a non-identifying `booking` job summary |
 | POST | `/offers/{id}/accept` | provider | atomic accept under a booking-row lock; 409 if closed/expired/cancelled |
 | POST | `/offers/{id}/decline` | provider | 204; conditional on the offer still being `pending` (409 otherwise) |
-| POST | `/bookings/{id}/redispatch` | customer/admin | re-run dispatch while still `searching` |
+| POST | `/bookings/{id}/redispatch` | customer/admin | re-run dispatch while still `searching`; a scheduled booking is rejected after its cutoff with `409 booking_window_closed` |
 
 Request bodies never include prices, totals, provider assignment or
 authoritative status. `BookingStatusIn` carries only `status`, optional `note`
@@ -253,7 +253,13 @@ but the cutoff differs:
 
 Expiry is enforced on read: `/offers/mine` hides lapsed offers and offers on
 non-`searching` bookings, and accept rejects a lapsed offer with
-`409 offer_expired`. A sweep then persists the change:
+`409 offer_expired`. Acceptance also derives the booking-level cutoff from the
+*current* `OFFER_TTL_MINUTES` and rejects a scheduled booking at or after
+`scheduled_at − TTL` with `409 booking_window_closed`, even when its offer row
+is still live. A legacy offer written under a shorter TTL (and therefore
+expiring later than the current cutoff) can no longer bypass the window.
+Immediate bookings (`scheduled_at` absent) keep the offer-only behaviour. A
+sweep then persists the change:
 
 - `python -m app.jobs.expire_offers` opens its own session, expires lapsed
   pending offers, moves searching bookings with no remaining live offer to
@@ -262,6 +268,28 @@ non-`searching` bookings, and accept rejects a lapsed offer with
 - A scheduled booking is only closed once `scheduled_at − TTL <= now`, even if
   its offer rows are missing or were written with the shorter immediate TTL by
   an older build. The sweep cannot end a scheduled acceptance window early.
+- The sweep's candidate query excludes every booking whose cutoff is still in
+  the future (`scheduled_at > now + TTL`), for both the "searching with no live
+  offer" and "lapsed pending offer" branches. A backlog of future scheduled
+  bookings therefore cannot occupy the `limit` window and starve an immediate
+  booking that is genuinely ready to expire. Their offers are already hidden by
+  `expires_at`; when the cutoff arrives the booking and its offers are expired
+  in one pass. Future scheduled rows are not merely skipped inside the loop,
+  which would still let them consume candidate slots.
+- With the existing `ix_bookings_status` and `ix_booking_offers_booking_id`
+  indexes the two branches are served without a new composite index; the cutoff
+  predicate is a cheap comparison in the same row filter, and the support query
+  is a per-candidate `EXISTS`. No migration was added for this change.
+- `POST /bookings/{id}/redispatch` takes the booking row lock first, matching
+  accept, cancel and the sweep, then re-reads the status. It cannot create
+  offers for a booking that was assigned, cancelled or expired while the
+  request waited. For a scheduled booking it also rejects a call at or after
+  `scheduled_at − TTL` with `409 booking_window_closed`, so re-dispatch never
+  inserts an offer that is already invisible/expired. Immediate bookings keep
+  their existing `searching` behaviour.
+- A scheduled booking is not expired merely because its initial offers were all
+  declined early: it stays `searching` until the cutoff, when the sweep closes
+  it. There is no automatic repeated-dispatch round in this milestone.
 - `infra/systemd/clutchd-expire-offers.timer` is **configured in the repository,
   not deployed or observed running**. Once deployed it must be enabled (for
   example `systemctl enable --now clutchd.target`, which `Wants` the timer, or

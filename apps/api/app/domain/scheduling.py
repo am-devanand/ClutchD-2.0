@@ -79,3 +79,23 @@ def acceptance_window_closed(
     if scheduled_at is None:
         return True
     return _utc(scheduled_at) - acceptance_window(offer_ttl_minutes) <= _utc(now)
+
+
+def dispatch_window_open(
+    scheduled_at: datetime | None,
+    *,
+    now: datetime,
+    offer_ttl_minutes: int,
+) -> bool:
+    """Whether a still-searching booking may be dispatched to providers.
+
+    Immediate bookings can be re-dispatched while they are searching; their
+    offers, not the slot, govern expiry. A scheduled booking may be dispatched
+    only before its cutoff, so a re-dispatch cannot create offers that already
+    start out expired.
+    """
+    if scheduled_at is None:
+        return True
+    return not acceptance_window_closed(
+        scheduled_at, now=now, offer_ttl_minutes=offer_ttl_minutes
+    )

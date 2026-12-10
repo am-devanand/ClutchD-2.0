@@ -351,6 +351,8 @@ export const en = {
   "booking.invoice.sent": "Invoice sent to the customer.",
   "booking.redispatch": "Send request again",
   "booking.redispatch.sent": "Request sent to nearby providers again.",
+  "booking.searchingScheduled":
+    "No provider has accepted yet. We keep looking until just before your scheduled time; if none accepts by then, the request expires.",
   "booking.error.invoiceAmount": "Enter the labour and parts amount in rupees.",
   "booking.review": "Rate this service",
   "booking.reviewPlaceholder": "How did it go?",
@@ -668,6 +670,8 @@ export const en = {
     "That location is outside our current Coimbatore service area.",
   "error.scheduled_too_soon":
     "That time is too soon. Choose a later time so a provider has time to accept.",
+  "error.booking_window_closed":
+    "The acceptance window for this scheduled booking has closed, so it can no longer be sent to providers.",
   "error.already_reviewed": "This booking has already been reviewed.",
   "error.kyc_required": "Approve at least one KYC identifier before verifying this provider.",
   "error.booking_not_payable":

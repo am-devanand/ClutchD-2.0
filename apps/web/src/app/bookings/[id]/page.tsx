@@ -1051,6 +1051,11 @@ function BookingDetail() {
             <Card className="p-5">
               <h2 className="text-lg">{t("booking.actions")}</h2>
               <div className="mt-3 space-y-2">
+                {booking.status === "searching" && booking.scheduled_at && (
+                  <p className="rounded-xl border border-line bg-paper px-3 py-2 text-xs leading-relaxed text-ink-soft">
+                    {t("booking.searchingScheduled")}
+                  </p>
+                )}
                 {booking.status === "searching" && (
                   <Button variant="secondary" className="w-full" onClick={redispatch} loading={busy === "redispatch"}>
                     {t("booking.redispatch")}

@@ -219,6 +219,9 @@ export const en = {
   "book.detail.searching": "Finding a provider",
   "book.detail.searchingBody":
     "We are sending your request to nearby providers. Pull down to refresh.",
+  "book.detail.searchingScheduled": "Scheduled · finding a provider",
+  "book.detail.searchingScheduledBody":
+    "No provider has accepted yet. We keep looking until just before your scheduled time; if none accepts by then, the request expires.",
   "book.detail.assigned": "A provider accepted your request.",
   "book.detail.enRoute": "Your provider is on the way.",
   "book.detail.inProgress": "Work is in progress.",
@@ -270,6 +273,8 @@ export const en = {
   "errors.forbidden": "You do not have access to this action.",
   "errors.not_found": "We could not find what you were looking for.",
   "errors.invalid_status": "This action is not available right now.",
+  "errors.booking_window_closed":
+    "The acceptance window for this scheduled booking has closed.",
   "errors.malformed": "The server sent an unexpected response.",
   "errors.storage": "Secure storage is unavailable on this device.",
   "errors.missing_api_url": "The app is missing its API configuration.",

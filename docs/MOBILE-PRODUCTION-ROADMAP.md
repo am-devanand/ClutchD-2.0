@@ -148,6 +148,11 @@ part-time. Weeks are indicative; exit criteria are the contract.
 - Booking detail shows provider identity, scheduled time, integer-paise
   breakdown and events timeline. It polls only while the screen is focused and
   the booking is non-terminal, so a backgrounded tab stops fetching.
+- A scheduled booking in `searching` gets its own EN/TA copy: it states that no
+  provider has accepted yet and the request stays open until just before the
+  slot, so the customer does not read `searching` as an assignment. It expires
+  at `scheduled_at - OFFER_TTL_MINUTES`, including when no provider matched or
+  every offer was declined.
 - Cancellation opens an inline reason picker (the six canonical
   `cancellation_reasons`, localized) and sends the chosen reason to the API. A
   booking that has not been quoted hides its total instead of showing ₹0.

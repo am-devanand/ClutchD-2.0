@@ -165,6 +165,7 @@ const ERROR_KEYS: Record<string, import("@/locales/en").TranslationKey> = {
   unknown_service: "error.unknown_service",
   out_of_area: "error.out_of_area",
   scheduled_too_soon: "error.scheduled_too_soon",
+  booking_window_closed: "error.booking_window_closed",
   already_reviewed: "error.already_reviewed",
   kyc_required: "error.kyc_required",
   booking_not_payable: "error.booking_not_payable",

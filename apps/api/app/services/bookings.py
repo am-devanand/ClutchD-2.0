@@ -306,6 +306,55 @@ async def dispatch_offers(db: AsyncSession, booking: Booking) -> list[BookingOff
     return offers
 
 
+async def redispatch_offers(
+    db: AsyncSession,
+    booking_id,
+    *,
+    user_id,
+    is_admin: bool,
+) -> list[BookingOffer]:
+    """Offer a still-searching booking to providers again, under its row lock.
+
+    The booking row is locked first, matching ``accept_offer``, ``cancel_booking``
+    and ``expire_stale_offers``. That makes redispatch mutually exclusive with
+    those paths: if a provider accepted or the booking was cancelled/expired
+    while this request waited, the re-read status rejects it instead of creating
+    offers for a closed job.
+
+    A scheduled booking may be re-dispatched only before its acceptance cutoff
+    (``scheduled_at - TTL``). Otherwise the new offers would be born expired.
+    """
+    booking = (
+        await db.execute(
+            select(Booking)
+            .where(Booking.id == booking_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if booking is None:
+        raise ApiError("not_found", "Booking not found", status_code=404)
+    if not is_admin and str(booking.customer_id) != str(user_id):
+        raise ApiError("not_found", "Booking not found", status_code=404)
+    if booking.status != "searching":
+        raise ApiError(
+            "invalid_status",
+            "Only searching bookings can be re-dispatched",
+            status_code=409,
+        )
+    if not scheduling.dispatch_window_open(
+        as_utc(booking.scheduled_at),
+        now=utcnow(),
+        offer_ttl_minutes=get_settings().offer_ttl_minutes,
+    ):
+        raise ApiError(
+            "booking_window_closed",
+            "The acceptance window for this scheduled booking has closed",
+            status_code=409,
+        )
+    return await dispatch_offers(db, booking)
+
+
 async def provider_for_user(
     db: AsyncSession, provider_id, user_id
 ) -> Provider:
@@ -407,6 +456,22 @@ async def accept_offer(
         )
         await db.flush()
         raise ApiError("offer_expired", "This offer has expired", status_code=409)
+
+    # The offer row is not the only deadline. A scheduled booking's acceptance
+    # cutoff is derived from the *current* OFFER_TTL_MINUTES, so an offer written
+    # under an older/shorter TTL (or otherwise left live past the cutoff) must
+    # not bypass it. Immediate bookings keep their offer-only window.
+    scheduled_at = as_utc(booking.scheduled_at)
+    if scheduled_at is not None and scheduling.acceptance_window_closed(
+        scheduled_at,
+        now=utcnow(),
+        offer_ttl_minutes=get_settings().offer_ttl_minutes,
+    ):
+        raise ApiError(
+            "booking_window_closed",
+            "The acceptance window for this scheduled booking has closed",
+            status_code=409,
+        )
 
     booking_state.assert_transition(booking.status, "assigned", "system")
     now = utcnow()
@@ -639,6 +704,17 @@ async def expire_stale_offers(
     each is locked and handled one at a time.
     """
     now = utcnow()
+    settings = get_settings()
+    # A scheduled booking stays searching until its own cutoff. Excluding a
+    # future cutoff here keeps it out of the limited candidate window, so a
+    # backlog of future bookings cannot starve an immediate booking that is
+    # genuinely ready to expire. ``scheduled_at - TTL <= now`` is the same test
+    # as ``scheduled_at <= now + TTL`` without a database-specific interval.
+    cutoff = now + scheduling.acceptance_window(settings.offer_ttl_minutes)
+    cutoff_reached = or_(
+        Booking.scheduled_at.is_(None),
+        Booking.scheduled_at <= cutoff,
+    )
 
     live_offer = exists(
         select(BookingOffer.id).where(
@@ -660,11 +736,19 @@ async def expire_stale_offers(
                 select(Booking.id)
                 .where(
                     or_(
-                        # A searching booking with no live offer must be closed.
-                        and_(Booking.status == "searching", ~live_offer),
+                        # A searching booking with no live offer must be closed,
+                        # but only once its own acceptance window has closed.
+                        and_(
+                            Booking.status == "searching",
+                            ~live_offer,
+                            cutoff_reached,
+                        ),
                         # Any booking carrying a lapsed pending offer needs the
                         # offer expired, even if the booking itself is settled.
-                        lapsed_offer,
+                        # Future scheduled bookings are left alone entirely: their
+                        # offers are already hidden by ``expires_at`` and are
+                        # expired at the cutoff in one pass.
+                        and_(lapsed_offer, cutoff_reached),
                     )
                 )
                 .order_by(Booking.created_at.asc())

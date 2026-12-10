@@ -225,6 +225,9 @@ export const ta: Record<keyof CustomerDictionary, string> = {
   "book.detail.searching": "வழங்குநரைத் தேடுகிறது",
   "book.detail.searchingBody":
     "அருகிலுள்ள வழங்குநர்களுக்கு உங்கள் கோரிக்கையை அனுப்புகிறோம். புதுப்பிக்க கீழே இழுக்கவும்.",
+  "book.detail.searchingScheduled": "திட்டமிடப்பட்டது · வழங்குநரைத் தேடுகிறது",
+  "book.detail.searchingScheduledBody":
+    "இன்னும் எந்த வழங்குநரும் ஏற்கவில்லை. உங்கள் திட்டமிட்ட நேரத்திற்கு சற்று முன் வரை வழங்குநரைத் தேடிக்கொண்டே இருப்போம்; அதற்குள் யாரும் ஏற்காவிட்டால் கோரிக்கை காலாவதியாகும்.",
   "book.detail.assigned": "ஒரு வழங்குநர் உங்கள் கோரிக்கையை ஏற்றுக்கொண்டார்.",
   "book.detail.enRoute": "உங்கள் வழங்குநர் வந்துகொண்டிருக்கிறார்.",
   "book.detail.inProgress": "வேலை நடைபெறுகிறது.",
@@ -282,6 +285,8 @@ export const ta: Record<keyof CustomerDictionary, string> = {
   "errors.forbidden": "இந்த செயலுக்கு உங்களுக்கு அனுமதி இல்லை.",
   "errors.not_found": "நீங்கள் தேடியதைக் கண்டுபிடிக்க முடியவில்லை.",
   "errors.invalid_status": "இந்த செயல் இப்போது கிடைக்கவில்லை.",
+  "errors.booking_window_closed":
+    "இந்தத் திட்டமிடப்பட்ட பதிவின் ஏற்புக் காலம் முடிந்துவிட்டது.",
   "errors.malformed": "சேவையகம் எதிர்பாராத பதிலை அனுப்பியது.",
   "errors.storage": "இந்த சாதனத்தில் பாதுகாப்பான சேமிப்பு கிடைக்கவில்லை.",
   "errors.missing_api_url": "செயலிக்கு API முகவரி அமைப்பு இல்லை.",
