@@ -1,5 +1,5 @@
 import type { Booking } from "@clutchd/contracts";
-import { rupeesToPaise } from "@clutchd/domain";
+import { formatInr, rupeesToPaise } from "@clutchd/domain";
 
 import type { ProviderDictionary } from "../locales/en.ts";
 
@@ -16,6 +16,18 @@ export type InvoiceErrorKey =
 export type ParsedInvoiceAmount =
   | { ok: true; servicePaise: number }
   | { ok: false; errorKey: InvoiceErrorKey };
+
+/**
+ * Format a server paise amount for the invoice without losing sub-rupee value.
+ *
+ * `formatPaise()` rounds to whole rupees, which is correct for estimate-style
+ * summaries but wrong for an invoice total such as 303378 paise (₹3,033.78).
+ * Whole-rupee amounts stay compact; only amounts with paise show two decimals.
+ * The value itself is never rescaled or recalculated.
+ */
+export function formatInvoicePaise(paise: number): string {
+  return formatInr(paise, { withPaise: paise % 100 !== 0 });
+}
 
 const WHOLE_RUPEES = /^\d+$/;
 
@@ -247,4 +259,19 @@ export function invoiceSubmitEnabled(
   submitting: boolean,
 ): boolean {
   return view.showInvoiceForm && !submitting && parseInvoiceRupees(input).ok;
+}
+
+/**
+ * Decide whether the editable form may render.
+ *
+ * The status-derived view alone is not enough: after reconciliation confirms
+ * finalization, the booking refetch can still fail and leave a stale
+ * `in_progress` snapshot. A quote or a confirmed-finalization snapshot must hide
+ * the form immediately so it never appears beside the success notice.
+ */
+export function invoiceFormVisible(
+  view: Pick<JobDetailView, "showInvoiceForm">,
+  state: { hasQuote: boolean; confirmedFinalized: boolean },
+): boolean {
+  return view.showInvoiceForm && !state.hasQuote && !state.confirmedFinalized;
 }

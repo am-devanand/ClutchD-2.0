@@ -8,6 +8,7 @@ import {
   createProvider,
   declineOffer,
   fetchBooking,
+  fetchBookingOrNull,
   fetchKyc,
   fetchMyProviders,
   fetchOffers,
@@ -117,6 +118,21 @@ describe("provider API client", () => {
     await fetchBooking(client, "b1");
     assert.equal(calls[0]!.method, "GET");
     assert.equal(calls[0]!.path, "/api/v1/bookings/b1");
+  });
+
+  it("does not request the collection route for a missing booking id", async () => {
+    const { client, calls } = fakeClient({});
+
+    assert.equal(await fetchBookingOrNull(client, undefined), null);
+    assert.equal(await fetchBookingOrNull(client, ""), null);
+    assert.equal(await fetchBookingOrNull(client, null), null);
+    assert.equal(calls.length, 0);
+
+    const result = { id: "b1" };
+    const detail = fakeClient(result);
+    assert.deepEqual(await fetchBookingOrNull(detail.client, "b1"), result);
+    assert.equal(detail.calls[0]!.method, "GET");
+    assert.equal(detail.calls[0]!.path, "/api/v1/bookings/b1");
   });
 
   it("finalizes with service_paise as the only money field", async () => {

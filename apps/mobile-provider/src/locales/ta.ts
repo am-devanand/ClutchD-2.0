@@ -148,6 +148,9 @@ export const ta: Record<keyof ProviderDictionary, string> = {
   "jobs.action.create_invoice": "விலைப்பட்டியல் உருவாக்கு",
   "jobs.action.view_invoice": "விலைப்பட்டியலைப் பார்",
   "jobs.action.view_job": "வேலையைப் பார்",
+  "jobs.a11y.openJob": "வேலை விவரங்களைத் திறக்கும்",
+  "jobs.a11y.status": "இந்த வேலையின் நிலையைப் புதுப்பிக்கும்",
+  "jobs.a11y.invoice": "இந்த வேலையின் விலைப்பட்டியலைத் திறக்கும்",
   "jobs.updated": "வேலை நிலை புதுப்பிக்கப்பட்டது.",
   "jobs.awaitingCustomer": "வாடிக்கையாளருக்காக காத்திருக்கிறது",
 

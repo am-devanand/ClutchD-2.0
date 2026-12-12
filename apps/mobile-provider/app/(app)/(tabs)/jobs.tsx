@@ -126,6 +126,7 @@ export default function JobsScreen() {
                     key={booking.id}
                     booking={booking}
                     actionLabel={action ? t(action.labelKey) : null}
+                    actionHint={action ? t(action.hintKey) : null}
                     onAction={action ? () => handleAction(booking) : null}
                     onPress={() => openJob(booking.id)}
                     note={noteKey ? t(noteKey) : null}

@@ -58,6 +58,8 @@ export type JobListActionKind = "status" | "open_invoice" | "open_job";
 export interface JobListAction {
   kind: JobListActionKind;
   labelKey: keyof ProviderDictionary & string;
+  /** Screen-reader hint describing what the action actually does. */
+  hintKey: keyof ProviderDictionary & string;
   /** Present only for a direct status mutation. */
   nextStatus?: ProviderActionStatus;
 }
@@ -77,19 +79,33 @@ export function jobListAction(
         kind: "status",
         nextStatus: "en_route",
         labelKey: "jobs.action.en_route",
+        hintKey: "jobs.a11y.status",
       };
     case "en_route":
       return {
         kind: "status",
         nextStatus: "in_progress",
         labelKey: "jobs.action.in_progress",
+        hintKey: "jobs.a11y.status",
       };
     case "in_progress":
       return booking.can_invoice === true
-        ? { kind: "open_invoice", labelKey: "jobs.action.create_invoice" }
-        : { kind: "open_job", labelKey: "jobs.action.view_job" };
+        ? {
+            kind: "open_invoice",
+            labelKey: "jobs.action.create_invoice",
+            hintKey: "jobs.a11y.invoice",
+          }
+        : {
+            kind: "open_job",
+            labelKey: "jobs.action.view_job",
+            hintKey: "jobs.a11y.openJob",
+          };
     case "payment_pending":
-      return { kind: "open_invoice", labelKey: "jobs.action.view_invoice" };
+      return {
+        kind: "open_invoice",
+        labelKey: "jobs.action.view_invoice",
+        hintKey: "jobs.a11y.invoice",
+      };
     default:
       return null;
   }

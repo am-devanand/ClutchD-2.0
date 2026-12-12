@@ -9,7 +9,6 @@ import { asMobileError } from "@clutchd/mobile-core/api";
 import {
   bookingReference,
   formatDate,
-  formatPaise,
   formatTime,
 } from "@clutchd/mobile-core/format";
 import { useApiResource, useAsyncAction } from "@clutchd/mobile-core/hooks";
@@ -35,7 +34,9 @@ import type { ProviderDictionary } from "../../../src/locales/en.ts";
 import { messageKeyFor, type MessageKey } from "../../../src/lib/errors.ts";
 import {
   canFinalizeInvoice,
+  formatInvoicePaise,
   hasInvoiceAmounts,
+  invoiceFormVisible,
   invoiceLines,
   invoiceSubmitEnabled,
   jobDetailView,
@@ -46,6 +47,7 @@ import {
 } from "../../../src/lib/invoice.ts";
 import {
   fetchBooking,
+  fetchBookingOrNull,
   finalizeInvoice,
   updateJobStatus,
 } from "../../../src/lib/providers-api.ts";
@@ -55,7 +57,7 @@ import { useSession } from "../../../src/providers/session-provider.tsx";
 type AdvanceStatus = "en_route" | "in_progress";
 
 type SubmitOutcome =
-  | { kind: "finalized"; quote: Quote | null }
+  | { kind: "finalized"; quote: Quote | null; booking: Booking | null }
   | { kind: "retry" }
   | { kind: "unavailable" }
   | { kind: "invalid"; errorKey: InvoiceErrorKey }
@@ -95,8 +97,8 @@ export default function JobDetailScreen() {
   const { t, locale } = useI18n();
   const router = useRouter();
 
-  const booking = useApiResource<Booking>(
-    (signal) => fetchBooking(api, bookingId ?? "", signal),
+  const booking = useApiResource<Booking | null>(
+    (signal) => fetchBookingOrNull(api, bookingId, signal),
     [bookingId],
   );
 
@@ -109,8 +111,11 @@ export default function JobDetailScreen() {
   );
 
   // The `QuoteOut` from `/finalize` is the freshest server invoice for this
-  // visit. Booking detail is the source of truth for later visits/restarts.
+  // visit. When only reconciliation confirms the write, the refetched booking
+  // is kept here so the form disappears even if a later refresh fails. Booking
+  // detail remains the source of truth for the next visit or app restart.
   const [quote, setQuote] = useState<Quote | null>(null);
+  const [confirmedBooking, setConfirmedBooking] = useState<Booking | null>(null);
   const [amount, setAmount] = useState("");
   const [submitErrorKey, setSubmitErrorKey] = useState<MessageKey | null>(null);
   const [noticeKey, setNoticeKey] = useState<MessageKey | null>(null);
@@ -137,7 +142,7 @@ export default function JobDetailScreen() {
         parsed.servicePaise,
         signal,
       );
-      return { kind: "finalized", quote: result };
+      return { kind: "finalized", quote: result, booking: null };
     } catch (cause) {
       const failure = asMobileError(cause);
       if (failure.kind === "aborted") return { kind: "aborted" };
@@ -153,7 +158,9 @@ export default function JobDetailScreen() {
         try {
           const fresh = await fetchBooking(api, bookingId, signal);
           const outcome = reconcileFinalizeOutcome(fresh);
-          if (outcome === "finalized") return { kind: "finalized", quote: null };
+          if (outcome === "finalized") {
+            return { kind: "finalized", quote: null, booking: fresh };
+          }
           if (outcome === "retry") return { kind: "retry" };
           return { kind: "unavailable" };
         } catch {
@@ -215,21 +222,36 @@ export default function JobDetailScreen() {
   }
 
   const view = jobDetailView(data);
+  // Reconciliation can confirm finalization before a refetch succeeds; prefer
+  // that server snapshot so the screen does not keep showing "in progress".
+  const effectiveStatus =
+    confirmedBooking?.status ?? (quote ? "payment_pending" : data.status);
   const issue = getIssueTag(data.issue_tag);
   const service = getService(data.service_id);
   const title =
     labelFor(service, locale) || labelFor(issue, locale) || t("jobs.title");
-  const bodyKey = statusBodyKey(data.status);
+  const bodyKey = statusBodyKey(effectiveStatus);
   const ownerCanInvoice = canFinalizeInvoice(data);
-  // Hide the form the moment the server returns a quote, even if the booking
-  // refetch has not flipped the status yet.
-  const showForm = view.showInvoiceForm && quote === null && ownerCanInvoice;
+  const confirmedFinalized = quote !== null || confirmedBooking !== null;
+  // Hide the form the moment finalization is confirmed, even if the following
+  // booking refetch fails and leaves a stale `in_progress` snapshot.
+  const showForm =
+    invoiceFormVisible(view, {
+      hasQuote: quote !== null,
+      confirmedFinalized,
+    }) && ownerCanInvoice;
+  const confirmedAmounts =
+    confirmedBooking && hasInvoiceAmounts(confirmedBooking)
+      ? confirmedBooking
+      : null;
   const invoiceSource: InvoiceAmounts | null =
-    quote ?? (hasInvoiceAmounts(data) ? data : null);
-  // A fresh quote is shown immediately; otherwise only statuses that describe a
-  // finalized invoice (payment_pending/completed) render the read-only card.
+    quote ?? confirmedAmounts ?? (hasInvoiceAmounts(data) ? data : null);
+  // A fresh quote or confirmed snapshot is shown immediately; otherwise only
+  // statuses that describe a finalized invoice render the read-only card.
   const showInvoice =
-    invoiceSource !== null && !showForm && (quote !== null || view.showInvoice);
+    invoiceSource !== null &&
+    !showForm &&
+    (confirmedFinalized || view.showInvoice);
   const submitEnabled = invoiceSubmitEnabled(view, amount, submit.loading);
   const nextStatus = view.nextStatus;
 
@@ -247,6 +269,7 @@ export default function JobDetailScreen() {
       switch (outcome.kind) {
         case "finalized":
           if (outcome.quote) setQuote(outcome.quote);
+          if (outcome.booking) setConfirmedBooking(outcome.booking);
           setAmount("");
           setNoticeKey("invoice.finalized");
           void refetchBooking();
@@ -291,8 +314,8 @@ export default function JobDetailScreen() {
           <AppText variant="title">{title}</AppText>
         </View>
         <Badge
-          label={bookingStatusLabel(data.status, locale)}
-          status={data.status}
+          label={bookingStatusLabel(effectiveStatus, locale)}
+          status={effectiveStatus}
         />
       </View>
 
@@ -365,9 +388,6 @@ export default function JobDetailScreen() {
       {showForm ? (
         <Card style={styles.section}>
           <AppText variant="heading">{t("invoice.createTitle")}</AppText>
-          <AppText variant="caption" tone="inkSoft">
-            {t("invoice.amountHint")}
-          </AppText>
           <TextField
             label={t("invoice.amountLabel")}
             placeholder={t("invoice.amountPlaceholder")}
@@ -421,7 +441,7 @@ export default function JobDetailScreen() {
       {showInvoice && invoiceSource ? (
         <Card style={styles.section}>
           <AppText variant="heading">{t("invoice.title")}</AppText>
-          {data.status === "payment_pending" ? (
+          {effectiveStatus === "payment_pending" ? (
             <AppText variant="bodyStrong" tone="warn">
               {t("invoice.awaitingPayment")}
             </AppText>
@@ -444,7 +464,7 @@ export default function JobDetailScreen() {
                   variant={line.emphasized ? "bodyStrong" : "body"}
                   style={styles.rowValue}
                 >
-                  {formatPaise(line.amountPaise)}
+                  {formatInvoicePaise(line.amountPaise)}
                 </AppText>
               </View>
             );

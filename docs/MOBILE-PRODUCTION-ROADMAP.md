@@ -194,6 +194,12 @@ part-time. Weeks are indicative; exit criteria are the contract.
 - The app submits exactly `{ service_paise }`. Distance, convenience,
   cancellation, GST and the final total come from the server `QuoteOut` and,
   on later visits, booking detail; the app never recomputes money.
+- Provider invoice entry currently accepts positive whole rupees only
+  (₹1–₹10,00,000) and converts them once to integer paise. This is an
+  intentional mobile UX restriction, not a backend contract limitation: the API
+  accepts `service_paise` as integer paise and supports a wider amount
+  representation. Amounts with paise are displayed with two decimals when the
+  server returns them; whole-rupee invoices stay compact.
 - Submissions are single-flight. After a timeout or `409` the app refetches the
   booking and treats it as finalized only when it is `payment_pending` with a
   positive total; a deliberate retry is offered only while it is still

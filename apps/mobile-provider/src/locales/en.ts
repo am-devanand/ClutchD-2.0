@@ -143,6 +143,9 @@ export const en = {
   "jobs.action.create_invoice": "Create invoice",
   "jobs.action.view_invoice": "View invoice",
   "jobs.action.view_job": "View job",
+  "jobs.a11y.openJob": "Opens the job details",
+  "jobs.a11y.status": "Updates this job's status",
+  "jobs.a11y.invoice": "Opens this job's invoice",
   "jobs.updated": "Job status updated.",
   "jobs.awaitingCustomer": "Waiting for the customer",
 

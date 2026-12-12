@@ -7,8 +7,10 @@ import {
   MAX_SERVICE_PAISE,
   MAX_SERVICE_RUPEES,
   canFinalizeInvoice,
+  formatInvoicePaise,
   gstRatePercent,
   hasInvoiceAmounts,
+  invoiceFormVisible,
   invoiceLines,
   invoiceSubmitEnabled,
   jobDetailView,
@@ -118,6 +120,20 @@ describe("invoice amount parsing", () => {
         errorKey: "invoice.error.integer",
       });
     }
+  });
+});
+
+describe("invoice money formatting", () => {
+  it("preserves paise for non-whole rupee server amounts", () => {
+    assert.equal(formatInvoicePaise(303_378), "₹3,033.78");
+    assert.equal(formatInvoicePaise(46_278), "₹462.78");
+    assert.equal(formatInvoicePaise(1), "₹0.01");
+  });
+
+  it("keeps whole-rupee amounts compact", () => {
+    assert.equal(formatInvoicePaise(303_400), "₹3,034");
+    assert.equal(formatInvoicePaise(250_000), "₹2,500");
+    assert.equal(formatInvoicePaise(0), "₹0");
   });
 });
 
@@ -250,6 +266,54 @@ describe("finalize reconciliation", () => {
     assert.equal(
       reconcileFinalizeOutcome({ status: "completed", total_paise: 303_378 }),
       "unavailable",
+    );
+  });
+});
+
+describe("confirmed finalization UI", () => {
+  const ownerForm = jobDetailView(booking({}));
+
+  it("hides the form when reconciliation confirms finalization", () => {
+    // The booking refetch after a lost response may still fail; the confirmed
+    // snapshot alone must remove the editable form beside the success notice.
+    assert.equal(
+      invoiceFormVisible(ownerForm, {
+        hasQuote: false,
+        confirmedFinalized: true,
+      }),
+      false,
+    );
+  });
+
+  it("hides the form as soon as a quote is present", () => {
+    assert.equal(
+      invoiceFormVisible(ownerForm, {
+        hasQuote: true,
+        confirmedFinalized: false,
+      }),
+      false,
+    );
+  });
+
+  it("keeps the form after a retryable, unconfirmed failure", () => {
+    assert.equal(
+      invoiceFormVisible(ownerForm, {
+        hasQuote: false,
+        confirmedFinalized: false,
+      }),
+      true,
+    );
+  });
+
+  it("never shows the form to a member or a terminal booking", () => {
+    const state = { hasQuote: false, confirmedFinalized: false };
+    assert.equal(
+      invoiceFormVisible(jobDetailView(booking({ can_invoice: false })), state),
+      false,
+    );
+    assert.equal(
+      invoiceFormVisible(jobDetailView(booking({ status: "completed" })), state),
+      false,
     );
   });
 });

@@ -104,6 +104,22 @@ export function fetchBooking(
   return api.get<Booking>(`/api/v1/bookings/${bookingId}`, { signal });
 }
 
+/**
+ * Load a booking only when the route supplied an id.
+ *
+ * A missing route param must not trigger `GET /api/v1/bookings/`, which is the
+ * collection path rather than a detail path. Returning null keeps the screen in
+ * its existing not-found state without an API call.
+ */
+export function fetchBookingOrNull(
+  api: ApiClient,
+  bookingId: string | null | undefined,
+  signal?: AbortSignal,
+): Promise<Booking | null> {
+  if (!bookingId) return Promise.resolve(null);
+  return fetchBooking(api, bookingId, signal);
+}
+
 export function updateJobStatus(
   api: ApiClient,
   bookingId: string,

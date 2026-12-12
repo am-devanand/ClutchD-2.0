@@ -63,7 +63,11 @@ describe("provider job workflow", () => {
   it("routes owners to the invoice form from in_progress", () => {
     assert.deepEqual(
       jobListAction({ status: "in_progress", can_invoice: true }),
-      { kind: "open_invoice", labelKey: "jobs.action.create_invoice" },
+      {
+        kind: "open_invoice",
+        labelKey: "jobs.action.create_invoice",
+        hintKey: "jobs.a11y.invoice",
+      },
     );
   });
 
@@ -75,6 +79,7 @@ describe("provider job workflow", () => {
       });
       assert.equal(action?.kind, "open_job");
       assert.equal(action?.labelKey, "jobs.action.view_job");
+      assert.equal(action?.hintKey, "jobs.a11y.openJob");
     }
     assert.equal(
       jobListNote({
@@ -89,6 +94,7 @@ describe("provider job workflow", () => {
     assert.deepEqual(jobListAction({ status: "payment_pending" }), {
       kind: "open_invoice",
       labelKey: "jobs.action.view_invoice",
+      hintKey: "jobs.a11y.invoice",
     });
     assert.equal(
       jobListNote({ status: "payment_pending" }),
@@ -101,12 +107,36 @@ describe("provider job workflow", () => {
       kind: "status",
       nextStatus: "en_route",
       labelKey: "jobs.action.en_route",
+      hintKey: "jobs.a11y.status",
     });
     assert.deepEqual(jobListAction({ status: "en_route" }), {
       kind: "status",
       nextStatus: "in_progress",
       labelKey: "jobs.action.in_progress",
+      hintKey: "jobs.a11y.status",
     });
+  });
+
+  it("describes every CTA with a matching screen-reader hint", () => {
+    const actions = [
+      jobListAction({ status: "assigned" }),
+      jobListAction({ status: "en_route" }),
+      jobListAction({ status: "in_progress", can_invoice: true }),
+      jobListAction({ status: "in_progress", can_invoice: false }),
+      jobListAction({ status: "payment_pending" }),
+    ];
+    for (const action of actions) {
+      assert.ok(action, "expected an action");
+      assert.ok(action.hintKey.length > 0, action.labelKey);
+    }
+    assert.equal(
+      jobListAction({ status: "assigned" })?.hintKey,
+      "jobs.a11y.status",
+    );
+    assert.equal(
+      jobListAction({ status: "payment_pending" })?.hintKey,
+      "jobs.a11y.invoice",
+    );
   });
 
   it("shows no CTA on terminal jobs", () => {
