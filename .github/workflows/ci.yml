@@ -278,11 +278,13 @@ jobs:
           pytest --collect-only -q
           tests/test_payments_postgres_concurrency.py
           tests/test_booking_offers_postgres_concurrency.py
-      - name: Payment and booking concurrency tests (must not skip)
+          tests/test_finalize_invoice_postgres_concurrency.py
+      - name: Payment, booking and invoice concurrency tests (must not skip)
         run: >
           pytest -q -ra
           tests/test_payments_postgres_concurrency.py
           tests/test_booking_offers_postgres_concurrency.py
+          tests/test_finalize_invoice_postgres_concurrency.py
 
   web:
     name: Web (typecheck + unit + build)
