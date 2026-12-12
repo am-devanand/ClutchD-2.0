@@ -173,9 +173,9 @@ not public). `kind` must be one of the three provider kinds; `limit` 1–30.
 | GET | `/bookings?as_role=customer\|provider&limit` | user | customer's or assigned-provider's list; admin sees all; includes public provider identity once assigned |
 | GET | `/bookings/{id}` | party | customer, assigned provider, provider member or admin; includes public provider identity. A dispatched-but-unaccepted provider gets `404` |
 | GET | `/bookings/{id}/events` | party | append-only timeline |
-| POST | `/bookings/{id}/status` | provider/system | state machine; customers get `403 use_cancel` |
+| POST | `/bookings/{id}/status` | provider/system | state machine; customers get `403 use_cancel`; cannot set `payment_pending` without a finalized positive invoice (`409 invalid_status`) |
 | POST | `/bookings/{id}/cancel` | party | role-aware cancellation and conditional fee; closes pending offers and invalidates open intents in the same transaction |
-| POST | `/bookings/{id}/finalize` | assigned provider | `{service_paise}`; builds server quote, moves to `payment_pending` |
+| POST | `/bookings/{id}/finalize` | assigned provider | `{service_paise}`; builds the server quote, persists it, moves to `payment_pending`; rejects a zero total |
 | POST | `/bookings/{id}/review` | customer | 201; completed booking only; one per booking |
 | GET | `/offers/mine` | provider | live offers only: `status = pending`, `expires_at > now` and the booking still `searching`; each with a non-identifying `booking` job summary |
 | POST | `/offers/{id}/accept` | provider | atomic accept under a booking-row lock; 409 if closed/expired/cancelled |
@@ -187,6 +187,16 @@ authoritative status. `BookingStatusIn` carries only `status`, optional `note`
 and `reason`. `client_request_id` is a client-generated UUID used solely for
 idempotency; the unique key is `(customer_id, client_request_id)`, so a repeated
 create returns the original booking instead of opening a second job.
+
+**Invoice invariant.** `payment_pending` is the payable state. It may be entered
+only by `POST /bookings/{id}/finalize`, which writes the server-built invoice
+(components sum to `subtotal_paise`; `total_paise = subtotal_paise +
+gst_paise`; `total_paise > 0`). `POST /bookings/{id}/status` with
+`payment_pending` is rejected with `409 invalid_status` unless that invoice is
+already persisted, so a client cannot skip finalisation and leave a zero-total
+booking that intent creation must reject. Payment amounts remain
+`booking.total_paise` as stored; the check lives in
+`apps/api/app/services/bookings.py::has_payable_invoice`, not in a client.
 
 `POST /bookings/estimate` accepts the same non-money inputs as create
 (`vehicle_id`, `issue_tag`, `service_id`, `lat`, `lon`, `scheduled_at`) and

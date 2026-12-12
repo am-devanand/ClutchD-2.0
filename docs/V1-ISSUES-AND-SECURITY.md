@@ -228,8 +228,15 @@ table is only a shape check.
 **V2 fix.** `booking_state.TRANSITIONS` maps each edge to allowed actors;
 `assert_transition` is the only way to change status. Terminal states are
 explicit. `requires_audit` marks admin overrides and committed cancellations.
+The payable edge has an additional service-level precondition: `payment_pending`
+requires a persisted, positive, internally consistent invoice
+(`services/bookings.py::has_payable_invoice`), so the generic status endpoint
+cannot skip `POST /bookings/{id}/finalize` and leave a zero-total booking.
 
-**Verification.** `tests/test_booking_state.py` and the booking lifecycle test.
+**Verification.** `tests/test_booking_state.py`, the booking lifecycle test and
+`tests/test_invoice_invariant.py` (direct status rejection, unchanged
+`in_progress`/totals, legitimate finalisation, intent amount, inconsistent and
+zero totals).
 
 ### S-2 · Job assignment has no provider-type constraints — Medium
 

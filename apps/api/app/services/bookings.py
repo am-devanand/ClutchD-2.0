@@ -555,6 +555,32 @@ def actor_for(booking: Booking, user: User, provider: Provider | None) -> str:
     raise ApiError("forbidden", "You cannot act on this booking", status_code=403)
 
 
+def has_payable_invoice(booking: Booking) -> bool:
+    """True only for a finalized, internally consistent, positive invoice.
+
+    The money columns keep their zero defaults until ``finalize_quote`` writes
+    them from the pricing engine. A booking moved through the generic status
+    endpoint therefore cannot satisfy this predicate, even when a caller asks
+    for ``payment_pending``. Checking the arithmetic as well as the total
+    rejects a partially written or corrupted invoice, not just a zero amount.
+    """
+    service = booking.service_paise or 0
+    distance = booking.distance_fee_paise or 0
+    convenience = booking.convenience_fee_paise or 0
+    cancellation = booking.cancellation_fee_paise or 0
+    subtotal = booking.subtotal_paise or 0
+    gst = booking.gst_paise or 0
+    total = booking.total_paise or 0
+
+    return (
+        total > 0
+        and subtotal > 0
+        and min(service, distance, convenience, cancellation, gst) >= 0
+        and subtotal == service + distance + convenience + cancellation
+        and total == subtotal + gst
+    )
+
+
 async def transition(
     db: AsyncSession,
     booking: Booking,
@@ -568,6 +594,19 @@ async def transition(
 ) -> Booking:
     current = booking.status
     booking_state.assert_transition(current, target, actor)
+
+    # ``payment_pending`` is the payable state: it may only be entered with an
+    # invoice that the pricing engine has already persisted. The provider mobile
+    # app can reach this function through ``POST /bookings/{id}/status``; that
+    # route must not be able to skip ``/finalize`` and wedge the booking with a
+    # zero total. The check is state-based, not caller-based, so a future route
+    # cannot opt out with a flag.
+    if target == "payment_pending" and not has_payable_invoice(booking):
+        raise ApiError(
+            "invalid_status",
+            "Finalise a valid invoice before the booking can await payment",
+            status_code=409,
+        )
 
     now = utcnow()
     booking.status = target
@@ -856,6 +895,14 @@ async def finalize_quote(
         distance_m=distance_m,
         service_at=utcnow(),
     )
+    # A pricing policy that produces nothing payable must fail before the
+    # invoice is written. The transition guard is the second line of defence.
+    if quote.total_paise <= 0:
+        raise ApiError(
+            "invalid_status",
+            "The invoice total must be positive before payment can be requested",
+            status_code=409,
+        )
     booking.service_paise = quote.service_paise
     booking.distance_m = quote.distance_m
     booking.distance_km = quote.distance_km

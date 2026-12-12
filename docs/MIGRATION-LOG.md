@@ -1265,6 +1265,56 @@ after the configured acceptance window had closed.
 
 ---
 
+## 2026-12-12 — Invoice invariant before `payment_pending`
+
+### Changed
+
+- `apps/api/app/services/bookings.py`: added `has_payable_invoice`, which
+  requires a positive total whose `subtotal_paise` matches its components and
+  whose `total_paise` equals `subtotal_paise + gst_paise`. `transition` now
+  rejects any move to `payment_pending` that fails the predicate;
+  `finalize_quote` rejects a quote whose total is not positive before writing
+  it.
+- `apps/api/app/domain/booking_state.py`: documented that the
+  `in_progress → payment_pending` edge also has the persisted-invoice
+  precondition; the actor graph is unchanged.
+- `apps/api/tests/test_invoice_invariant.py`: regression coverage for the
+  direct status bypass, unchanged state/totals, legitimate finalisation, the
+  intent amount, inconsistent totals and a zero-total finalize.
+- `docs/V2-API-PLAN.md` and `docs/V1-ISSUES-AND-SECURITY.md`: recorded the
+  invariant and its verification.
+
+### Why
+
+The provider mobile app moved a booking from `in_progress` to
+`payment_pending` through `POST /bookings/{id}/status`, bypassing
+`POST /bookings/{id}/finalize`. The booking therefore had `total_paise = 0`;
+intent creation rejected it with `invalid_amount`, and the state machine had no
+normal route back. The server now refuses the bypass, so the booking stays
+`in_progress` with its totals unchanged until a valid invoice is finalized.
+
+### Verified (local, this tree)
+
+| Command | Result |
+| --- | --- |
+| `pytest -q tests/test_invoice_invariant.py` | **5 passed** |
+| `pytest -q tests/test_booking_flow.py tests/test_booking_state.py tests/test_payment_lifecycle.py tests/test_booking_wizard.py tests/test_invoice_invariant.py` | **52 passed** |
+| `pytest -q` (SQLite, fake payments) | **212 passed, 92 skipped** |
+| `ruff check app tests` | pass |
+| `node --test tests/*.test.ts` (web helper suite) | **162 passed, 11 skipped** |
+| `pytest -q tests/test_booking_offers_postgres_concurrency.py tests/test_payments_postgres_concurrency.py tests/test_migrations_postgres.py` | **51 skipped** (no local PostgreSQL) |
+
+### Open
+
+- PostgreSQL concurrency and migration suites run in CI with
+  `REQUIRE_POSTGRES=1`; this host has no PostgreSQL/PostGIS or Docker daemon.
+  The change does not add or alter locks, so the existing suites remain the
+  concurrency evidence.
+- Real Razorpay sandbox behaviour remains unverified; the fake gateway covers
+  the intent-amount assertion used here.
+
+---
+
 
 
 

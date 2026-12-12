@@ -51,8 +51,11 @@ TRANSITIONS: dict[str, dict[str, frozenset[str]]] = {
     },
     "in_progress": {
         # The provider finalises the invoice, which moves the booking to
-        # payment_pending. Only payment capture (or an admin correction) can
-        # mark it completed.
+        # payment_pending. The edge alone is not sufficient: the service layer
+        # also requires a persisted, positive, internally consistent invoice
+        # (``services/bookings.py::has_payable_invoice``), so the generic
+        # status endpoint cannot skip finalisation. Only payment capture (or
+        # an admin correction) can mark it completed.
         "payment_pending": frozenset({"provider"}),
         "cancelled": frozenset({"provider", "admin"}),
     },
