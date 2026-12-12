@@ -3,6 +3,7 @@ import type {
   BookingOffer,
   Provider,
   ProviderKind,
+  Quote,
 } from "@clutchd/contracts";
 import type { ApiClient } from "@clutchd/mobile-core/api";
 
@@ -95,13 +96,42 @@ export function fetchProviderJobs(
   });
 }
 
+export function fetchBooking(
+  api: ApiClient,
+  bookingId: string,
+  signal?: AbortSignal,
+): Promise<Booking> {
+  return api.get<Booking>(`/api/v1/bookings/${bookingId}`, { signal });
+}
+
 export function updateJobStatus(
   api: ApiClient,
   bookingId: string,
   status: string,
+  signal?: AbortSignal,
 ): Promise<Booking> {
   return api.post<Booking>(`/api/v1/bookings/${bookingId}/status`, {
+    signal,
     body: { status },
+  });
+}
+
+/**
+ * Finalise the server-owned invoice.
+ *
+ * `servicePaise` is the only client money field allowed here. Distance,
+ * convenience, cancellation and GST are computed and persisted by the API; the
+ * caller must never send or derive the total.
+ */
+export function finalizeInvoice(
+  api: ApiClient,
+  bookingId: string,
+  servicePaise: number,
+  signal?: AbortSignal,
+): Promise<Quote> {
+  return api.post<Quote>(`/api/v1/bookings/${bookingId}/finalize`, {
+    signal,
+    body: { service_paise: servicePaise },
   });
 }
 

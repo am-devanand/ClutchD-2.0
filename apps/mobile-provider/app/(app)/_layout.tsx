@@ -23,6 +23,7 @@ export default function AppLayout() {
         }}
       >
         <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="job/[id]" />
         <Stack.Screen
           name="capability"
           options={{ presentation: "modal", animation: "slide_from_bottom" }}

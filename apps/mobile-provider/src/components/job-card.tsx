@@ -5,7 +5,7 @@ import {
   getService,
   labelFor,
 } from "@clutchd/domain";
-import { StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 
 import {
   bookingReference,
@@ -21,6 +21,8 @@ export interface JobCardProps {
   booking: Booking;
   actionLabel?: string | null;
   onAction?: (() => void) | null;
+  onPress?: (() => void) | null;
+  note?: string | null;
   busy?: boolean;
 }
 
@@ -28,6 +30,8 @@ export function JobCard({
   booking,
   actionLabel,
   onAction,
+  onPress,
+  note,
   busy = false,
 }: JobCardProps) {
   const { locale, t } = useI18n();
@@ -36,7 +40,7 @@ export function JobCard({
   const title =
     labelFor(service, locale) || labelFor(issue, locale) || t("jobs.title");
 
-  return (
+  const card = (
     <Card style={styles.card}>
       <View style={styles.header}>
         <View style={styles.title}>
@@ -54,6 +58,12 @@ export function JobCard({
       {booking.address ? (
         <AppText variant="caption" tone="inkSoft">
           {booking.address}
+        </AppText>
+      ) : null}
+
+      {note ? (
+        <AppText variant="caption" tone="inkSoft">
+          {note}
         </AppText>
       ) : null}
 
@@ -77,11 +87,28 @@ export function JobCard({
       </View>
     </Card>
   );
+
+  if (!onPress) return card;
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      accessibilityHint={t("jobs.action.view_job")}
+      onPress={onPress}
+      style={({ pressed }) => (pressed ? styles.pressed : undefined)}
+    >
+      {card}
+    </Pressable>
+  );
 }
 
 const styles = StyleSheet.create({
   card: {
     gap: spacing.md,
+  },
+  pressed: {
+    opacity: 0.86,
   },
   header: {
     flexDirection: "row",

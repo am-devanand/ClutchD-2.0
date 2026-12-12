@@ -1,7 +1,7 @@
 # Mobile Production Roadmap
 
 - **Status:** Active
-- **Last updated:** 2026-12-05
+- **Last updated:** 2026-12-12
 - **Scope:** Native Customer and Provider apps (Android + iOS) on the existing
   FastAPI backend. The Next.js Admin console is unchanged.
 
@@ -17,7 +17,7 @@ This document replaces the Capacitor plan. Platform decisions are recorded in
 | Apps | `apps/mobile-customer`, `apps/mobile-provider` (Expo SDK 58, RN 0.88, New Architecture) |
 | Shared core | `packages/mobile-core`: typed API client, secure session, i18n, theme, hooks, UI primitives, push orchestration, format helpers |
 | Customer | Welcome, login, register, session restore, tab shell, home, bookings, vehicles (list + add with plate validation), account, language toggle, push opt-in |
-| Provider | Welcome/login/register, capability selection (Virtual Garage first), dashboard with availability + KYC summary, offers accept/decline, job state actions, account, KYC identifier submission with local camera/document demonstration |
+| Provider | Welcome/login/register, capability selection (Virtual Garage first), dashboard with availability + KYC summary, offers accept/decline, job detail with lifecycle actions and server-owned invoice finalization, account, KYC identifier submission with local camera/document demonstration |
 | Build config | `app.config.ts`, `eas.json` (development/preview/production), CNG, deep-link schemes, Android `targetSdk 36`, iOS 16.4 |
 | Tests | 91 Node tests across core and both apps; `expo-doctor` 20/20 in both apps |
 | Docs | ADR-0001…0006, this roadmap, README and V2 architecture/roadmap updates |
@@ -174,12 +174,33 @@ part-time. Weeks are indicative; exit criteria are the contract.
 
 **Scope**
 
-- Provider accepts an offer and advances
-  `assigned → en_route → in_progress → payment_pending`.
+- Provider accepts an offer and advances `assigned → en_route → in_progress`.
+- The provider owner then finalizes the server-owned invoice
+  (`POST /api/v1/bookings/{id}/finalize`), which moves the booking to
+  `payment_pending`. There is no direct provider status mutation to
+  `payment_pending`.
 - Customer sees live status and provider approach on a native map
   (`react-native-maps`, ADR-0002).
 - Provider base location and job distance.
 - Completion summary and cash/UPI recording (server-authoritative).
+
+**Implementation notes**
+
+- Job detail: `apps/mobile-provider/app/(app)/job/[id].tsx`, registered in the
+  authenticated stack and opened from the jobs list and `JobCard`.
+- The invoice form appears only when `status === "in_progress"` and
+  `can_invoice === true` (a strict boolean; missing or malformed values fail
+  closed). Members see an owner-only notice and can still read the job.
+- The app submits exactly `{ service_paise }`. Distance, convenience,
+  cancellation, GST and the final total come from the server `QuoteOut` and,
+  on later visits, booking detail; the app never recomputes money.
+- Submissions are single-flight. After a timeout or `409` the app refetches the
+  booking and treats it as finalized only when it is `payment_pending` with a
+  positive total; a deliberate retry is offered only while it is still
+  `in_progress`.
+- Jobs group by explicit active status (`isActiveJob`), so `payment_pending`
+  stays in active jobs with a "View invoice" action instead of falling into
+  completed work.
 
 **Exit criteria**
 
@@ -194,7 +215,9 @@ part-time. Weeks are indicative; exit criteria are the contract.
 
 - Server-created Razorpay order; system-browser hosted checkout (ADR-0006).
 - Payment pending/success/failure states; webhook remains authoritative.
-- Receipt/invoice view for `can_invoice` owners.
+- Customer receipt view. The provider's finalized invoice is already displayed
+  read-only in job detail (Milestone 2); this milestone adds no provider
+  payment controls.
 - Refund/cancellation fee display.
 
 **Exit criteria**

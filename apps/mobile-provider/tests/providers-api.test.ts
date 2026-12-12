@@ -7,10 +7,12 @@ import {
   acceptOffer,
   createProvider,
   declineOffer,
+  fetchBooking,
   fetchKyc,
   fetchMyProviders,
   fetchOffers,
   fetchProviderJobs,
+  finalizeInvoice,
   submitKyc,
   updateAvailability,
   updateJobStatus,
@@ -105,8 +107,54 @@ describe("provider API client", () => {
   it("posts job status transitions", async () => {
     const { client, calls } = fakeClient({});
     await updateJobStatus(client, "b1", "en_route");
+    assert.equal(calls[0]!.method, "POST");
     assert.equal(calls[0]!.path, "/api/v1/bookings/b1/status");
     assert.deepEqual(calls[0]!.options.body, { status: "en_route" });
+  });
+
+  it("loads one booking for the detail screen", async () => {
+    const { client, calls } = fakeClient({ id: "b1" });
+    await fetchBooking(client, "b1");
+    assert.equal(calls[0]!.method, "GET");
+    assert.equal(calls[0]!.path, "/api/v1/bookings/b1");
+  });
+
+  it("finalizes with service_paise as the only money field", async () => {
+    const quote = {
+      booking_id: "b1",
+      currency: "INR",
+      service_paise: 250_000,
+      distance_km: 4.2,
+      distance_rate_paise_per_km: 1_000,
+      distance_fee_paise: 4_200,
+      convenience_fee_paise: 2_900,
+      cancellation_fee_paise: 0,
+      subtotal_paise: 257_100,
+      gst_rate_bp: 1_800,
+      gst_paise: 46_278,
+      total_paise: 303_378,
+    };
+    const { client, calls } = fakeClient(quote);
+
+    const result = await finalizeInvoice(client, "b1", 250_000);
+
+    assert.equal(calls[0]!.method, "POST");
+    assert.equal(calls[0]!.path, "/api/v1/bookings/b1/finalize");
+    assert.deepEqual(calls[0]!.options.body, { service_paise: 250_000 });
+    // No client-derived totals are ever included in the request.
+    const body = calls[0]!.options.body as Record<string, unknown>;
+    for (const forbidden of [
+      "total_paise",
+      "subtotal_paise",
+      "distance_fee_paise",
+      "convenience_fee_paise",
+      "cancellation_fee_paise",
+      "gst_paise",
+      "gst_rate_bp",
+    ]) {
+      assert.equal(forbidden in body, false, forbidden);
+    }
+    assert.deepEqual(result, quote);
   });
 
   it("submits an identifier-only KYC record", async () => {
