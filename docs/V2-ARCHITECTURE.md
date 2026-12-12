@@ -309,6 +309,17 @@ scheduled booking, only before `scheduled_at − TTL`; a later call is rejected
 with `409 booking_window_closed` instead of inserting offers that would already
 be invisible or expired. Immediate bookings keep the previous behaviour.
 
+`POST /bookings/{id}/finalize` also takes the booking row lock (booking-only,
+matching cancellation) *before* it checks `in_progress` or writes any money
+column, then re-reads the row with `populate_existing`. Two simultaneous
+finalizations therefore serialise: the winner writes the invoice and the
+`in_progress → payment_pending` event, while the loser blocks, re-reads
+`payment_pending` and gets `409 invalid_status` without overwriting a money
+field or adding a second event. Assignment and the owner-only invoicing rule
+are re-checked from the locked row because the route authorised against an
+earlier read. The transition still calls `has_payable_invoice`, so the lock adds
+serialisation only and cannot bypass the invoice invariant.
+
 Expiry is enforced on read (`/offers/mine` filters lapsed offers and
 non-searching bookings; accept rejects a lapsed offer with `409 offer_expired`)
 and persisted by the `app/jobs/expire_offers.py` sweep. Accept also recomputes
