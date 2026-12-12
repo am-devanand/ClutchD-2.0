@@ -1315,6 +1315,56 @@ normal route back. The server now refuses the bypass, so the booking stays
 
 ---
 
+## 2026-12-12 — Invoice finalization row lock
+
+### Changed
+
+- `apps/api/app/services/bookings.py::finalize_quote` now locks the booking row
+  (`SELECT … FOR UPDATE` with `populate_existing`) before it checks
+  `in_progress` and before it writes any invoice column. It then re-reads the
+  locked row, so a stale route-level read cannot bypass the status check.
+- Assignment and the owner-only invoicing rule are re-checked from the locked
+  row. `POST /bookings/{id}/finalize` passes the authenticated user id; its
+  early 403, response shape and transition path are unchanged.
+- `apps/api/tests/test_finalize_invoice_postgres_concurrency.py`: a real
+  PostgreSQL race between two independent sessions with different
+  `service_paise` values. Asserts exactly one success, one
+  `409 invalid_status`, one invoice-finalized event, the winner's persisted
+  invoice fields, a `payment_pending` booking and a `create_intent` amount equal
+  to the persisted total.
+- `.github/workflows/ci.yml`: the `postgres-concurrency` job now collects and
+  runs the finalize test as well, under `REQUIRE_POSTGRES=1`.
+- `docs/V2-API-PLAN.md` and `docs/V2-ARCHITECTURE.md` document the lock;
+  `docs/V1-ISSUES-AND-SECURITY.md` records it as P-7.
+
+### Why
+
+`finalize_quote` checked the status and wrote the invoice columns without a row
+lock, so two simultaneous finalization requests could both read `in_progress`,
+compute different totals and overwrite each other. The lock serialises them:
+the loser re-reads the committed `payment_pending` and receives
+`409 invalid_status` without changing a money field or adding a second event.
+`has_payable_invoice` still gates the transition, so PR #10's invariant is not
+weakened.
+
+### Verified (local, this tree)
+
+| Command | Result |
+| --- | --- |
+| `ruff check app tests` | pass |
+| `pytest -q` (SQLite, fake payments) | **212 passed, 93 skipped** |
+| `pytest -q tests/test_invoice_invariant.py tests/test_booking_flow.py tests/test_payment_lifecycle.py tests/test_payment_integrity.py` | **77 passed** |
+| `pytest -q tests/test_finalize_invoice_postgres_concurrency.py --collect-only` | **1 collected** |
+| `pytest -q tests/test_booking_offers_postgres_concurrency.py tests/test_payments_postgres_concurrency.py tests/test_finalize_invoice_postgres_concurrency.py tests/test_migrations_postgres.py` | **52 skipped** (no local PostgreSQL) |
+
+### Open
+
+- The PostgreSQL race runs in CI with `REQUIRE_POSTGRES=1`; this host has no
+  PostgreSQL/PostGIS server or Docker daemon, so the row-lock proof was not run
+  locally. SQLite treats `FOR UPDATE` as a no-op and is not offered as proof.
+
+---
+
 
 
 

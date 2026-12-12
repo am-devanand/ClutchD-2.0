@@ -175,7 +175,7 @@ not public). `kind` must be one of the three provider kinds; `limit` 1–30.
 | GET | `/bookings/{id}/events` | party | append-only timeline |
 | POST | `/bookings/{id}/status` | provider/system | state machine; customers get `403 use_cancel`; cannot set `payment_pending` without a finalized positive invoice (`409 invalid_status`) |
 | POST | `/bookings/{id}/cancel` | party | role-aware cancellation and conditional fee; closes pending offers and invalidates open intents in the same transaction |
-| POST | `/bookings/{id}/finalize` | assigned provider | `{service_paise}`; builds the server quote, persists it, moves to `payment_pending`; rejects a zero total |
+| POST | `/bookings/{id}/finalize` | assigned provider (owner) | `{service_paise}`; locks the booking row, re-reads it, then builds the server quote, persists it and moves to `payment_pending`; rejects a zero total and gives a concurrent duplicate `409 invalid_status` |
 | POST | `/bookings/{id}/review` | customer | 201; completed booking only; one per booking |
 | GET | `/offers/mine` | provider | live offers only: `status = pending`, `expires_at > now` and the booking still `searching`; each with a non-identifying `booking` job summary |
 | POST | `/offers/{id}/accept` | provider | atomic accept under a booking-row lock; 409 if closed/expired/cancelled |
@@ -197,6 +197,9 @@ already persisted, so a client cannot skip finalisation and leave a zero-total
 booking that intent creation must reject. Payment amounts remain
 `booking.total_paise` as stored; the check lives in
 `apps/api/app/services/bookings.py::has_payable_invoice`, not in a client.
+Finalization takes the booking row lock before that check, so two simultaneous
+requests cannot both write an invoice: the winner commits and the loser
+re-reads `payment_pending` and receives `409 invalid_status`.
 
 `POST /bookings/estimate` accepts the same non-money inputs as create
 (`vehicle_id`, `issue_tag`, `service_id`, `lat`, `lon`, `scheduled_at`) and

@@ -124,6 +124,28 @@ pricing engine and the API. `packages/domain/src/money.ts` and
 **Verification.** `packages/domain/tests/money.test.ts` and
 `tests/test_pricing.py` cover rounding boundaries.
 
+### P-7 · Concurrent invoice finalization could overwrite an invoice — High
+
+**Evidence.** The first V2 `finalize_quote` read the booking status and wrote
+the pricing-engine columns without a row lock. Two simultaneous
+`POST /bookings/{id}/finalize` calls could both observe `in_progress`, compute
+different amounts and overwrite each other, leaving whichever committed last as
+the payable invoice and recording two finalization events.
+
+**Impact.** Silent invoice corruption and a payment intent minted against the
+wrong total. Underpayment or overpayment without either party seeing a warning.
+
+**V2 fix.** `finalize_quote` now takes `SELECT … FOR UPDATE` on the booking row
+before the status check and the invoice write and re-reads the row with
+`populate_existing`. The loser observes the committed `payment_pending`, gets
+`409 invalid_status` and writes nothing. Assignment and the owner-only rule are
+re-checked under the lock; `has_payable_invoice` still gates the transition.
+
+**Verification.** `apps/api/tests/test_finalize_invoice_postgres_concurrency.py`
+races two real PostgreSQL sessions with different `service_paise` values and
+asserts one success, one `409`, one event, the winner's persisted fields and an
+intent amount equal to the persisted total.
+
 ---
 
 ## 2. Identity and session security

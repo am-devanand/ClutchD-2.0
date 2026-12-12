@@ -873,10 +873,51 @@ async def expire_stale_offers(
 
 
 async def finalize_quote(
-    db: AsyncSession, booking: Booking, provider: Provider, service_paise: int
+    db: AsyncSession,
+    booking: Booking,
+    provider: Provider,
+    service_paise: int,
+    *,
+    actor_user_id,
 ) -> Booking:
+    """Write the server-derived invoice and enter ``payment_pending`` once.
+
+    Two finalization taps can arrive together with different service amounts.
+    The booking row is locked with ``SELECT ... FOR UPDATE`` *before* the status
+    is checked and before any money column is written, and the row is re-read
+    through ``populate_existing`` so the caller's earlier lookup cannot be used
+    to bypass the check with stale ``in_progress`` state. PostgreSQL serialises
+    the two transactions on that row: the loser blocks until the winner commits,
+    re-reads ``payment_pending`` and is rejected with a 409, so it never
+    overwrites the winning invoice or records a second event.
+
+    Assignment and the owner-only invoicing rule are re-checked from the locked
+    row for the same reason: the route authorised against an earlier read.
+    ``has_payable_invoice`` still gates the transition below, so this lock only
+    adds serialisation and does not weaken the PR #10 invariant.
+
+    Lock order stays booking-only, matching ``cancel_booking``; it does not take
+    the payment lock, so it cannot deadlock with capture.
+    """
+    # The first read only tells us which booking to lock. It is not trusted.
+    locked = (
+        await db.execute(
+            select(Booking)
+            .where(Booking.id == booking.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if locked is None:
+        raise ApiError("not_found", "Booking not found", status_code=404)
+    booking = locked
+
     if str(booking.provider_id) != str(provider.id):
         raise ApiError("forbidden", "You are not assigned to this booking", status_code=403)
+    if str(provider.owner_user_id) != str(actor_user_id):
+        raise ApiError(
+            "forbidden", "Only the assigned provider can invoice", status_code=403
+        )
     if booking.status != "in_progress":
         raise ApiError(
             "invalid_status",

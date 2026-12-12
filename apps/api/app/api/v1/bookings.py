@@ -287,8 +287,15 @@ async def finalize(
         raise ApiError(
             "forbidden", "Only the assigned provider can invoice", status_code=403
         )
+    # The owner check above is against an unlocked read. ``finalize_quote``
+    # re-checks assignment and this owner-only rule under the booking row lock
+    # so a stale read cannot authorise an invoice write.
     booking = await booking_service.finalize_quote(
-        db, booking, provider, payload.service_paise
+        db,
+        booking,
+        provider,
+        payload.service_paise,
+        actor_user_id=auth.user_id,
     )
     await db.commit()
     await db.refresh(booking)
