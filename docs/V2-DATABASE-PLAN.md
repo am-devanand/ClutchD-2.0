@@ -108,6 +108,7 @@ used as a price, status or provider hint.
 | --- | --- | --- |
 | `payments` | `booking_id`, `method`, `status`, `amount_paise`, `currency`, `gateway_order_id`, `gateway_payment_id`, `gateway_amount_paise`, `gateway_currency`, `gateway_captured_at`, `manual_reference`, `manual_reference_normalized`, `manual_reconciliation_required`, `idempotency_key`, `failure_reason`, `captured_at`, `refunded_at` | CHECK on `status`/`method`; unique idempotency key; **partial unique** `(booking_id)` over `created/pending/captured`; **partial unique** non-null gateway order/payment ids; **partial unique** non-null `manual_reference_normalized`; `RESTRICT` on booking |
 | `payment_webhook_events` | `event_id`, `event_type`, `gateway_order_id`, `gateway_payment_id`, `status`, `outcome`, `attempts`, `last_seen_at`, `processed_at` | CHECK on `status`; unique `event_id`; durable Razorpay dedupe; bounded unmatched-order retry bookkeeping; stores ids only, never the payload |
+| `payment_checkout_sessions` | `payment_id`, `booking_id`, `customer_id`, `token_hash`, `method`, `amount_paise`, `currency`, `expires_at`, `consumed_at`, `created_at` | unique `token_hash` (SHA-256 hex only, raw token never stored); CHECK `method = 'razorpay'` and `amount_paise > 0`; FKs with `CASCADE`; indexes on payment/booking/customer/expiry; single-use 15-minute capability for the native hosted checkout bridge |
 | `reviews` | `booking_id`, `customer_id`, `provider_id`, `rating`, `comment` | `UNIQUE(booking_id)` — one review per booking |
 | `notifications` | `user_id`, `type`, `title`, `body`, `booking_id`, `read_at` | indexes on user/created |
 | `device_tokens` | `user_id`, `token`, `platform`, `enabled`, `last_seen_at` | unique token; delivery not implemented |
@@ -142,6 +143,21 @@ values; the expected invoice values stay alongside them. Legacy rows whose
 gateway amount was never recorded keep `gateway_amount_paise = NULL`,
 `manual_reconciliation_required = true`, and use the expected invoice amount
 explicitly marked `amount_source: "invoice_expected"`.
+
+#### Hosted checkout sessions
+
+`payment_checkout_sessions` is a short-lived, single-use browser capability
+bound to one server-created Razorpay intent. `token_hash` stores only the
+SHA-256 hex digest of a 256-bit token; the raw token exists only in the
+`/pay#t=...` URL returned once to the authenticated native app. Each row copies
+`amount_paise`/`currency` as a snapshot so the public exchange can reject an
+invoice that changed after the link was issued. `expires_at` is 15 minutes from
+creation; `consumed_at` records atomic consumption. The exchange locks booking,
+then payment, then the session row, revalidates the binding and live state, and
+stamps `consumed_at`. Rotating to a fresh token consumes older unused rows for
+the same payment rather than trying to recover an unrecoverable raw token. The
+row never participates in pricing or capture; the signed webhook remains the
+only capture authority.
 
 Refund and reconciliation instructions are idempotent per actual gateway
 charge, not per webhook event id. `outbox_events.dedupe_key` is
@@ -263,6 +279,8 @@ bookings *─0..1 providers
 bookings 1─* booking_offers
 bookings 1─* booking_events
 bookings 1─* payments
+payments 1─* payment_checkout_sessions
+bookings 1─* payment_checkout_sessions
 bookings 1─0..1 reviews
 
 users 1─* notifications
@@ -282,7 +300,9 @@ Beyond primary/foreign-key indexes:
   `geography(ST_SetSRID(ST_MakePoint(location_lon, location_lat), 4326))`.
 - Partial/plain indexes on `providers.kind/status/verified/available`,
   `bookings.status`, `booking_offers.status/expires_at` (expiry queries),
-  `auth_sessions.expires_at/family_id`, `payment_webhook_events.event_id/status`.
+  `auth_sessions.expires_at/family_id`, `payment_webhook_events.event_id/status`,
+  and `payment_checkout_sessions.payment_id/booking_id/customer_id/expires_at`
+  plus the unique `token_hash`.
 - Partial unique indexes on `payments`: one active/settled row per booking, and
   non-null `gateway_order_id`/`gateway_payment_id` uniqueness. They replaced the
   non-unique gateway lookups from `0001_initial`.
@@ -367,6 +387,9 @@ to haversine in `domain/geo.py`; the pure Python path is what unit tests cover.
   CHECK constraint, so no new enum or column is introduced.
   `0006_booking_client_request` adds the nullable booking idempotency key and
   its unique constraint; its downgrade removes only those two objects.
+  `0007_payment_checkout_sessions` adds the hashed single-use checkout-capability
+  table with its FKs, unique token hash, CHECK constraints and indexes; its
+  downgrade drops only that table.
 - PostgreSQL-only steps run in dependency order: `CREATE EXTENSION postgis`
   first, application tables next, the two functional GiST indexes last. An
   index cannot be created before the table it indexes.

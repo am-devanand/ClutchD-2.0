@@ -96,6 +96,16 @@ booking.
       index proven under concurrent reuse.
 - [x] Bounded unmatched-order webhook retries with terminal, auditable
       `unknown_order` evidence instead of an endless `503` loop.
+- [x] Secure hosted-checkout bridge for the native Customer app: an
+      authenticated `POST /payments/bookings/{id}/checkout-session` composes the
+      existing intent reuse and issues a single-use 256-bit token (SHA-256 at
+      rest, 15-minute expiry, fragment URL). A public token-only
+      `POST /payments/checkout-sessions/exchange` returns non-secret checkout
+      data, consumes the token with booking→payment→session locks, and never
+      captures or changes booking state. `PUBLIC_CHECKOUT_ORIGIN` fails closed
+      and is HTTPS in production. Backend only: the public Web `/pay` page
+      (PR 2) and native payment UI (PR 3) remain separate, and Razorpay sandbox
+      end-to-end is still unclaimed.
 
 **Exit:** no payment can complete a booking without a capture record whose
 amount equals the server quote.

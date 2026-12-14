@@ -27,7 +27,7 @@ import hmac
 import secrets
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 from sqlalchemy import select, text, update
@@ -44,6 +44,7 @@ from app.models import (
     Booking,
     OutboxEvent,
     Payment,
+    PaymentCheckoutSession,
     PaymentWebhookEvent,
     Provider,
     ProviderMember,
@@ -60,6 +61,11 @@ CLOSED_PAYMENT_STATUSES = ("failed", "cancelled")
 RECONCILIATION_STATUSES = ("refund_pending", "refunded")
 
 IDEMPOTENCY_KEY_MAX_LENGTH = 80
+
+# A checkout capability is deliberately short-lived and single-use. The raw
+# token never reaches the database: only its SHA-256 digest is stored.
+CHECKOUT_SESSION_TTL_SECONDS = 15 * 60
+CHECKOUT_TOKEN_MAX_LENGTH = 512
 
 # Bounded retry policy for a signed webhook whose Razorpay order has no payment
 # intent yet. The intent row and the order are created in one database
@@ -488,6 +494,289 @@ async def _client_payload(
             reference=str(booking.id),
         )
     return payload
+
+
+# ── public hosted checkout bridge ─────────────────────────────────────────
+
+
+def hash_checkout_token(token: str) -> str:
+    """Return the only representation of a checkout token we persist."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def public_checkout_origin() -> str:
+    """Configured checkout origin, or a stable fail-closed error.
+
+    The origin is never derived from the request ``Host`` header, so a hostile
+    proxy cannot redirect the browser to an attacker-controlled checkout page.
+    """
+    origin = (get_settings().public_checkout_origin or "").strip().rstrip("/")
+    if not origin:
+        raise ApiError(
+            "checkout_unavailable",
+            "Online checkout is not configured for this environment",
+            status_code=409,
+        )
+    return origin
+
+
+def _checkout_session_invalid() -> ApiError:
+    """One uniform response for unknown, expired and already-consumed tokens."""
+    return ApiError(
+        "checkout_session_invalid",
+        "This checkout link is invalid or has expired",
+        status_code=404,
+    )
+
+
+def _checkout_stale() -> ApiError:
+    return ApiError(
+        "checkout_stale",
+        "This checkout is no longer valid; refresh the booking and try again",
+        status_code=409,
+    )
+
+
+def _booking_reference(booking_id) -> str:
+    return str(booking_id).replace("-", "")[:8].upper()
+
+
+async def _invalidate_unused_checkout_sessions(
+    db: AsyncSession, payment_id
+) -> None:
+    """Consume older unused capabilities after the booking/payment locks.
+
+    The lock order is booking -> payment -> checkout session, so a concurrent
+    exchange of an older token observes ``consumed_at`` once this transaction
+    commits. The raw token is never recoverable, so rotation must issue a new
+    one rather than trying to return the previous URL.
+    """
+    await db.execute(
+        update(PaymentCheckoutSession)
+        .where(
+            PaymentCheckoutSession.payment_id == payment_id,
+            PaymentCheckoutSession.consumed_at.is_(None),
+        )
+        .values(consumed_at=utcnow())
+    )
+
+
+async def create_checkout_session(
+    db: AsyncSession,
+    *,
+    booking: Booking,
+    user: User,
+    method: str,
+    idempotency_key: str | None,
+) -> tuple[Payment, str, str, datetime]:
+    """Create/reuse the intent and issue one single-use checkout capability.
+
+    ``create_intent`` remains the only intent-creation/reuse implementation.
+    This function adds the public browser capability around that authoritative
+    result; it never computes an amount or changes the booking state.
+    """
+    if method != "razorpay":
+        raise ApiError(
+            "invalid_method",
+            "Only Razorpay hosted checkout is available",
+            status_code=422,
+        )
+
+    settings = get_settings()
+    origin = public_checkout_origin()
+    if settings.payment_gateway != "razorpay" or not settings.razorpay_key_id:
+        raise ApiError(
+            "gateway_not_configured",
+            "Razorpay checkout is not configured for this environment",
+            status_code=409,
+        )
+
+    payment, _client = await create_intent(
+        db,
+        booking=booking,
+        user=user,
+        method=method,
+        idempotency_key=idempotency_key,
+    )
+
+    # Re-read under the same booking -> payment lock order used by capture and
+    # cancellation. ``create_intent`` already holds the booking lock; taking it
+    # again is harmless and gives this function the committed invoice values.
+    locked_booking = await _lock_booking(db, booking.id)
+    if locked_booking is None:
+        raise ApiError("not_found", "Booking not found", status_code=404)
+    booking = locked_booking
+
+    locked_payment = await _lock_payment(db, payment.id)
+    if locked_payment is None:
+        raise ApiError("not_found", "Payment not found", status_code=404)
+    payment = locked_payment
+
+    if booking.status != "payment_pending":
+        raise ApiError(
+            "invalid_status", "This booking is not awaiting payment", status_code=409
+        )
+    if booking.total_paise <= 0:
+        raise ApiError("invalid_amount", "Nothing is payable", status_code=409)
+    if payment.method != "razorpay":
+        raise ApiError(
+            "invalid_method",
+            "Only Razorpay hosted checkout is available",
+            status_code=422,
+        )
+    if payment.status not in ACTIVE_PAYMENT_STATUSES:
+        # The keyed/unkeyed paths already reject these; this guards a race
+        # between intent reuse and a gateway settlement.
+        raise ApiError(
+            "already_paid",
+            "This payment attempt is already settled or closed",
+            status_code=409,
+        )
+    if payment.manual_reconciliation_required:
+        raise ApiError(
+            "already_paid",
+            "This payment attempt is awaiting manual reconciliation",
+            status_code=409,
+        )
+    if (
+        payment.amount_paise != booking.total_paise
+        or payment.currency != booking.currency
+    ):
+        raise _checkout_stale()
+    if not payment.gateway_order_id:
+        raise ApiError(
+            "gateway_not_configured",
+            "Razorpay checkout is not configured for this environment",
+            status_code=409,
+        )
+
+    now = utcnow()
+    await _invalidate_unused_checkout_sessions(db, payment.id)
+
+    token = secrets.token_urlsafe(32)
+    expires_at = now + timedelta(seconds=CHECKOUT_SESSION_TTL_SECONDS)
+    db.add(
+        PaymentCheckoutSession(
+            payment_id=payment.id,
+            booking_id=booking.id,
+            customer_id=booking.customer_id,
+            token_hash=hash_checkout_token(token),
+            method="razorpay",
+            amount_paise=payment.amount_paise,
+            currency=payment.currency,
+            expires_at=expires_at,
+            created_at=now,
+        )
+    )
+    await db.flush()
+
+    # Token in the fragment: it never reaches the HTTP request line, access
+    # logs or a Referer header. The raw token is returned only in this response.
+    checkout_url = f"{origin}/pay#t={token}"
+    return payment, checkout_url, token, expires_at
+
+
+async def exchange_checkout_session(db: AsyncSession, *, token: str) -> dict:
+    """Consume one checkout token and return only public checkout data.
+
+    Lock order is booking -> payment -> checkout session, matching intent
+    creation, capture and cancellation. The first non-locking lookup exists
+    only to discover the ids; the token is revalidated after all locks are held.
+    """
+    if not token or len(token) > CHECKOUT_TOKEN_MAX_LENGTH:
+        raise _checkout_session_invalid()
+
+    token_hash = hash_checkout_token(token)
+    found = (
+        await db.execute(
+            select(PaymentCheckoutSession).where(
+                PaymentCheckoutSession.token_hash == token_hash
+            )
+        )
+    ).scalar_one_or_none()
+    if found is None:
+        raise _checkout_session_invalid()
+
+    booking = await _lock_booking(db, found.booking_id)
+    if booking is None:
+        raise _checkout_session_invalid()
+
+    payment = await _lock_payment(db, found.payment_id)
+    if payment is None:
+        raise _checkout_session_invalid()
+
+    checkout = (
+        await db.execute(
+            select(PaymentCheckoutSession)
+            .where(PaymentCheckoutSession.id == found.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if checkout is None:
+        raise _checkout_session_invalid()
+
+    now = utcnow()
+    if (
+        checkout.token_hash != token_hash
+        or checkout.consumed_at is not None
+        or as_utc(checkout.expires_at) <= now
+    ):
+        raise _checkout_session_invalid()
+
+    # Binding and current-state checks. Unknown/expired/consumed stays a
+    # uniform 404; a real token whose booking or invoice moved on is a
+    # structured stale conflict the caller can recover from by refetching.
+    if (
+        str(checkout.booking_id) != str(booking.id)
+        or str(checkout.payment_id) != str(payment.id)
+        or str(payment.booking_id) != str(booking.id)
+        or str(booking.customer_id) != str(checkout.customer_id)
+        or checkout.method != "razorpay"
+        or payment.method != "razorpay"
+    ):
+        raise _checkout_session_invalid()
+
+    settings = get_settings()
+    if (
+        settings.payment_gateway != "razorpay"
+        or not settings.razorpay_key_id
+        or not payment.gateway_order_id
+    ):
+        raise ApiError(
+            "gateway_not_configured",
+            "Razorpay checkout is not configured for this environment",
+            status_code=409,
+        )
+
+    if payment.status not in ACTIVE_PAYMENT_STATUSES:
+        raise _checkout_stale()
+    if booking.status != "payment_pending":
+        raise _checkout_stale()
+    if (
+        booking.total_paise != checkout.amount_paise
+        or payment.amount_paise != checkout.amount_paise
+        or booking.total_paise != payment.amount_paise
+        or booking.currency != checkout.currency
+        or payment.currency != checkout.currency
+    ):
+        raise _checkout_stale()
+
+    # Atomic consumption: the second concurrent exchange sees this value after
+    # the first commits and receives the same uniform invalid-link response.
+    checkout.consumed_at = now
+    await db.flush()
+
+    return {
+        "payment_id": payment.id,
+        "method": payment.method,
+        "amount_paise": payment.amount_paise,
+        "currency": payment.currency,
+        "gateway_order_id": payment.gateway_order_id,
+        "razorpay_key_id": settings.razorpay_key_id,
+        "expires_at": checkout.expires_at,
+        "booking_reference": _booking_reference(booking.id),
+    }
 
 
 # ── capture ────────────────────────────────────────────────────────────────

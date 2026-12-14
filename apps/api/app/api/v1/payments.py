@@ -12,6 +12,10 @@ from app.core.limiter import limiter
 from app.models import Booking, Payment
 from app.schemas import (
     CashConfirmIn,
+    CheckoutExchangeIn,
+    CheckoutExchangeOut,
+    CheckoutSessionIn,
+    CheckoutSessionOut,
     PaymentIntentIn,
     PaymentIntentOut,
     PaymentOut,
@@ -95,6 +99,77 @@ async def create_payment(
     )
     await db.commit()
     return PaymentIntentOut(**client)
+
+
+@router.post(
+    "/bookings/{booking_id}/checkout-session",
+    response_model=CheckoutSessionOut,
+    status_code=201,
+)
+async def create_checkout_session(
+    booking_id: UUID,
+    payload: CheckoutSessionIn,
+    response: Response,
+    auth: AuthDep,
+    db: SessionDep,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> CheckoutSessionOut:
+    """Create/reuse the Razorpay intent and issue one single-use checkout URL.
+
+    Authenticated and customer-only. The browser-facing capability is bound to
+    the payment, booking and server-owned amount; no amount is accepted here.
+    """
+    idempotency_key = payment_service.validate_idempotency_key(idempotency_key)
+    booking = await db.get(Booking, booking_id)
+    if booking is None:
+        raise ApiError("not_found", "Booking not found", status_code=404)
+
+    payment, checkout_url, _token, expires_at = (
+        await payment_service.create_checkout_session(
+            db,
+            booking=booking,
+            user=auth.user,
+            method=payload.method,
+            idempotency_key=idempotency_key,
+        )
+    )
+    await db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    return CheckoutSessionOut(
+        payment_id=payment.id,
+        method=payment.method,
+        amount_paise=payment.amount_paise,
+        currency=payment.currency,
+        checkout_url=checkout_url,
+        expires_at=expires_at,
+    )
+
+
+@router.post(
+    "/checkout-sessions/exchange",
+    response_model=CheckoutExchangeOut,
+)
+@limiter.limit("20/minute")
+async def exchange_checkout_session(
+    request: Request,
+    response: Response,
+    payload: CheckoutExchangeIn,
+    db: SessionDep,
+) -> CheckoutExchangeOut:
+    """Public, token-only exchange used by the future Web checkout page.
+
+    No cookie, CSRF token or access token is accepted or required. The
+    single-use capability is the authentication; the response contains only
+    public checkout data and never gateway secrets or customer PII.
+    """
+    data = await payment_service.exchange_checkout_session(
+        db, token=payload.token
+    )
+    await db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    return CheckoutExchangeOut(**data)
 
 
 @router.get("/bookings/{booking_id}", response_model=list[PaymentOut])
