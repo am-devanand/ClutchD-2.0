@@ -27,14 +27,16 @@ import {
   StateView,
 } from "@clutchd/mobile-core/ui";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AppState,
   Pressable,
   RefreshControl,
   StyleSheet,
   View,
 } from "react-native";
 
+import { PaymentPanel } from "../../../src/components/payment-panel.tsx";
 import {
   cancelBooking,
   fetchBooking,
@@ -42,6 +44,9 @@ import {
   type CancelReason,
 } from "../../../src/lib/booking-api.ts";
 import { messageKeyFor } from "../../../src/lib/errors.ts";
+import { fetchBookingPayments } from "../../../src/lib/payment-api.ts";
+import { subscribeAppStateRefresh } from "../../../src/lib/payment-flow.ts";
+import { derivePaymentRecovery } from "../../../src/lib/payments.ts";
 import { useI18n } from "../../../src/providers/i18n-provider.tsx";
 import { useSession } from "../../../src/providers/session-provider.tsx";
 
@@ -102,22 +107,44 @@ export default function BookingDetailScreen() {
     (signal) => fetchBookingEvents(api, bookingId ?? "", signal),
     [bookingId],
   );
+  const payments = useApiResource(
+    (signal) => fetchBookingPayments(api, bookingId ?? "", signal),
+    [bookingId],
+  );
 
   const refetchBooking = booking.refetch;
   const refetchEvents = events.refetch;
+  const refetchPayments = payments.refetch;
 
   // Tracks screen focus so the polling effect can stop on blur/unmount. A tab
   // screen stays mounted when the customer switches away, so `useEffect` alone
   // would keep polling a job nobody is looking at.
   const [focused, setFocused] = useState(false);
 
+  // Focus, pull-to-refresh, polling and the browser return can race. One
+  // guarded refresh keeps the newest server state from being overwritten by a
+  // slower earlier response.
+  const refreshInFlight = useRef(false);
+  const reloadAll = useCallback(async () => {
+    if (refreshInFlight.current) return;
+    refreshInFlight.current = true;
+    try {
+      await Promise.all([
+        refetchBooking(),
+        refetchEvents(),
+        refetchPayments(),
+      ]);
+    } finally {
+      refreshInFlight.current = false;
+    }
+  }, [refetchBooking, refetchEvents, refetchPayments]);
+
   useFocusEffect(
     useCallback(() => {
       setFocused(true);
-      refetchBooking();
-      refetchEvents();
+      void reloadAll();
       return () => setFocused(false);
-    }, [refetchBooking, refetchEvents]),
+    }, [reloadAll]),
   );
 
   // Poll only while the screen is focused and the job is still moving. A
@@ -127,11 +154,23 @@ export default function BookingDetailScreen() {
     const status = booking.data?.status;
     if (!focused || !status || TERMINAL.has(status)) return;
     const timer = setInterval(() => {
-      refetchBooking();
-      refetchEvents();
+      void reloadAll();
     }, POLL_MS);
     return () => clearInterval(timer);
-  }, [focused, booking.data?.status, refetchBooking, refetchEvents]);
+  }, [focused, booking.data?.status, reloadAll]);
+
+  // A payment captured while the app was backgrounded is reconciled by the
+  // server; returning to the foreground only refetches its state.
+  useEffect(() => {
+    if (!focused) return;
+    return subscribeAppStateRefresh(
+      AppState,
+      () => focused,
+      () => {
+        void reloadAll();
+      },
+    );
+  }, [focused, reloadAll]);
 
   const [cancelReason, setCancelReason] = useState<CancelReason>("changed_mind");
   const [cancelPickerOpen, setCancelPickerOpen] = useState(false);
@@ -140,11 +179,6 @@ export default function BookingDetailScreen() {
     if (!bookingId) return null;
     return cancelBooking(api, bookingId, cancelReason, null, signal);
   });
-
-  const reloadAll = () => {
-    booking.refetch();
-    events.refetch();
-  };
 
   if (!bookingId) {
     return (
@@ -198,6 +232,7 @@ export default function BookingDetailScreen() {
   const issue = getIssueTag(data.issue_tag);
   const service = getService(data.service_id);
   const title = labelFor(issue, locale) || labelFor(service, locale) || t("book.title");
+  const recovery = payments.data ? derivePaymentRecovery(payments.data) : null;
   const isScheduledSearch =
     data.status === "searching" && Boolean(data.scheduled_at);
   const mapKey = statusMessageKey(data.status, isScheduledSearch);
@@ -221,7 +256,9 @@ export default function BookingDetailScreen() {
     <Screen
       refreshControl={
         <RefreshControl
-          refreshing={booking.refreshing || events.refreshing}
+          refreshing={
+            booking.refreshing || events.refreshing || payments.refreshing
+          }
           onRefresh={reloadAll}
           tintColor={colors.electric}
         />
@@ -342,6 +379,32 @@ export default function BookingDetailScreen() {
           </View>
           <View style={styles.row}>
             <AppText variant="caption" tone="inkFaint">
+              {t("book.estimate.convenience")}
+            </AppText>
+            <AppText variant="body" style={styles.rowValue}>
+              {formatPaise(data.convenience_fee_paise)}
+            </AppText>
+          </View>
+          {data.cancellation_fee_paise > 0 ? (
+            <View style={styles.row}>
+              <AppText variant="caption" tone="inkFaint">
+                {t("book.detail.cancelFeeLine")}
+              </AppText>
+              <AppText variant="body" style={styles.rowValue}>
+                {formatPaise(data.cancellation_fee_paise)}
+              </AppText>
+            </View>
+          ) : null}
+          <View style={styles.row}>
+            <AppText variant="caption" tone="inkFaint">
+              {t("book.detail.subtotal")}
+            </AppText>
+            <AppText variant="body" style={styles.rowValue}>
+              {formatPaise(data.subtotal_paise)}
+            </AppText>
+          </View>
+          <View style={styles.row}>
+            <AppText variant="caption" tone="inkFaint">
               {t("book.estimate.gst", { rate: data.gst_rate_bp / 100 })}
             </AppText>
             <AppText variant="body" style={styles.rowValue}>
@@ -356,6 +419,15 @@ export default function BookingDetailScreen() {
           </View>
         </Card>
       ) : null}
+
+      <PaymentPanel
+        booking={data}
+        recovery={recovery}
+        error={payments.error}
+        loading={payments.loading || payments.refreshing}
+        onReload={reloadAll}
+        onRecovered={reloadAll}
+      />
 
       {data.status === "cancelled" ? (
         <Card style={styles.section}>

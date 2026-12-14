@@ -10,7 +10,13 @@
   `apps/web/src/app/pay/page.tsx`,
   `apps/web/src/app/pay/return/page.tsx`,
   `apps/web/src/lib/checkout.ts`,
-  `apps/web/next.config.ts`
+  `apps/web/next.config.ts`,
+  `apps/mobile-customer/app/(app)/booking/[id].tsx`,
+  `apps/mobile-customer/app/(app)/payment/return.tsx`,
+  `apps/mobile-customer/src/lib/payment-api.ts`,
+  `apps/mobile-customer/src/lib/payment-flow.ts`,
+  `apps/mobile-customer/src/lib/payments.ts`,
+  `apps/mobile-customer/src/components/payment-panel.tsx`
 
 ## Context
 
@@ -228,6 +234,78 @@ The routes are deliberately outside the authenticated Web shell:
   completes the booking.
 - No card data, UPI credentials or Razorpay secret enters the app bundle.
 
+### Native Customer app (PR 3)
+
+The Customer app consumes the authenticated endpoints only. It never calls the
+public exchange, the token endpoint from the browser, the legacy intent endpoint
+first, or any capture/verification endpoint.
+
+#### Booking payment panel
+
+- `app/(app)/booking/[id].tsx` keeps its existing timeline, cancellation,
+  provider and navigation behaviour and adds one payment panel plus the
+  server-owned invoice lines (service, travel, convenience fee, cancellation fee
+  when present, subtotal, GST and total). Amounts remain integer paise rendered
+  with `formatPaise()`; the client never recomputes a total.
+- The payment list from `GET /api/v1/payments/bookings/{booking_id}` is the only
+  payment authority. Recovery precedence is: captured without a reconciliation
+  flag → paid; reconciliation flag or `refund_pending` → blocked; `refunded` →
+  refunded; active `created`/`pending` → resume (Razorpay) or informational
+  waiting (cash/QR); otherwise no active attempt.
+- Cash and QR remain informational waiting states. The Customer cannot confirm
+  cash (provider-authorized) or QR (admin-authorized).
+- A payment-list request or parsing failure shows a verification error and retry
+  and hides the Pay CTA; it is never converted into an empty list.
+- Cancel-attempt is offered only for an active Razorpay attempt, requires an
+  explicit confirmation and cancels the payment attempt, never the booking.
+
+#### Checkout creation and system browser
+
+- The panel calls
+  `POST /api/v1/payments/bookings/{booking_id}/checkout-session` with
+  `{"method":"razorpay"}` through the existing authenticated `ApiClient`, so
+  bearer injection and one refresh-and-retry are unchanged.
+- Each uncertain request carries one generated `Idempotency-Key` (1–80 printable
+  ASCII). The key is kept while the outcome is unknown and cleared only after the
+  server returns a usable session, so a retry of the same request does not create
+  a second intent/order. A single-flight guard ignores duplicate taps.
+- The response is validated before the browser opens: UUID `payment_id`,
+  `method = razorpay`, positive safe-integer paise, `INR`, parseable future
+  expiry, and an HTTPS URL whose path is exactly `/pay`, with no query or
+  credentials and a non-empty `t` fragment token. The URL and token are never
+  logged or displayed.
+- Checkout opens with
+  `WebBrowser.openAuthSessionAsync(checkoutUrl, "clutchd-customer://payment/return")`.
+  The browser result type, returned URL and query parameters are ignored.
+
+#### Recovery, deep link and receipt
+
+- After every browser outcome (success, cancel, dismiss or launch failure) the
+  app refetches the booking and its payment list immediately, then retries on a
+  bounded schedule of 2s, 5s, 10s and 20s while the server still reports an
+  active attempt for a `payment_pending` booking. A late webhook is discovered by
+  this polling, focus refresh or the existing 15s booking poll; after the window,
+  the customer can refresh manually.
+- `app/(app)/payment/return.tsx` is a hidden Tabs route. It reads only the local
+  recovery context, refetches booking and payments, and navigates to the booking
+  detail after an authoritative read. No context, an expired context or an
+  unavailable API produces a neutral retry state, never a success claim.
+- SecureStore holds only `{booking_id, created_at}` under an explicit key. The
+  context expires after 24 hours, is validated before use, and is cleared after
+  an authoritative read. Checkout URL, token, signature, payment data and
+  browser status are never persisted.
+- The booking detail refreshes on focus and on a focused `background`/`inactive`
+  → `active` AppState transition, with one guarded refresh to prevent concurrent
+  refetches. The app layout renders a loading screen while the session is
+  restoring so a cold-start deep link is not lost.
+- A receipt is rendered only for a server-captured payment without a
+  reconciliation flag. It shows booking reference, service, provider, amount and
+  currency, method, capture time, gateway payment reference and status from the
+  server response. No PDF and no receipt endpoint are introduced.
+- English and Tamil copy covers every panel state and checkout error code through
+  `messageKeyFor()`. No backend route, model, migration or Provider screen is
+  changed.
+
 ### Explicit exclusions
 
 - No embedded WebView.
@@ -248,10 +326,13 @@ The routes are deliberately outside the authenticated Web shell:
   strips the fragment before the exchange and keeps the token in memory only.
 - A system-browser redirect can be slow or unreliable for some UPI flows; the
   app must poll/refetch and offer a manual refresh rather than show success.
+- The native Customer app now owns one payment panel, one hidden return route
+  and a small SecureStore recovery context. It creates no payment state locally;
+  every displayed state is derived from the server's booking and payment list.
 - The public page and token table are new operational surfaces that need
   staging verification before any production claim.
-- Razorpay sandbox end-to-end is **not** claimed by this ADR, PR 1 or PR 2. It is
-  a later staging acceptance step.
+- Razorpay sandbox end-to-end is **not** claimed by this ADR or any of PR 1–3. It
+  is a later staging acceptance step.
 
 ## Open items
 
@@ -259,7 +340,13 @@ The routes are deliberately outside the authenticated Web shell:
   contain a guessed domain.
 - Universal links versus the `clutchd-customer://` scheme are a later hardening
   decision. Return parameters are always untrusted.
-- PR 1 supplied the token endpoints and PR 2 the public Web surface above. The
-  native payment experience (PR 3) is still out of scope here.
+- PR 1 supplied the token endpoints, PR 2 the public Web surface and PR 3 the
+  native Customer panel, system-browser launch, deep-link return, SecureStore
+  recovery and receipt view.
+- **Outstanding security follow-up (PR 2):** the production CSP still contains
+  `'unsafe-inline'`. It must be removed or nonce-scoped before staging
+  acceptance. This PR does not change the Web app and does not claim that issue
+  as resolved.
 - Real Razorpay sandbox end-to-end remains a staging acceptance step after the
-  dashboard allowlisting and keys described above.
+  dashboard allowlisting and keys described above. It must cover bank/UPI and
+  3-D Secure returns, a delayed webhook, and a refund/reconciliation path.
