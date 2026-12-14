@@ -6,7 +6,11 @@
 - **Parent:** `docs/decisions/ADR-0006-payments-and-new-architecture.md`
 - **Related:** `apps/api/app/services/payments.py`,
   `apps/api/app/api/v1/payments.py`,
-  `apps/api/migrations/versions/0007_payment_checkout_sessions.py`
+  `apps/api/migrations/versions/0007_payment_checkout_sessions.py`,
+  `apps/web/src/app/pay/page.tsx`,
+  `apps/web/src/app/pay/return/page.tsx`,
+  `apps/web/src/lib/checkout.ts`,
+  `apps/web/next.config.ts`
 
 ## Context
 
@@ -142,6 +146,80 @@ Response `200`:
 The exchange never captures a payment, changes booking status, modifies the
 invoice, or creates another Razorpay order. Rate limit: `20/minute` per client.
 
+### Public Web checkout (PR 2)
+
+The public Web surface is two routes in `apps/web`:
+
+- `/pay` — reads the capability token from the URL **fragment** (`#t=…`),
+  immediately removes it with `history.replaceState`, exchanges it exactly once
+  and renders Razorpay Standard Checkout.
+- `/pay/return` — a neutral handoff page. It never reads a status, payment id,
+  signature or other query parameter and always links to
+  `clutchd-customer://payment/return`.
+
+The routes are deliberately outside the authenticated Web shell:
+
+- No cookie session, CSRF header, session refresh or `/api/v1/me` request.
+- No marketing header, customer navigation, login controls or footer.
+- No `ServiceLocationProvider`, so a checkout visit cannot trigger GPS or a
+  geocode lookup.
+- `SessionProvider` and `RootShell` skip their authenticated bootstrap for
+  `isPublicCheckoutRoute()`.
+
+#### Token handling in the browser
+
+- The token is read only from `window.location.hash`.
+- The fragment is stripped before the exchange; the token is never moved into
+  the query string, storage, a log or a referrer.
+- The exchange uses a direct `fetch` with `credentials: "omit"`,
+  `cache: "no-store"` and `referrerPolicy: "no-referrer"`.
+- A React ref guard keeps the exchange to one request even when Strict Mode
+  double-invokes the mount effect.
+- Missing, invalid, expired and stale tokens show localised recovery copy and a
+  return-to-app link; they do not retry automatically or create a new session.
+- The response is validated before use: payment UUID, method, positive safe
+  integer `amount_paise`, `INR`, `order_` id, `rzp_test_`/`rzp_live_` key,
+  parseable future expiry and a non-empty booking reference. A malformed
+  response is rejected rather than partially rendered.
+
+#### Gateways and handler behaviour
+
+- Checkout uses Razorpay **Standard Web Checkout**
+  (`https://checkout.razorpay.com/v1/checkout.js`) loaded on the payment button
+  press and at most once per document.
+- The amount, order, currency and Razorpay key come only from the exchange
+  response; there is no editable amount field.
+- The integration uses `handler` and `modal.ondismiss`. It does **not** set
+  `callback_url` and does not prefill customer PII.
+- The `handler` is a browser UX event only. It navigates to `/pay/return`
+  without a status or sensitive parameter. It does not capture a payment, verify
+  a signature, claim success or change booking state.
+- Dismissing the modal shows a recovery state with return-to-app and refresh
+  options; it does not request a new checkout session or exchange the token
+  again.
+- A failed script load shows a safe retry state; a retry may reload the script
+  but never re-exchanges the token.
+
+#### Deployment configuration and headers
+
+- `PUBLIC_CHECKOUT_ORIGIN` must equal the deployed Web origin exactly (scheme,
+  host and port); it is both the `checkout_url` origin and an allowed CORS /
+  browser origin for the exchange.
+- `NEXT_PUBLIC_API_URL` must be the API origin at build and runtime. The Next.js
+  CSP derives `connect-src` from it, so a mismatched value blocks the exchange.
+- `/pay` and `/pay/return` send `Cache-Control: no-store`, `Pragma: no-cache`,
+  `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex, nofollow`,
+  `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, a restrictive
+  `Permissions-Policy` and a `frame-ancestors 'none'` CSP.
+- The CSP names every source explicitly — no wildcard. It allows the Web origin,
+  the configured API origin, Razorpay Checkout (`checkout.razorpay.com`),
+  Razorpay API (`api.razorpay.com`), the Razorpay Lumberjack telemetry origins
+  and `cdn.razorpay.com` for images. `'unsafe-eval'` is development-only.
+- Razorpay dashboard prerequisites (staging): the deployed public checkout
+  origin must be allowlisted for Checkout, test keys must be issued for the
+  staging account, and the webhook endpoint/secret must be configured. The
+  `rzp_test_…` key is the only gateway value that reaches the browser.
+
 ### Browser handoff and capture
 
 - Checkout runs in a real system browser.
@@ -164,15 +242,16 @@ invoice, or creates another Razorpay order. Rate limit: `20/minute` per client.
 ## Consequences
 
 - The native app needs no Web session and no new npm dependency; the API exposes
-  one small public surface.
+  one small public surface and the Web app one public checkout route pair.
 - The token is a bearer capability for a short window, so it is delivered in the
-  URL fragment, stored hashed, never logged and expires quickly.
+  URL fragment, stored hashed, never logged and expires quickly. The public page
+  strips the fragment before the exchange and keeps the token in memory only.
 - A system-browser redirect can be slow or unreliable for some UPI flows; the
   app must poll/refetch and offer a manual refresh rather than show success.
 - The public page and token table are new operational surfaces that need
   staging verification before any production claim.
-- Razorpay sandbox end-to-end is **not** claimed by this ADR or by PR 1. It is a
-  later staging acceptance step.
+- Razorpay sandbox end-to-end is **not** claimed by this ADR, PR 1 or PR 2. It is
+  a later staging acceptance step.
 
 ## Open items
 
@@ -180,5 +259,7 @@ invoice, or creates another Razorpay order. Rate limit: `20/minute` per client.
   contain a guessed domain.
 - Universal links versus the `clutchd-customer://` scheme are a later hardening
   decision. Return parameters are always untrusted.
-- The public checkout page (PR 2) and native payment experience (PR 3) are out
-  of scope here.
+- PR 1 supplied the token endpoints and PR 2 the public Web surface above. The
+  native payment experience (PR 3) is still out of scope here.
+- Real Razorpay sandbox end-to-end remains a staging acceptance step after the
+  dashboard allowlisting and keys described above.

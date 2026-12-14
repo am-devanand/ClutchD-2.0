@@ -981,6 +981,52 @@ export const en = {
   "providers.expertise": "Expertise",
   "providers.reviews": "{count} reviews",
   "providers.distance": "{distance} away",
+  "checkout.brand": "Secure checkout",
+  "checkout.loading": "Preparing your secure checkout…",
+  "checkout.title": "Complete your payment",
+  "checkout.subtitle": "Pay securely for your ClutchD booking.",
+  "checkout.amountLabel": "Amount due",
+  "checkout.amountLocked": "Set by ClutchD. It cannot be changed on this page.",
+  "checkout.referenceLabel": "Booking reference",
+  "checkout.pay": "Pay {amount} securely",
+  "checkout.opening": "Opening secure payment…",
+  "checkout.secureNote":
+    "You will complete the payment in Razorpay. ClutchD confirms the payment only after the gateway notifies us.",
+  "checkout.footerNote": "Secure payment · ClutchD",
+  "checkout.returnToApp": "Return to ClutchD",
+  "checkout.missing.title": "Open checkout from ClutchD",
+  "checkout.missing.body":
+    "This page needs a checkout link from the ClutchD app. Return to the app and start the payment again.",
+  "checkout.invalid.title": "This checkout link is not valid",
+  "checkout.invalid.body":
+    "The link may be incomplete, already used or expired. Return to the ClutchD app and start the payment again.",
+  "checkout.expired.title": "This checkout has expired",
+  "checkout.expired.body":
+    "Return to the ClutchD app and start the payment again to get a fresh checkout link.",
+  "checkout.stale.title": "This checkout is out of date",
+  "checkout.stale.body":
+    "The booking or amount changed. Return to the ClutchD app, refresh the booking, then start the payment again.",
+  "checkout.unavailable.title": "Checkout is unavailable",
+  "checkout.unavailable.body":
+    "Online payment is not available right now. Return to the ClutchD app and try again later.",
+  "checkout.network.title": "We could not reach the payment service",
+  "checkout.network.body":
+    "Check your connection, then return to the ClutchD app and start the payment again.",
+  "checkout.error.title": "Something went wrong",
+  "checkout.error.body": "Return to the ClutchD app and start the payment again.",
+  "checkout.dismissed.title": "Checkout closed",
+  "checkout.dismissed.body":
+    "No payment was confirmed on this page. Return to ClutchD to refresh the payment status.",
+  "checkout.script.title": "The payment window could not open",
+  "checkout.script.body":
+    "Check your connection and try again. If it still fails, return to ClutchD.",
+  "checkout.script.retry": "Try again",
+  "checkout.return.title": "Checkout ended",
+  "checkout.return.body":
+    "Return to ClutchD to check whether your payment was received. This page cannot confirm a payment.",
+  "checkout.return.cta": "Open ClutchD",
+  "checkout.return.note":
+    "Payment status is confirmed securely by ClutchD, not by this browser page.",
 } as const;
 
 export type TranslationKey = keyof typeof en;

@@ -53,3 +53,15 @@ export function isCustomerAppRoute(pathname: string | null | undefined): boolean
     (prefix) => path === prefix || path.startsWith(`${prefix}/`),
   );
 }
+
+/**
+ * Public checkout routes are opened by the native Customer app in a system
+ * browser. They must never depend on a Web session, the customer chrome or the
+ * service-location bootstrap, so the layout and session provider check this
+ * predicate before doing any authenticated work.
+ */
+export function isPublicCheckoutRoute(pathname: string | null | undefined): boolean {
+  if (!pathname) return false;
+  const path = pathname.split("?")[0] ?? pathname;
+  return path === "/pay" || path.startsWith("/pay/");
+}
