@@ -20,6 +20,7 @@ import {
   COIMBATORE_CENTRE,
   capabilityOptions,
   expertiseForServices,
+  expertiseForUpdate,
   unknownExpertiseIds,
   unknownServiceIds,
 } from "../../src/lib/capabilities.ts";
@@ -104,10 +105,15 @@ export default function CapabilityScreen() {
 
   const update = useAsyncAction(async (signal) => {
     if (!providerId) return;
+    // Keep expertise the provider already declared; only add what the newly
+    // selected services imply. The server unions the two lists as well.
     await updateCapabilities(
       api,
       providerId,
-      { services, expertise: derivedExpertise },
+      {
+        services,
+        expertise: expertiseForUpdate(existing?.expertise ?? [], services),
+      },
       signal,
     );
     await reloadAsync();

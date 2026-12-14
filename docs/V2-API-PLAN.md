@@ -157,7 +157,7 @@ without a session.
 | POST | `` | 201; create mechanic / virtual_garage / physical_garage; grants provider role; `expertise` and `services` are canonical ids |
 | GET | `/me` | all providers owned/membered by caller |
 | GET | `/{provider_id}` | provider detail |
-| PATCH | `/{provider_id}` | owner/manager only; availability, location, profile, `expertise`, `services` (a capabilities write replaces both lists and re-derives the expertise union) |
+| PATCH | `/{provider_id}` | owner/manager only; availability, location, profile, `expertise`, `services` (a supplied list replaces the saved rows; a services-only write unions with the saved expertise) |
 | POST | `/{provider_id}/kyc` | 201; masked identifier + file key |
 | GET | `/{provider_id}/kyc` | owner/manager/admin; status list |
 
@@ -173,9 +173,10 @@ offer creation can never disagree about which providers are eligible.
 both with `details.unknown` / `details.service_id`. The persisted expertise is
 the union of the submitted expertise and the expertise implied by the submitted
 services (`app/services/providers.py::_validate_tags`). A capabilities `PATCH`
-replaces both lists on the provider, so no stale `ProviderExpertise` or
-`ProviderService` row is left behind, and the route re-checks ownership through
-the existing `owned_provider` dependency. A provider may still declare an
+replaces a supplied list, so no stale `ProviderExpertise` or `ProviderService`
+row is left behind; when only `services` is sent, the saved expertise is kept and
+unioned with the expertise of the new services. The route re-checks ownership
+through the existing `owned_provider` dependency. A provider may still declare an
 expertise that its services do not imply. That is the existing V1 business rule
 (expertise, not service, is the dispatch signal) and this milestone does not
 change it.

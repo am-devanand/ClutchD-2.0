@@ -22,6 +22,7 @@ from app.domain.taxonomy import (
     ServiceExpertiseMissingError,
     UnknownServiceError,
     dispatch_expertise,
+    issue_tags,
 )
 from tests.conftest import auth_header, register
 from tests.test_booking_flow import create_vehicle, make_admin
@@ -516,3 +517,197 @@ async def test_service_only_estimate_reports_a_matching_provider(
     )
     assert unrelated.status_code == 200, unrelated.text
     assert unrelated.json()["provider_available"] is False
+
+
+# --------------------------------------------------------------------------- #
+# Capability writes and remaining dispatch rules
+# --------------------------------------------------------------------------- #
+
+
+async def _create_provider(client, token: str, **overrides: object):
+    body = {
+        "kind": "mechanic",
+        "display_name": "Capability Test",
+        "lat": ORIGIN[0],
+        "lon": ORIGIN[1],
+    }
+    body.update(overrides)
+    return await client.post(
+        "/api/v1/providers", json=body, headers=auth_header(token)
+    )
+
+
+@pytest.mark.asyncio
+async def test_search_with_both_inputs_keeps_issue_tag_precedence(
+    app_client, db_session
+) -> None:
+    customer = await register(app_client, email="search-both@example.com")
+    admin_token = await make_admin(db_session)
+    tyres = await _verified_provider(
+        app_client,
+        admin_token,
+        email="search-both-tyres@example.com",
+        expertise=["tires"],
+        services=["flat_tyre_help"],
+    )
+    brakes = await _verified_provider(
+        app_client,
+        admin_token,
+        email="search-both-brakes@example.com",
+        expertise=["brakes"],
+        services=["brake_repair"],
+    )
+
+    search = await app_client.get(
+        "/api/v1/providers/search",
+        params={
+            "lat": ORIGIN[0],
+            "lon": ORIGIN[1],
+            "issue_tag": "brake_issue",
+            "service_id": "flat_tyre_help",
+        },
+        headers=auth_header(customer["access_token"]),
+    )
+    assert search.status_code == 200, search.text
+    assert [item["id"] for item in search.json()] == [brakes["id"]]
+    assert tyres["id"] not in [item["id"] for item in search.json()]
+
+
+@pytest.mark.asyncio
+async def test_onboarding_validates_and_derives_expertise(app_client) -> None:
+    account = await register(app_client, email="onboard-owner@example.com")
+    token = account["access_token"]
+
+    invalid = await _create_provider(
+        app_client, token, services=["not_a_service"]
+    )
+    assert invalid.status_code == 422, invalid.text
+    assert invalid.json()["error"]["code"] == "unknown_service"
+
+    created = await _create_provider(
+        app_client,
+        token,
+        expertise=["engine"],
+        services=["brake_repair", "flat_tyre_help", "flat_tyre_help"],
+    )
+    assert created.status_code == 201, created.text
+    provider = created.json()
+    assert provider["expertise"] == ["brakes", "engine", "tires"]
+    assert provider["services"] == ["brake_repair", "flat_tyre_help"]
+
+
+@pytest.mark.asyncio
+async def test_onboarding_accepts_an_unmapped_service_without_dispatch(
+    app_client,
+) -> None:
+    # A provider may offer "towing" even though the taxonomy maps it to no
+    # expertise; onboarding must not invent an expertise for it.
+    account = await register(app_client, email="tow-owner@example.com")
+    created = await _create_provider(
+        app_client, account["access_token"], services=["towing"]
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["services"] == ["towing"]
+    assert created.json()["expertise"] == []
+
+
+@pytest.mark.asyncio
+async def test_capability_patch_preserves_declared_expertise_and_rejects_unknown(
+    app_client,
+) -> None:
+    owner = await register(app_client, email="patch-owner@example.com")
+    token = owner["access_token"]
+    created = await _create_provider(
+        app_client, token, expertise=["engine"], services=["brake_repair"]
+    )
+    assert created.status_code == 201, created.text
+    provider_id = created.json()["id"]
+
+    updated = await app_client.patch(
+        f"/api/v1/providers/{provider_id}",
+        json={"services": ["flat_tyre_help"]},
+        headers=auth_header(token),
+    )
+    assert updated.status_code == 200, updated.text
+    body = updated.json()
+    # The declared "engine" and the previously implied "brakes" survive; the
+    # new service adds "tires". No stale service row remains.
+    assert body["expertise"] == ["brakes", "engine", "tires"]
+    assert body["services"] == ["flat_tyre_help"]
+
+    rejected = await app_client.patch(
+        f"/api/v1/providers/{provider_id}",
+        json={"services": ["not_a_service"]},
+        headers=auth_header(token),
+    )
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["error"]["code"] == "unknown_service"
+
+    unchanged = await app_client.get(
+        f"/api/v1/providers/{provider_id}", headers=auth_header(token)
+    )
+    assert unchanged.status_code == 200, unchanged.text
+    assert unchanged.json()["services"] == ["flat_tyre_help"]
+    assert unchanged.json()["expertise"] == ["brakes", "engine", "tires"]
+
+
+@pytest.mark.asyncio
+async def test_provider_with_expertise_only_receives_service_booking(
+    app_client, db_session
+) -> None:
+    # Dispatch matches expertise, not the provider's service list: a provider
+    # that declared "tires" without naming every tyre service still gets the job.
+    customer = await register(app_client, email="expertise-only-customer@example.com")
+    vehicle = await create_vehicle(app_client, customer["access_token"])
+
+    admin_token = await make_admin(db_session)
+    tyres = await _verified_provider(
+        app_client,
+        admin_token,
+        email="expertise-only-tyres@example.com",
+        expertise=["tires"],
+        services=[],
+    )
+
+    booking = await _create_booking(
+        app_client,
+        customer["access_token"],
+        vehicle["id"],
+        issue_tag=None,
+        service_id="flat_tyre_help",
+    )
+    assert booking.status_code == 201, booking.text
+    assert await _offer_provider_ids(app_client, tyres) == [booking.json()["id"]]
+
+
+@pytest.mark.asyncio
+async def test_service_only_estimate_uses_the_canonical_service_band(
+    app_client, db_session
+) -> None:
+    customer = await register(app_client, email="band-customer@example.com")
+    vehicle = await create_vehicle(app_client, customer["access_token"])
+
+    admin_token = await make_admin(db_session)
+    await _verified_provider(
+        app_client,
+        admin_token,
+        email="band-tyres@example.com",
+        expertise=["tires"],
+        services=["flat_tyre_help"],
+    )
+
+    estimate = await app_client.post(
+        "/api/v1/bookings/estimate",
+        json={
+            "vehicle_id": vehicle["id"],
+            "service_id": "flat_tyre_help",
+            "lat": ORIGIN[0],
+            "lon": ORIGIN[1],
+        },
+        headers=auth_header(customer["access_token"]),
+    )
+    assert estimate.status_code == 200, estimate.text
+    tires = [tag for tag in issue_tags().values() if tag.expertise == "tires"]
+    assert tires
+    assert estimate.json()["service_paise_min"] == min(tag.min_paise for tag in tires)
+    assert estimate.json()["service_paise_max"] == max(tag.max_paise for tag in tires)

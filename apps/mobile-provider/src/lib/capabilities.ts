@@ -54,6 +54,22 @@ export function expertiseForServices(serviceIds: readonly string[]): string[] {
   return [...derived].sort();
 }
 
+/**
+ * Expertise to send when editing an existing provider.
+ *
+ * The saved expertise is preserved. A provider may declare expertise that its
+ * services do not imply (the existing V1 rule), so an edit must not silently
+ * remove dispatch eligibility the owner never chose to remove.
+ */
+export function expertiseForUpdate(
+  existingExpertise: readonly string[],
+  serviceIds: readonly string[],
+): string[] {
+  return [
+    ...new Set([...existingExpertise, ...expertiseForServices(serviceIds)]),
+  ].sort();
+}
+
 /** True only for an id that exists in the canonical taxonomy. */
 export function isKnownService(serviceId: string): boolean {
   return getService(serviceId) !== null;

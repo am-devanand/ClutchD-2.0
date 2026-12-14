@@ -85,6 +85,7 @@ def _validate_tags(expertise: list[str], services: list[str]) -> list[str]:
                 "unknown_service",
                 f"Unknown service id: {service_id}",
                 status_code=422,
+                details={"service_id": service_id},
             ) from exc
     resolved.discard("")
     return sorted(resolved)
@@ -184,10 +185,15 @@ async def update_provider(
         ]
         resolved = _validate_tags(new_expertise, new_services)
 
+        # Flush the deletes before inserting the replacements. One flush would
+        # insert first and break the (provider_id, id) unique constraints for
+        # any capability that is kept.
         provider.expertise.clear()
+        provider.services.clear()
+        await db.flush()
+
         for item in resolved:
             provider.expertise.append(ProviderExpertise(expertise_id=item))
-        provider.services.clear()
         for item in sorted(set(new_services)):
             provider.services.append(ProviderService(service_id=item))
 

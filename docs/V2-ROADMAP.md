@@ -59,6 +59,9 @@ real provider can accept, serve and get paid; an admin can verify and audit.
       now + TTL`) so they cannot starve an immediate booking that is due.
       Re-dispatch is locked on the booking row and rejected after the cutoff with
       `409 booking_window_closed`; no automatic repeated-dispatch rounds yet.
+      Runnable via the systemd timer (a repository asset, not confirmed
+      deployed), the Compose `expire-offers` oneshot and the audited
+      `POST /admin/offers/sweep`.
 - [x] Service-aware matching: a booking with `service_id` and no `issue_tag`
       resolves the canonical service expertise and offers the job only to
       providers with that expertise. An issue tag still wins when it carries an
@@ -67,9 +70,6 @@ real provider can accept, serve and get paid; an admin can verify and audit.
       matching every available provider.
 - [ ] Product decision needed: services without an expertise (`towing`) cannot be
       dispatched yet; they are rejected instead of broadcast.
-      Runnable via the systemd timer (a repository asset, not confirmed
-      deployed), the Compose `expire-offers` oneshot and the audited
-      `POST /admin/offers/sweep`.
 - [ ] Customer notification when an offer/booking expires (the worker does not
       send push or email yet).
 - [ ] Multi-worker WebSocket fan-out via Redis pub/sub (or sticky sessions as

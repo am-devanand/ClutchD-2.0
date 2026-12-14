@@ -12,6 +12,7 @@ import {
 import {
   capabilityOptions,
   expertiseForServices,
+  expertiseForUpdate,
   isKnownExpertise,
   isKnownService,
   unknownExpertiseIds,
@@ -51,6 +52,20 @@ describe("provider capability selection", () => {
       expertiseForServices(["general_service", "flat_tyre_help"]),
       ["engine", "tires"],
     );
+  });
+
+  it("keeps declared expertise when services are edited", () => {
+    // "engine" was declared without a service that implies it; an edit must
+    // not drop it, while the newly selected services add their expertise.
+    assert.deepEqual(expertiseForUpdate(["engine"], ["brake_repair"]), [
+      "brakes",
+      "engine",
+    ]);
+    // Already-present expertise is de-duplicated.
+    assert.deepEqual(expertiseForUpdate(["tires"], ["flat_tyre_help"]), [
+      "tires",
+    ]);
+    assert.deepEqual(expertiseForUpdate([], []), []);
   });
 
   it("derives nothing from an empty or unmapped selection", () => {
