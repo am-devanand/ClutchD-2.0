@@ -684,6 +684,16 @@ export const en = {
     "This payment attempt was closed. The charge was recorded for review; do not pay again.",
   "error.gateway_error":
     "The payment provider could not start this payment. Try again in a moment.",
+  "error.gateway_not_configured":
+    "Online payment is not set up for this environment. Please contact support.",
+  "error.invalid_method":
+    "This payment method is not available. Use the payment option shown in the app.",
+  "error.checkout_session_invalid":
+    "This checkout link is invalid or has expired. Return to the app and start the payment again.",
+  "error.checkout_stale":
+    "This checkout is out of date because the booking or amount changed. Return to the app, refresh, then pay.",
+  "error.checkout_unavailable":
+    "Online checkout is not available right now. Please try again later.",
   "error.invalid_idempotency_key":
     "This payment attempt could not be verified. Start the payment again.",
   "error.invalid_signature":
