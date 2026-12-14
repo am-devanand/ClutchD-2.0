@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Generic, TypeVar
 
 from app.domain.geo import haversine_m
-from app.domain.taxonomy import issue_tag_to_expertise
+from app.domain.taxonomy import dispatch_expertise
 
 ID = TypeVar("ID", str, int)
 
@@ -77,6 +77,7 @@ def rank_candidates(
     radius_m: float,
     limit: int = 20,
     issue_tag: str | None = None,
+    service_id: str | None = None,
     availability_bonus: float = 0.0,
 ) -> list[Ranked[ID]]:
     """Filter by eligibility/radius, score and order providers deterministically.
@@ -84,13 +85,18 @@ def rank_candidates(
     ``issue_tag`` accepts either an issue id (``flat_tire``) or an expertise id
     (``tires``) — V1's double-mapping bug is covered by
     ``taxonomy.issue_tag_to_expertise``.
+
+    ``service_id`` is used only when the issue tag yields no expertise, so a
+    service-only booking filters by the canonical service expertise instead of
+    matching every provider. ``taxonomy.dispatch_expertise`` owns that rule and
+    raises for an unknown or unmapped service (fail closed).
     """
     if radius_m <= 0:
         raise ValueError("radius_m must be positive")
     if limit < 0:
         raise ValueError("limit must not be negative")
 
-    expertise = issue_tag_to_expertise(issue_tag)
+    expertise = dispatch_expertise(issue_tag, service_id)
     ranked: list[Ranked[ID]] = []
     for candidate in candidates:
         if not _eligible(candidate, expertise):

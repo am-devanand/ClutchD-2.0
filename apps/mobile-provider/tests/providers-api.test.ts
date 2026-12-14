@@ -16,6 +16,7 @@ import {
   finalizeInvoice,
   submitKyc,
   updateAvailability,
+  updateCapabilities,
   updateJobStatus,
 } from "../src/lib/providers-api.ts";
 
@@ -59,6 +60,8 @@ describe("provider API client", () => {
       phone: " +919999999999 ",
       description: "  Trusted garage ",
       addressLine: "  Gandhipuram ",
+      expertise: ["tires", "engine"],
+      services: ["flat_tyre_help", "general_service"],
     });
 
     assert.equal(calls[0]!.method, "POST");
@@ -72,7 +75,48 @@ describe("provider API client", () => {
       phone: "+919999999999",
       description: "Trusted garage",
       address_line: "Gandhipuram",
+      expertise: ["engine", "tires"],
+      services: ["flat_tyre_help", "general_service"],
     });
+  });
+
+  it("sends de-duplicated, sorted capability ids", async () => {
+    const { client, calls } = fakeClient({ id: "p1" });
+    await createProvider(client, {
+      kind: "mechanic",
+      displayName: "Kumar",
+      lat: 11.0168,
+      lon: 76.9558,
+      city: "Coimbatore",
+      expertise: ["tires", "tires"],
+      services: ["tyre_rotation", "flat_tyre_help", "flat_tyre_help"],
+    });
+
+    const body = calls[0]!.options.body as Record<string, unknown>;
+    assert.deepEqual(body.expertise, ["tires"]);
+    assert.deepEqual(body.services, ["flat_tyre_help", "tyre_rotation"]);
+  });
+
+  it("updates capabilities through the owner-only provider patch", async () => {
+    const { client, calls } = fakeClient({ id: "p1" });
+    await updateCapabilities(client, "p1", {
+      services: ["brake_repair", "flat_tyre_help"],
+      expertise: ["brakes", "tires"],
+    });
+
+    assert.equal(calls[0]!.method, "PATCH");
+    assert.equal(calls[0]!.path, "/api/v1/providers/p1");
+    assert.deepEqual(calls[0]!.options.body, {
+      services: ["brake_repair", "flat_tyre_help"],
+      expertise: ["brakes", "tires"],
+    });
+  });
+
+  it("updates services without sending derived expertise when omitted", async () => {
+    const { client, calls } = fakeClient({ id: "p1" });
+    await updateCapabilities(client, "p1", { services: ["brake_repair"] });
+
+    assert.deepEqual(calls[0]!.options.body, { services: ["brake_repair"] });
   });
 
   it("patches availability for one provider", async () => {

@@ -19,6 +19,7 @@ Legend: **Done** · **Next** · **Later** · **Deferred** (not planned for launc
 | Integer-paise domain helpers + plate + geo + matching | Done | `packages/domain`, `apps/api/app/domain` |
 | Auth: Argon2id, JWT access, rotating hashed refresh, CSRF, MFA | Done | `services/auth.py`, `core/security.py`, `core/middleware.py` |
 | Unified provider model with memberships and KYC | Done | `models/provider.py`, `services/providers.py` |
+| Provider capability onboarding (canonical services, derived expertise) and service-aware dispatch | Done | `apps/mobile-provider/app/(app)/capability.tsx`, `src/lib/capabilities.ts`, `domain/taxonomy.py::dispatch_expertise`, `services/providers.py` |
 | Vehicle CRUD | Done | `api/v1/vehicles.py` |
 | Booking state machine, offers, dispatch, cancellation | Done | `domain/booking_state.py`, `services/bookings.py` |
 | Server-owned pricing, GST, night rate, conditional fee | Done | `domain/pricing.py` |
@@ -58,6 +59,14 @@ real provider can accept, serve and get paid; an admin can verify and audit.
       now + TTL`) so they cannot starve an immediate booking that is due.
       Re-dispatch is locked on the booking row and rejected after the cutoff with
       `409 booking_window_closed`; no automatic repeated-dispatch rounds yet.
+- [x] Service-aware matching: a booking with `service_id` and no `issue_tag`
+      resolves the canonical service expertise and offers the job only to
+      providers with that expertise. An issue tag still wins when it carries an
+      expertise. Unknown services and services with no expertise mapping fail
+      closed (`422 unknown_service`, `422 service_not_dispatchable`) instead of
+      matching every available provider.
+- [ ] Product decision needed: services without an expertise (`towing`) cannot be
+      dispatched yet; they are rejected instead of broadcast.
       Runnable via the systemd timer (a repository asset, not confirmed
       deployed), the Compose `expire-offers` oneshot and the audited
       `POST /admin/offers/sweep`.

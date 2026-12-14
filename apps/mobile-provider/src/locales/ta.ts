@@ -124,6 +124,25 @@ export const ta: Record<keyof ProviderDictionary, string> = {
   "capability.error": "சுயவிவரத்தை உருவாக்க முடியவில்லை.",
   "capability.required": "பெயர் மற்றும் இருப்பிடம் தேவை.",
   "capability.alreadyHave": "ஏற்கனவே சுயவிவரம் உள்ளதா?",
+  "capability.servicesTitle": "நீங்கள் வழங்கும் சேவைகள்",
+  "capability.servicesHint":
+    "நீங்கள் செய்யக்கூடிய அனைத்து சேவைகளையும் தேர்ந்தெடுங்கள். ClutchD இந்த சேவைகளுக்கான வேலைகளை மட்டும் அனுப்பும்.",
+  "capability.servicesRequired": "குறைந்தது ஒரு சேவையைத் தேர்ந்தெடுக்கவும்.",
+  "capability.servicesUnknown":
+    "தேர்ந்தெடுத்த சேவைகளில் ஒன்று இப்போது கிடைக்கவில்லை. மீண்டும் தேர்ந்தெடுக்கவும்.",
+  "capability.expertiseUnknown":
+    "கணக்கிடப்பட்ட திறன் மதிப்பு செல்லுபடியாகவில்லை. மீண்டும் தேர்ந்தெடுக்கவும்.",
+  "capability.expertiseTitle": "உங்கள் திறன்",
+  "capability.expertiseHint":
+    "நீங்கள் தேர்ந்தெடுக்கும் சேவைகளிலிருந்து ClutchD உங்கள் திறனைக் கணக்கிடுகிறது.",
+  "capability.expertiseEmpty": "திறனைப் பார்க்க ஒரு சேவையைத் தேர்ந்தெடுக்கவும்.",
+  "capability.editTitle": "உங்கள் சேவைகளைப் புதுப்பிக்கவும்",
+  "capability.editSubtitle":
+    "நீங்கள் வழங்கும் சேவைகளை மாற்றுங்கள். மற்ற சுயவிவர விவரங்கள் மாறாது.",
+  "capability.save": "சேவைகளைச் சேமி",
+  "capability.saving": "சேமிக்கிறது…",
+  "capability.loadingProfile": "உங்கள் சேவைகள் ஏற்றப்படுகின்றன…",
+  "capability.notFound": "இந்த சேவை சுயவிவரம் கிடைக்கவில்லை.",
 
   "offers.title": "சலுகைகள்",
   "offers.empty": "புதிய சலுகைகள் இல்லை",
@@ -245,6 +264,10 @@ export const ta: Record<keyof ProviderDictionary, string> = {
     "கணக்கு நீக்கம் production-readiness கட்டத்திற்கு திட்டமிடப்பட்டுள்ளது. இப்போது தரவை நீக்க support-ஐ தொடர்பு கொள்ளுங்கள்.",
   "account.version": "பதிப்பு {version}",
   "account.switchProfile": "சுயவிவரத்தை மாற்று",
+  "account.services": "நீங்கள் வழங்கும் சேவைகள்",
+  "account.servicesEmpty": "இன்னும் சேவைகள் தேர்ந்தெடுக்கப்படவில்லை.",
+  "account.expertise": "திறன்",
+  "account.editServices": "சேவைகளைத் திருத்து",
 
   "errors.network":
     "உங்கள் இணைய இணைப்பைச் சரிபார்த்து மீண்டும் முயற்சி செய்யுங்கள்.",
@@ -252,6 +275,14 @@ export const ta: Record<keyof ProviderDictionary, string> = {
   "errors.invalid_credentials": "மின்னஞ்சல் அல்லது கடவுச்சொல் தவறானது.",
   "errors.rate_limited":
     "அதிக முயற்சிகள். சிறிது நேரம் கழித்து மீண்டும் முயற்சி செய்யுங்கள்.",
+  "errors.unknown_service":
+    "சேவைகளில் ஒன்று செல்லுபடியாகவில்லை. மீண்டும் தேர்ந்தெடுக்கவும்.",
+  "errors.unknown_expertise":
+    "திறன் மதிப்புகளில் ஒன்று செல்லுபடியாகவில்லை. மீண்டும் தேர்ந்தெடுக்கவும்.",
+  "errors.service_not_dispatchable":
+    "இந்த சேவை இன்னும் முன்பதிவுகளுக்குத் திறக்கப்படவில்லை.",
+  "errors.provider_exists":
+    "இந்த வகை சேவை சுயவிவரம் ஏற்கனவே உங்களிடம் உள்ளது.",
   "errors.validation_error": "நீங்கள் உள்ளிட்ட விவரங்களைச் சரிபார்க்கவும்.",
   "errors.out_of_area": "அந்த இருப்பிடம் எங்கள் தற்போதைய சேவைப் பகுதிக்கு வெளியே உள்ளது.",
   "errors.unauthorized": "மீண்டும் உள்நுழையவும்.",
