@@ -243,6 +243,8 @@ export const ta: Record<keyof CustomerDictionary, string> = {
   "book.detail.cancelReasonTitle": "ஏன் ரத்து செய்கிறீர்கள்?",
   "book.detail.cancelled": "பதிவு ரத்து செய்யப்பட்டது",
   "book.detail.cancelFee": "ரத்து கட்டணம்: {amount}",
+  "book.detail.cancelFeeLine": "ரத்து கட்டணம்",
+  "book.detail.subtotal": "துணை மொத்தம்",
   "book.detail.liveUnavailable":
     "இந்த வேலைக்கு வழங்குநரின் நேரடி இயக்கம் கிடைக்கவில்லை.",
   "book.detail.refresh": "புதுப்பி",
@@ -257,6 +259,65 @@ export const ta: Record<keyof CustomerDictionary, string> = {
   "book.cancelReason.price_too_high": "விலை அதிகம்",
   "book.cancelReason.emergency": "அவசரம்",
   "book.cancelReason.other": "மற்றவை",
+
+  "payment.title": "பணம் செலுத்துதல்",
+  "payment.loading": "உங்கள் பணப்பட்டுவாடா நிலையைச் சரிபார்க்கிறோம்…",
+  "payment.verifyError":
+    "உங்கள் பணப்பட்டுவாடா நிலையைச் சரிபார்க்க முடியவில்லை",
+  "payment.verifyErrorBody":
+    "இரண்டு முறை பணம் வசூலிக்கப்படாது. மீண்டும் பணம் செலுத்தும் முன் நிலையைச் சரிபார்க்கவும்.",
+  "payment.retry": "மீண்டும் சரிபார்",
+  "payment.statusUnknown": "பணப்பட்டுவாடா நிலை கிடைக்கவில்லை",
+  "payment.payOnline": "பாதுகாப்பாக ஆன்லைனில் செலுத்துங்கள்",
+  "payment.payOnlineBody":
+    "Razorpay மூலம் உங்கள் உலாவியில் பணம் செலுத்துவீர்கள். உங்கள் கார்டு அல்லது UPI விவரங்களை ClutchD பார்க்காது.",
+  "payment.resume": "பணம் செலுத்துவதைத் தொடர்",
+  "payment.resumeBody":
+    "உங்கள் ஆன்லைன் பணப்பட்டுவாடா இன்னும் திறந்துள்ளது. பாதுகாப்பான உலாவியில் தொடரவும்.",
+  "payment.active": "பணப்பட்டுவாடா நடைபெறுகிறது",
+  "payment.cashWaiting": "பணப்பட்டுவாடா ஏற்பாடு செய்யப்பட்டது",
+  "payment.cashWaitingBody":
+    "உங்கள் வழங்குநர் பணத்தைப் பெற்று உறுதிப்படுத்துவார். இந்தத் திரை தானாகவே புதுப்பிக்கப்படும்.",
+  "payment.qrWaiting": "UPI QR உறுதிப்படுத்தலுக்காக காத்திருக்கிறது",
+  "payment.qrWaitingBody":
+    "ClutchD குழு பகிர்ந்த QR-ஐ ஸ்கேன் செய்து செலுத்துங்கள். நிர்வாகி சரிபார்த்த பிறகு பணம் உறுதிப்படுத்தப்படும்.",
+  "payment.paid": "பணம் பெறப்பட்டது",
+  "payment.paidBody": "சேவையகம் உங்கள் பணத்தை உறுதிப்படுத்தியது.",
+  "payment.reconciliation": "பணத்தை மறுபரிசீலனை செய்ய வேண்டும்",
+  "payment.reconciliationBody":
+    "இந்தப் பணத்தைச் சரிபார்க்கிறோம். மீண்டும் செலுத்த வேண்டாம். சமீபத்திய நிலையைப் பார்க்க புதுப்பிக்கவும்.",
+  "payment.refunded": "பணம் திரும்ப வழங்கப்பட்டது",
+  "payment.refundedBody":
+    "இந்தப் பணம் திரும்ப வழங்கப்பட்டது. இந்த முயற்சிக்கு மேலும் ஆன்லைன் பணப்பட்டுவாடா கிடைக்காது.",
+  "payment.cancelAttempt": "பணப்பட்டுவாடா முயற்சியை ரத்து செய்",
+  "payment.cancelAttemptTitle":
+    "இந்தப் பணப்பட்டுவாடா முயற்சியை ரத்து செய்யவா?",
+  "payment.cancelAttemptBody":
+    "இது செலுத்தப்படாத ஆன்லைன் பணப்பட்டுவாடா முயற்சியை மட்டும் ரத்து செய்கிறது. உங்கள் பதிவு ரத்து செய்யப்படாது.",
+  "payment.cancelAttemptConfirm": "முயற்சியை ரத்து செய்",
+  "payment.receipt.title": "பணப்பட்டுவாடா ரசீது",
+  "payment.receipt.reference": "பதிவு எண்",
+  "payment.receipt.service": "சேவை",
+  "payment.receipt.provider": "வழங்குநர்",
+  "payment.receipt.amount": "செலுத்திய தொகை",
+  "payment.receipt.method": "பணப்பட்டுவாடா முறை",
+  "payment.receipt.capturedAt": "செலுத்திய தேதி",
+  "payment.receipt.gatewayRef": "பணப்பட்டுவாடா குறிப்பு",
+  "payment.receipt.status": "நிலை",
+  "payment.method.razorpay": "Razorpay (ஆன்லைன்)",
+  "payment.method.cash": "பணம்",
+  "payment.method.qr": "UPI QR",
+  "payment.return.title": "உங்கள் பணத்தைச் சரிபார்க்கிறோம்",
+  "payment.return.body":
+    "ClutchD உடன் உங்கள் பணத்தை உறுதிப்படுத்துகிறோம். காத்திருக்கவும்.",
+  "payment.return.retry": "மீண்டும் சரிபார்",
+  "payment.return.noneTitle": "மீட்க எதுவும் இல்லை",
+  "payment.return.noneBody":
+    "இந்தச் சாதனத்தில் நிலுவையில் உள்ள பணப்பட்டுவாடா கிடைக்கவில்லை. சமீபத்திய நிலையைப் பார்க்க உங்கள் பதிவுகளைத் திறக்கவும்.",
+  "payment.return.viewBookings": "பதிவுகளைப் பார்",
+  "payment.return.errorTitle": "உங்கள் பணத்தைச் சரிபார்க்க முடியவில்லை",
+  "payment.return.errorBody":
+    "உங்கள் பணப்பட்டுவாடா நிலை இன்னும் உறுதிப்படுத்தப்படுகிறது. சரிபார்ப்பை மீண்டும் முயற்சி செய்யுங்கள்; நிலை தெரியும் வரை மீண்டும் செலுத்த வேண்டாம்.",
 
   "tabs.home": "முகப்பு",
   "tabs.bookings": "பதிவுகள்",
@@ -285,6 +346,26 @@ export const ta: Record<keyof CustomerDictionary, string> = {
   "errors.forbidden": "இந்த செயலுக்கு உங்களுக்கு அனுமதி இல்லை.",
   "errors.not_found": "நீங்கள் தேடியதைக் கண்டுபிடிக்க முடியவில்லை.",
   "errors.invalid_status": "இந்த செயல் இப்போது கிடைக்கவில்லை.",
+  "errors.checkout_session_invalid":
+    "இந்தப் பணப்பட்டுவாடா இணைப்பு இனி செல்லாது. மீண்டும் பணம் செலுத்தத் தொடங்குங்கள்.",
+  "errors.checkout_stale":
+    "இந்தப் பணப்பட்டுவாடா அமர்வு காலாவதியானது. மீண்டும் பணம் செலுத்தத் தொடங்குங்கள்.",
+  "errors.checkout_unavailable":
+    "ஆன்லைன் பணப்பட்டுவாடா இப்போது கிடைக்கவில்லை. சிறிது நேரத்தில் மீண்டும் முயற்சி செய்யுங்கள்.",
+  "errors.gateway_not_configured":
+    "இந்தச் சூழலுக்கு ஆன்லைன் பணப்பட்டுவாடா அமைக்கப்படவில்லை.",
+  "errors.invalid_method": "இந்தப் பணப்பட்டுவாடா முறை கிடைக்கவில்லை.",
+  "errors.already_paid": "இந்தப் பதிவுக்கு ஏற்கனவே பணம் செலுத்தப்பட்டது.",
+  "errors.payment_not_active":
+    "இந்தப் பணப்பட்டுவாடா முயற்சி இனி செயலில் இல்லை.",
+  "errors.payment_conflict":
+    "இந்தப் பணப்பட்டுவாடா மற்றொரு புதுப்பிப்புடன் முரண்படுகிறது. புதுப்பித்து மீண்டும் முயற்சி செய்யுங்கள்.",
+  "errors.idempotency_closed":
+    "இந்தப் பணப்பட்டுவாடா கோரிக்கை ஏற்கனவே முடிந்தது. முடிவைப் பார்க்க புதுப்பிக்கவும்.",
+  "errors.idempotency_conflict":
+    "இந்தப் பணப்பட்டுவாடா கோரிக்கை இனி பதிவுடன் பொருந்தாது. புதுப்பித்து மீண்டும் முயற்சி செய்யுங்கள்.",
+  "errors.invalid_idempotency_key":
+    "பணப்பட்டுவாடா கோரிக்கை தவறானது. மீண்டும் முயற்சி செய்யுங்கள்.",
   "errors.booking_window_closed":
     "இந்தத் திட்டமிடப்பட்ட பதிவின் ஏற்புக் காலம் முடிந்துவிட்டது.",
   "errors.malformed": "சேவையகம் எதிர்பாராத பதிலை அனுப்பியது.",
