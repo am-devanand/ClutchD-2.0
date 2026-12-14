@@ -1,5 +1,62 @@
 import type { NextConfig } from "next";
 
+const isDev = process.env.NODE_ENV !== "production";
+
+/**
+ * The API origin is a deployment value, not a guessed domain. It is added to
+ * `connect-src` explicitly so the public checkout can call the token exchange
+ * without a wildcard. `NEXT_PUBLIC_API_URL` is baked into the browser bundle,
+ * so the build and the header must be produced with the same value.
+ */
+function apiOrigin(): string {
+  const raw = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return "http://localhost:8000";
+  }
+}
+
+const RAZORPAY_SCRIPT = "https://checkout.razorpay.com";
+const RAZORPAY_API = "https://api.razorpay.com";
+const RAZORPAY_LUMBERJACK = "https://lumberjack.razorpay.com";
+const RAZORPAY_LUMBERJACK_CX = "https://lumberjack-cx.razorpay.com";
+const RAZORPAY_CDN = "https://cdn.razorpay.com";
+
+/**
+ * Hosted checkout runs in a system browser. Next hydration needs inline
+ * scripts/styles (and `eval` in development only); Razorpay Standard Checkout
+ * needs its script, the modal/3-D Secure frames and its telemetry endpoints.
+ * Every source is named explicitly — there is no wildcard.
+ */
+const PUBLIC_CHECKOUT_CSP = [
+  "default-src 'self'",
+  "base-uri 'none'",
+  "object-src 'none'",
+  "frame-ancestors 'none'",
+  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""} ${RAZORPAY_SCRIPT}`,
+  "style-src 'self' 'unsafe-inline'",
+  `img-src 'self' data: ${RAZORPAY_CDN}`,
+  "font-src 'self' data:",
+  `connect-src 'self' ${apiOrigin()} ${RAZORPAY_SCRIPT} ${RAZORPAY_API} ${RAZORPAY_LUMBERJACK} ${RAZORPAY_LUMBERJACK_CX}`,
+  `frame-src ${RAZORPAY_API} ${RAZORPAY_SCRIPT}`,
+  `form-action 'self' ${RAZORPAY_API} ${RAZORPAY_SCRIPT}`,
+].join("; ");
+
+const PUBLIC_CHECKOUT_HEADERS = [
+  { key: "Cache-Control", value: "no-store, max-age=0" },
+  { key: "Pragma", value: "no-cache" },
+  { key: "Referrer-Policy", value: "no-referrer" },
+  { key: "X-Robots-Tag", value: "noindex, nofollow" },
+  { key: "X-Frame-Options", value: "DENY" },
+  { key: "Content-Security-Policy", value: PUBLIC_CHECKOUT_CSP },
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  {
+    key: "Permissions-Policy",
+    value: `geolocation=(), camera=(), microphone=(), payment=(self "${RAZORPAY_API}" "${RAZORPAY_SCRIPT}")`,
+  },
+];
+
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
@@ -44,6 +101,14 @@ const nextConfig: NextConfig = {
             value: "geolocation=(self), camera=(), microphone=()",
           },
         ],
+      },
+      // `/pay/:path*` also matches `/pay` itself; one rule covers the checkout
+      // and the neutral return page. It is intentionally ordered after the
+      // global rule so its Referrer-Policy, Permissions-Policy and CSP replace
+      // the site defaults for these public routes.
+      {
+        source: "/pay/:path*",
+        headers: PUBLIC_CHECKOUT_HEADERS,
       },
     ];
   },

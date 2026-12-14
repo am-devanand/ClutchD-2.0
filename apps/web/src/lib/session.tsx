@@ -1,8 +1,10 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { usePathname } from "next/navigation";
 import type { AuthResponse, User } from "@clutchd/contracts";
 import { api, ApiError } from "./api";
+import { isPublicCheckoutRoute } from "./navigation";
 
 interface SessionContextValue {
   user: User | null;
@@ -22,8 +24,10 @@ interface SessionContextValue {
 const SessionContext = createContext<SessionContextValue | null>(null);
 
 export function SessionProvider({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const publicCheckout = isPublicCheckoutRoute(pathname);
   const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!publicCheckout);
 
   const reload = useCallback(async (): Promise<User | null> => {
     try {
@@ -40,7 +44,17 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
+    // The hosted checkout is token-authenticated and must not bootstrap a Web
+    // session or call `/me`; doing so would add an authenticated request to a
+    // page opened in a system browser with no ClutchD cookie.
+    if (publicCheckout) {
+      setUser(null);
+      setLoading(false);
+      return;
+    }
+
     let active = true;
+    setLoading(true);
     reload()
       .catch(() => undefined)
       .finally(() => {
@@ -49,7 +63,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
     };
-  }, [reload]);
+  }, [reload, publicCheckout]);
 
   const login = useCallback(async (email: string, password: string, totpCode?: string) => {
     const result = await api.post<AuthResponse>("/api/v1/auth/login", {
