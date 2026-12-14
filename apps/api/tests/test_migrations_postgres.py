@@ -41,7 +41,7 @@ ENGINE = "PostgreSQL + PostGIS"
 
 # The current Alembic head. Update this whenever a migration is added, so a
 # forgotten revision is caught here instead of only in a deploy.
-HEAD_REVISION = "0006_booking_client_request"
+HEAD_REVISION = "0007_payment_checkout_sessions"
 
 # Every application table the migrations create, apart from PostGIS-owned objects.
 APP_TABLES = {
@@ -55,6 +55,7 @@ APP_TABLES = {
     "outbox_events",
     "password_reset_tokens",
     "payments",
+    "payment_checkout_sessions",
     "payment_webhook_events",
     "physical_garage_details",
     "provider_expertise",
@@ -578,6 +579,63 @@ def test_upgrade_is_idempotent(fresh_database: str) -> None:
     assert _tables(fresh_database) == before, f"second upgrade changed the schema on {ENGINE}"
     assert _alembic_version(fresh_database) == HEAD_REVISION
     assert "manual_reference" in _payment_columns(fresh_database)
+
+
+def test_checkout_session_migration_shape(fresh_database: str) -> None:
+    """0007 adds the hashed-token capability table and its constraints."""
+    _alembic(fresh_database, "upgrade", "head")
+
+    columns = {
+        row["column_name"]: dict(row)
+        for row in asyncio.run(
+            _fetch(
+                fresh_database,
+                "SELECT column_name, data_type, is_nullable, "
+                "character_maximum_length FROM information_schema.columns "
+                "WHERE table_schema = 'public' "
+                "AND table_name = 'payment_checkout_sessions'",
+            )
+        )
+    }
+    assert set(columns) == {
+        "id",
+        "payment_id",
+        "booking_id",
+        "customer_id",
+        "token_hash",
+        "method",
+        "amount_paise",
+        "currency",
+        "expires_at",
+        "consumed_at",
+        "created_at",
+    }, f"columns on {ENGINE}: {sorted(columns)}"
+    assert columns["token_hash"]["character_maximum_length"] == 64
+    assert columns["token_hash"]["is_nullable"] == "NO"
+    assert columns["consumed_at"]["is_nullable"] == "YES"
+
+    indexes = _index_definitions(fresh_database)
+    token_index = next(
+        definition
+        for name, definition in indexes.items()
+        if "payment_checkout_sessions" in name and "token_hash" in definition
+    )
+    assert "UNIQUE" in token_index, token_index
+
+    constraints = asyncio.run(
+        _fetch(
+            fresh_database,
+            "SELECT conname FROM pg_constraint WHERE contype = 'c' "
+            "AND conrelid = 'payment_checkout_sessions'::regclass",
+        )
+    )
+    names = {row["conname"] for row in constraints}
+    assert names == {
+        "ck_payment_checkout_sessions_amount_positive",
+        "ck_payment_checkout_sessions_method_razorpay",
+    }, f"check constraints on {ENGINE}: {sorted(names)}"
+
+    _alembic(fresh_database, "check")
 
 
 def test_manual_reference_migration_adds_and_removes_only_its_column(

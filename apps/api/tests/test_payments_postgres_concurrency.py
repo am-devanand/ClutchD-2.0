@@ -12,13 +12,16 @@ tests. ``REQUIRE_POSTGRES=1`` turns a missing URL into a failure.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import types
 import uuid
+from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -29,16 +32,20 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.core.config import get_settings
 from app.core.errors import ApiError
+from app.db.base import utcnow
 from app.models import (  # noqa: F401 - importing registers every table
     AuditLog,
     Booking,
     OutboxEvent,
     Payment,
+    PaymentCheckoutSession,
     PaymentWebhookEvent,
     User,
     Vehicle,
 )
+from app.services import payments as payment_service
 from app.services.bookings import cancel_booking
 from app.services.payments import (
     CaptureConflict,
@@ -46,7 +53,9 @@ from app.services.payments import (
     cancel_intent,
     capture,
     confirm_qr_admin,
+    create_checkout_session,
     create_intent,
+    exchange_checkout_session,
     handle_razorpay_webhook,
 )
 
@@ -1559,3 +1568,131 @@ async def test_concurrent_same_reference_settles_one_booking_only(factory) -> No
     assert await _count(
         factory, OutboxEvent, topic="booking.completed"
     ) == 1
+
+
+# ── public hosted checkout bridge ──────────────────────────────────────────
+
+
+def _stub_checkout_settings(monkeypatch) -> None:
+    base = get_settings()
+    stub = base.model_copy(
+        update={
+            "payment_gateway": "razorpay",
+            "razorpay_key_id": "rzp_test_public_key",
+            "razorpay_key_secret": "test-secret",
+            "razorpay_webhook_secret": "test-webhook-secret",
+            "public_checkout_origin": "https://checkout.example.test",
+        }
+    )
+    monkeypatch.setattr(payment_service, "get_settings", lambda: stub)
+
+
+async def test_concurrent_checkout_session_creation_reuses_one_payment(
+    factory, monkeypatch
+) -> None:
+    _stub_checkout_settings(monkeypatch)
+    user_id, booking_id = await _seed_booking(factory)
+
+    async def fake_order(booking, amount_paise):
+        assert amount_paise == booking.total_paise
+        return "order_checkout_race"
+
+    monkeypatch.setattr(payment_service, "_razorpay_order", fake_order)
+
+    async def attempt():
+        async with factory() as session, session.begin():
+            booking = await session.get(Booking, booking_id)
+            user = await session.get(User, user_id)
+            payment, _url, token, _expires = await create_checkout_session(
+                session,
+                booking=booking,
+                user=user,
+                method="razorpay",
+                idempotency_key=None,
+            )
+            return str(payment.id), token
+
+    results = await asyncio.gather(attempt(), attempt(), return_exceptions=True)
+    failures = [item for item in results if isinstance(item, Exception)]
+    assert not failures, failures
+    payment_ids = {item[0] for item in results}
+    tokens = {item[1] for item in results}
+    assert len(payment_ids) == 1, results
+    assert len(tokens) == 2, results
+
+    assert await _count(factory, Payment, booking_id=booking_id) == 1
+    payment = await _payment(factory, uuid.UUID(payment_ids.pop()))
+    assert payment.gateway_order_id == "order_checkout_race"
+
+    async with factory() as session:
+        sessions = list(
+            (
+                await session.execute(
+                    select(PaymentCheckoutSession).where(
+                        PaymentCheckoutSession.payment_id == payment.id
+                    )
+                )
+            ).scalars()
+        )
+    assert len(sessions) == 2
+    assert sum(1 for row in sessions if row.consumed_at is None) == 1
+    assert sum(1 for row in sessions if row.consumed_at is not None) == 1
+
+
+async def test_concurrent_checkout_exchange_consumes_one_token(
+    factory, monkeypatch
+) -> None:
+    _stub_checkout_settings(monkeypatch)
+    user_id, booking_id = await _seed_booking(factory)
+    payment_id = await _seed_payment(
+        factory,
+        booking_id,
+        status="created",
+        method="razorpay",
+        gateway_order_id="order_checkout_exchange",
+    )
+
+    token = secrets.token_urlsafe(32)
+    async with factory() as session:
+        session.add(
+            PaymentCheckoutSession(
+                payment_id=payment_id,
+                booking_id=booking_id,
+                customer_id=user_id,
+                token_hash=hashlib.sha256(token.encode()).hexdigest(),
+                method="razorpay",
+                amount_paise=TOTAL,
+                currency="INR",
+                expires_at=utcnow() + timedelta(minutes=15),
+                created_at=utcnow(),
+            )
+        )
+        await session.commit()
+
+    async def attempt():
+        async with factory() as session, session.begin():
+            return await exchange_checkout_session(session, token=token)
+
+    results = await asyncio.gather(attempt(), attempt(), return_exceptions=True)
+    successes = [item for item in results if isinstance(item, dict)]
+    failures = [item for item in results if isinstance(item, Exception)]
+    assert len(successes) == 1, results
+    assert len(failures) == 1, results
+    assert isinstance(failures[0], ApiError)
+    assert failures[0].code == "checkout_session_invalid", failures[0]
+
+    assert await _payment_status(factory, payment_id) == "created"
+    assert await _booking_status(factory, booking_id) == "payment_pending"
+
+    async with factory() as session:
+        rows = list(
+            (
+                await session.execute(
+                    select(PaymentCheckoutSession).where(
+                        PaymentCheckoutSession.payment_id == payment_id
+                    )
+                )
+            ).scalars()
+        )
+    assert len(rows) == 1
+    assert rows[0].consumed_at is not None

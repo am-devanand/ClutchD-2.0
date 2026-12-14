@@ -474,6 +474,45 @@ class PaymentIntentOut(BaseModel):
     upi_uri: str | None = None
 
 
+class CheckoutSessionIn(BaseModel):
+    """First native release: Razorpay hosted checkout only.
+
+    ``extra="forbid"`` rejects a client-supplied amount or any other field
+    instead of silently ignoring it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    method: Literal["razorpay"]
+
+
+class CheckoutSessionOut(BaseModel):
+    payment_id: UUID
+    method: str
+    amount_paise: int
+    currency: str
+    checkout_url: str
+    expires_at: datetime
+
+
+class CheckoutExchangeIn(BaseModel):
+    # Deliberately unconstrained at the schema layer: a validation error would
+    # echo the submitted token. The service enforces the length and returns the
+    # same uniform invalid-link response for any malformed value.
+    token: str
+
+
+class CheckoutExchangeOut(BaseModel):
+    payment_id: UUID
+    method: str
+    amount_paise: int
+    currency: str
+    gateway_order_id: str
+    razorpay_key_id: str
+    expires_at: datetime
+    booking_reference: str
+
+
 class CashConfirmIn(BaseModel):
     collected: bool = True
 

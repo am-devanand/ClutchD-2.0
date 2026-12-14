@@ -62,8 +62,8 @@ strings. Money always integer `*_paise`. Timestamps ISO-8601 UTC.
 ### Rate limits
 
 Login 10/min, register 5/min, refresh 60/min, password 5/min, payment capture
-10/min, webhook 120/min. Limits are per client; `429` is returned with
-`Retry-After`.
+10/min, webhook 120/min, checkout-token exchange 20/min. Limits are per client;
+`429` is returned with `Retry-After`.
 
 ### Idempotency
 
@@ -336,6 +336,8 @@ deployment, enablement or production observation of the timer is claimed.
 | POST | `/{payment_id}/confirm-qr` | admin | manual UPI confirmation; booking/amount/state re-checked |
 | POST | `/{payment_id}/capture` | customer | **fake gateway only**; disabled in production |
 | POST | `/webhook` | Razorpay signature | raw-body HMAC, `x-razorpay-event-id` dedupe, retry `503` |
+| POST | `/bookings/{booking_id}/checkout-session` | customer | 201; `{method: "razorpay"}` + optional `Idempotency-Key`; returns a single-use hosted-checkout URL |
+| POST | `/checkout-sessions/exchange` | none (token) | public, token-only; consumes the URL token and returns non-secret checkout data |
 
 Payment statuses: `created`, `pending`, `captured`, `failed`, `cancelled`,
 `refund_pending`, `refunded`. A successful capture completes the booking as
@@ -414,6 +416,51 @@ Settlement rules:
   `malformed_payload`) with a `payment.webhook_malformed` outbox signal — it is
   never retried forever. Non-ASCII signature headers are rejected as a normal
   `400 invalid_signature`, not a 500.
+
+#### Hosted checkout bridge (native Customer)
+
+The native Customer app cannot use the authenticated Web booking page as a
+checkout surface. Two endpoints bridge it to Razorpay hosted checkout without a
+second payment path:
+
+1. `POST /payments/bookings/{booking_id}/checkout-session` (customer only)
+   accepts `{"method": "razorpay"}` plus the usual `Idempotency-Key`. It
+   composes the authoritative `create_intent()` reuse logic, so amount,
+   ownership, `payment_pending`, active-intent reuse and conflict rules are
+   unchanged. It returns `201` with `payment_id`, `method`, `amount_paise`,
+   `currency`, `checkout_url` and `expires_at`. `checkout_url` is
+   `{PUBLIC_CHECKOUT_ORIGIN}/pay#t={opaque_token}`; the token is in the fragment,
+   never a query parameter.
+2. `POST /payments/checkout-sessions/exchange` (public) accepts `{"token": ...}`
+   and returns only `payment_id`, `method`, `amount_paise`, `currency`,
+   `gateway_order_id`, `razorpay_key_id`, `expires_at` and `booking_reference`.
+   It never returns gateway secrets, JWTs or customer PII.
+
+Token rules:
+
+- 256-bit opaque token (`secrets.token_urlsafe(32)`); only its SHA-256 hash is
+  stored in `payment_checkout_sessions`.
+- Bound to `payment_id`, `booking_id`, `customer_id`, `amount_paise`,
+  `currency`, `method = "razorpay"` and `expires_at`; lifetime 15 minutes.
+- Single-use. Exchange locks booking then payment then checkout session, re-reads
+  and validates every binding and the live booking/payment/invoice state, then
+  sets `consumed_at`. A replay sees the consumed row.
+- Unknown, expired and consumed tokens all return `404 checkout_session_invalid`.
+  A live token whose booking, payment or invoice moved on returns
+  `409 checkout_stale`. Missing gateway configuration returns
+  `409 gateway_not_configured`; a missing checkout origin returns
+  `409 checkout_unavailable`.
+- A new session request consumes older unused sessions for the same payment and
+  issues a fresh token; the payment intent and Razorpay order are reused, never
+  duplicated.
+- Neither endpoint captures, changes booking status, modifies the invoice or
+  creates another Razorpay order. The signed webhook remains the only capture
+  authority. Both responses send `Cache-Control: no-store`.
+
+`PUBLIC_CHECKOUT_ORIGIN` must be an origin only (no path/query/fragment/
+credentials) and HTTPS in production; it is never derived from the request
+`Host`. It is added to the restricted CORS/origin allow-list. The exchange is
+CSRF-exempt because it is token-authenticated and carries no cookie.
 
 ### 2.9 Admin — `/api/v1/admin`
 

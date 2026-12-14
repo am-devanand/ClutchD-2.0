@@ -154,6 +154,11 @@ class OriginCSRFMiddleware(BaseHTTPMiddleware):
             f"{self.settings.api_prefix}/auth/password/forgot",
             f"{self.settings.api_prefix}/auth/password/reset",
             f"{self.settings.api_prefix}/payments/webhook",
+            # The public checkout exchange is authenticated by its single-use
+            # token, not by a cookie or CSRF token. It deliberately carries no
+            # credentials; Origin is still restricted to PUBLIC_CHECKOUT_ORIGIN
+            # through ``allowed_origins``.
+            f"{self.settings.api_prefix}/payments/checkout-sessions/exchange",
         }
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:

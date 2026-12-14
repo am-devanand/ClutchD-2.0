@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -82,6 +83,11 @@ class Settings(BaseSettings):
     razorpay_key_id: str | None = None
     razorpay_key_secret: str | None = None
     razorpay_webhook_secret: str | None = None
+    # Public origin of the hosted checkout page. No guessed production domain:
+    # when unset, native checkout-session creation fails closed with
+    # ``checkout_unavailable``. Must be HTTPS in production and never derived
+    # from the request Host header.
+    public_checkout_origin: str | None = None
 
     # ── Uploads ─────────────────────────────────────────────────────────
     upload_dir: Path = Path("./uploads")
@@ -145,11 +151,38 @@ class Settings(BaseSettings):
             raise ValueError("PAYMENT_GATEWAY=fake is not allowed in production")
         if self.app_env == "production" and self.auth_debug_codes:
             raise ValueError("AUTH_DEBUG_CODES must be false in production")
+        origin = (self.public_checkout_origin or "").strip()
+        if origin:
+            parts = urlsplit(origin)
+            if (
+                parts.scheme not in {"http", "https"}
+                or not parts.netloc
+                or parts.username
+                or parts.password
+                or parts.query
+                or parts.fragment
+                or parts.path not in {"", "/"}
+            ):
+                raise ValueError(
+                    "PUBLIC_CHECKOUT_ORIGIN must be an origin such as "
+                    "https://checkout.example.com (no path, query, fragment "
+                    "or credentials)"
+                )
+            if self.app_env == "production" and parts.scheme != "https":
+                raise ValueError("PUBLIC_CHECKOUT_ORIGIN must use HTTPS in production")
         return self
 
     @property
     def allowed_origins(self) -> list[str]:
-        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        origins = [
+            origin.strip()
+            for origin in self.cors_origins.split(",")
+            if origin.strip()
+        ]
+        checkout = (self.public_checkout_origin or "").strip().rstrip("/")
+        if checkout and checkout not in origins:
+            origins.append(checkout)
+        return origins
 
     @property
     def database_url_async(self) -> str:

@@ -1456,6 +1456,63 @@ finalization, and an empty booking detail request.
 
 ---
 
+## 2026-12-14 — Native hosted-checkout bridge (PR 1, backend only)
+
+### Changed
+
+- Added `payment_checkout_sessions` (migration
+  `0007_payment_checkout_sessions`, down_revision
+  `0006_booking_client_request`): `payment_id`, `booking_id`, `customer_id`,
+  `token_hash` (unique SHA-256 hex), `method`, `amount_paise`, `currency`,
+  `expires_at`, `consumed_at`, `created_at`; FKs with `CASCADE`; CHECK
+  `method = 'razorpay'` and `amount_paise > 0`; indexes on payment/booking/
+  customer/expiry.
+- Added `POST /api/v1/payments/bookings/{booking_id}/checkout-session`
+  (customer only). It composes `create_intent()` and returns a single-use
+  `checkout_url` = `{PUBLIC_CHECKOUT_ORIGIN}/pay#t={opaque_token}`.
+- Added public `POST /api/v1/payments/checkout-sessions/exchange` (token only,
+  CSRF-exempt, `20/minute`) returning non-secret checkout data and atomically
+  consuming the token with booking→payment→session locks.
+- Added `PUBLIC_CHECKOUT_ORIGIN` config validation (origin only, HTTPS in
+  production, never from `Host`, fail-closed `409 checkout_unavailable`) and
+  included it in the CORS/origin allow-list.
+- Documented the design in
+  `docs/decisions/ADR-0007-native-hosted-checkout-bridge.md` (parent:
+  ADR-0006) and updated the API/database plan and roadmap.
+
+### Why
+
+The native Customer app needs a system-browser Razorpay checkout without a Web
+login, while keeping the existing server-owned intent, amount, status and
+webhook-capture rules. The token is a short-lived capability, hashed at rest,
+single-use, and cannot capture, change booking state, alter invoices or mint a
+second Razorpay order.
+
+### Verified (local, this tree)
+
+| Command | Result |
+| --- | --- |
+| `cd apps/api && .venv/bin/pytest -q` | **234 passed, 96 skipped** (SQLite; PostgreSQL tests skip without `TEST_POSTGRES_URL`) |
+| `cd apps/api && .venv/bin/pytest -q tests/test_checkout_session.py` | **22 passed** |
+| `cd apps/api && .venv/bin/pytest -q tests/test_payment_integrity.py tests/test_payment_lifecycle.py` | **67 passed** |
+| `cd apps/api && .venv/bin/alembic upgrade head` (SQLite) | **pass**, head `0007_payment_checkout_sessions` |
+| `cd apps/api && .venv/bin/alembic check` (SQLite) | **No new upgrade operations detected** |
+| `cd apps/api && .venv/bin/ruff check app tests` | **pass** |
+| `bash scripts/scan-secrets.sh` | **pass** |
+
+### Open
+
+- PostgreSQL row-lock races (concurrent session creation and concurrent token
+  exchange) and the PostgreSQL migration round-trip are written but **not run
+  locally**: no PostgreSQL server, PostGIS extension, or Docker daemon is
+  available in this environment. They are skipped unless `TEST_POSTGRES_URL`
+  is set and must be run in CI/staging (`make verify-migrations`).
+- Razorpay sandbox end-to-end is **not** claimed. The public Web `/pay` page
+  (PR 2) and the native Customer payment UI/deep-link return (PR 3) are out of
+  scope for this PR.
+
+---
+
 
 
 

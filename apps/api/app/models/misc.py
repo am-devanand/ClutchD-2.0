@@ -132,6 +132,43 @@ class Payment(UUIDPrimaryKey, Timestamps, Base):
     refunded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class PaymentCheckoutSession(UUIDPrimaryKey, Base):
+    """A short-lived, single-use browser checkout capability.
+
+    The raw token is never stored. Only its SHA-256 hash is persisted, so a
+    database read cannot reconstruct a usable checkout URL. The row binds the
+    capability to one server-created Razorpay payment intent and copies the
+    amount/currency snapshot that the public checkout page is allowed to show.
+    """
+
+    __tablename__ = "payment_checkout_sessions"
+    __table_args__ = (
+        CheckConstraint("method = 'razorpay'", name="method_razorpay"),
+        CheckConstraint("amount_paise > 0", name="amount_positive"),
+    )
+
+    payment_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("payments.id", ondelete="CASCADE"), index=True
+    )
+    booking_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("bookings.id", ondelete="CASCADE"), index=True
+    )
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    method: Mapped[str] = mapped_column(String(20), default="razorpay")
+    amount_paise: Mapped[int] = mapped_column(Integer)
+    currency: Mapped[str] = mapped_column(String(3), default="INR")
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), index=True
+    )
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
 class PaymentWebhookEvent(UUIDPrimaryKey, Base):
     """Durable dedupe record for Razorpay webhook deliveries.
 
