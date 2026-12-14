@@ -11,6 +11,10 @@ import {
   readPaymentRecoveryContext,
 } from "../../../src/lib/payment-recovery-storage.ts";
 import { paymentRecoveryStore } from "../../../src/lib/secure-storage.ts";
+import {
+  derivePaymentRecovery,
+  shouldClearPaymentRecoveryContext,
+} from "../../../src/lib/payments.ts";
 import { useI18n } from "../../../src/providers/i18n-provider.tsx";
 import { useSession } from "../../../src/providers/session-provider.tsx";
 
@@ -46,15 +50,21 @@ export default function PaymentReturnScreen() {
         return;
       }
 
-      const [booking] = await Promise.all([
+      const [booking, payments] = await Promise.all([
         fetchBooking(api, context.booking_id, controller.signal),
         fetchBookingPayments(api, context.booking_id, controller.signal),
       ]);
       if (controller.signal.aborted) return;
 
-      // The authoritative read completed; the pending context is no longer
-      // needed even if the webhook is still on its way.
-      await clearPaymentRecoveryContext(paymentRecoveryStore).catch(() => {});
+      // A completed read does not mean payment completed. Keep the context
+      // while the attempt can still settle through a late webhook; the booking
+      // detail screen clears it after later authoritative polling.
+      const recovery = derivePaymentRecovery(payments);
+      if (shouldClearPaymentRecoveryContext(recovery, booking.status)) {
+        await clearPaymentRecoveryContext(paymentRecoveryStore).catch(
+          () => {},
+        );
+      }
       setState("ready");
       router.replace({
         pathname: "/(app)/booking/[id]",

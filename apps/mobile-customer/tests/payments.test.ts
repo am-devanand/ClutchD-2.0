@@ -12,6 +12,8 @@ import {
   canStartNewPayment,
   createPaymentRecoveryContext,
   derivePaymentRecovery,
+  isCancelPaymentConflict,
+  isCheckoutConflict,
   isValidCheckoutUrl,
   isValidIdempotencyKey,
   newCheckoutIdempotencyKey,
@@ -22,10 +24,13 @@ import {
   PAYMENT_RECOVERY_MAX_AGE_MS,
   paymentStateResolved,
   serializePaymentRecoveryContext,
+  shouldClearPaymentRecoveryContext,
+  shouldClearStoredPaymentRecoveryContext,
   shouldContinueRecovery,
 } from "../src/lib/payments.ts";
 
 const BOOKING_ID = "22222222-2222-4222-8222-222222222222";
+const OTHER_BOOKING_ID = "44444444-4444-4444-8444-444444444444";
 const PAYMENT_ID = "11111111-1111-4111-8111-111111111111";
 
 function payment(overrides: Partial<Payment> = {}): Payment {
@@ -157,6 +162,151 @@ describe("payment recovery precedence", () => {
   });
 });
 
+describe("payment recovery context retention", () => {
+  it("keeps the context for an active attempt on a payment-pending booking", () => {
+    for (const status of ["created", "pending"]) {
+      const recovery = derivePaymentRecovery([payment({ status })]);
+      assert.equal(
+        shouldClearPaymentRecoveryContext(recovery, "payment_pending"),
+        false,
+        status,
+      );
+    }
+  });
+
+  it("clears the context once the booking can no longer take the payment", () => {
+    for (const bookingStatus of [
+      "searching",
+      "assigned",
+      "en_route",
+      "in_progress",
+      "completed",
+      "cancelled",
+      "expired",
+    ]) {
+      const recovery = derivePaymentRecovery([payment({ status: "pending" })]);
+      assert.equal(
+        shouldClearPaymentRecoveryContext(recovery, bookingStatus),
+        true,
+        bookingStatus,
+      );
+    }
+  });
+
+  it("clears the context for settled, reconciliation and refund states", () => {
+    const recoveries = [
+      derivePaymentRecovery([payment({ status: "captured" })]),
+      derivePaymentRecovery([payment({ status: "refund_pending" })]),
+      derivePaymentRecovery([payment({ status: "refunded" })]),
+      derivePaymentRecovery([
+        payment({ status: "captured", manual_reconciliation_required: true }),
+      ]),
+    ];
+    for (const recovery of recoveries) {
+      assert.equal(
+        shouldClearPaymentRecoveryContext(recovery, "payment_pending"),
+        true,
+        recovery.kind,
+      );
+    }
+  });
+
+  it("clears the context when no active payment attempt remains", () => {
+    const recoveries = [
+      derivePaymentRecovery([]),
+      derivePaymentRecovery([payment({ status: "failed" })]),
+      derivePaymentRecovery([payment({ status: "cancelled" })]),
+      derivePaymentRecovery([payment({ method: "cash" })]),
+      derivePaymentRecovery([payment({ method: "qr" })]),
+    ];
+    for (const recovery of recoveries) {
+      assert.equal(
+        shouldClearPaymentRecoveryContext(recovery, "payment_pending"),
+        true,
+        recovery.kind,
+      );
+    }
+  });
+
+  it("never clears a stored context that belongs to another booking", () => {
+    const context = createPaymentRecoveryContext(BOOKING_ID);
+    const active = derivePaymentRecovery([payment({ status: "pending" })]);
+    assert.equal(
+      shouldClearStoredPaymentRecoveryContext(
+        context,
+        OTHER_BOOKING_ID,
+        active,
+        "completed",
+      ),
+      false,
+    );
+    assert.equal(
+      shouldClearStoredPaymentRecoveryContext(
+        null,
+        BOOKING_ID,
+        active,
+        "completed",
+      ),
+      false,
+    );
+    assert.equal(
+      shouldClearStoredPaymentRecoveryContext(
+        context,
+        BOOKING_ID,
+        active,
+        "payment_pending",
+      ),
+      false,
+    );
+    assert.equal(
+      shouldClearStoredPaymentRecoveryContext(
+        context,
+        BOOKING_ID,
+        active,
+        "completed",
+      ),
+      true,
+    );
+  });
+});
+
+describe("payment conflict detection", () => {
+  function httpError(code: string): MobileApiError {
+    return new MobileApiError({ kind: "http", code, status: 409 });
+  }
+
+  it("recognises checkout conflicts and refreshes on them only", () => {
+    assert.equal(isCheckoutConflict(httpError("already_paid")), true);
+    assert.equal(isCheckoutConflict(httpError("payment_conflict")), true);
+    for (const code of [
+      "payment_not_active",
+      "checkout_stale",
+      "gateway_not_configured",
+      "invalid_method",
+      "not_found",
+    ]) {
+      assert.equal(isCheckoutConflict(httpError(code)), false, code);
+    }
+    assert.equal(isCheckoutConflict(null), false);
+    assert.equal(isCheckoutConflict(undefined), false);
+  });
+
+  it("recognises cancel conflicts and refreshes on them only", () => {
+    assert.equal(isCancelPaymentConflict(httpError("already_paid")), true);
+    assert.equal(isCancelPaymentConflict(httpError("payment_not_active")), true);
+    for (const code of [
+      "payment_conflict",
+      "checkout_stale",
+      "invalid_status",
+      "not_found",
+    ]) {
+      assert.equal(isCancelPaymentConflict(httpError(code)), false, code);
+    }
+    assert.equal(isCancelPaymentConflict(null), false);
+    assert.equal(isCancelPaymentConflict(undefined), false);
+  });
+});
+
 describe("payment response validation", () => {
   it("accepts a well-formed checkout session", () => {
     const parsed = parseCheckoutSession(checkout());
@@ -247,6 +397,38 @@ describe("payment list parsing", () => {
     const list = parsePaymentList([payment()]);
     assert.equal(list.length, 1);
     assert.equal(parsePayment(list[0]).id, PAYMENT_ID);
+  });
+
+  it("accepts exactly the backend payment statuses", () => {
+    for (const status of [
+      "created",
+      "pending",
+      "captured",
+      "failed",
+      "cancelled",
+      "refund_pending",
+      "refunded",
+    ]) {
+      assert.equal(parsePayment(payment({ status })).status, status);
+    }
+  });
+
+  it("fails closed on an unknown status instead of reporting no payment", () => {
+    for (const status of [
+      "authorized",
+      "successful",
+      "CAPTURED",
+      "Pending",
+      "paid",
+      "",
+    ]) {
+      assert.throws(() => parsePayment(payment({ status })), isMalformed, status);
+      assert.throws(
+        () => parsePaymentList([payment({ status })]),
+        isMalformed,
+        status,
+      );
+    }
   });
 
   it("never converts a malformed or failed body into an empty list", () => {

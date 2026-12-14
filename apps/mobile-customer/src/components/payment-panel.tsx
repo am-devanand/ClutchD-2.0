@@ -5,7 +5,7 @@ import { formatDate, formatPaise, formatTime } from "@clutchd/mobile-core/format
 import { useAsyncAction } from "@clutchd/mobile-core/hooks";
 import { colors, spacing } from "@clutchd/mobile-core/theme";
 import { AppText, Badge, Button, Card } from "@clutchd/mobile-core/ui";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, StyleSheet, View } from "react-native";
 
 import { fetchBooking } from "../lib/booking-api.ts";
@@ -31,8 +31,11 @@ import {
   canCancelPaymentAttempt,
   canStartNewPayment,
   derivePaymentRecovery,
+  isCancelPaymentConflict,
+  isCheckoutConflict,
   newCheckoutIdempotencyKey,
   paymentStateResolved,
+  shouldClearPaymentRecoveryContext,
   type PaymentMethod,
   type PaymentRecovery,
 } from "../lib/payments.ts";
@@ -73,6 +76,13 @@ export function PaymentPanel({
     return cancelPaymentAttempt(api, payment.id, signal);
   });
 
+  // A cancel refusal means another actor (webhook, provider, Web) already
+  // moved the payment on; refetch rather than leave a stale active panel.
+  const cancelError = cancelAction.error;
+  useEffect(() => {
+    if (isCancelPaymentConflict(cancelError)) onRecovered();
+  }, [cancelError, onRecovered]);
+
   const issue = getIssueTag(booking.issue_tag);
   const service = getService(booking.service_id);
   const serviceDescription =
@@ -104,9 +114,19 @@ export function PaymentPanel({
             }),
         },
       );
-      // A successful authoritative read means the pending context has served
-      // its purpose, even when the webhook has not arrived yet.
-      await clearPaymentRecoveryContext(paymentRecoveryStore).catch(() => {});
+      // Only drop the local context once the authoritative snapshot says the
+      // attempt is settled or gone. An active attempt may still get its
+      // webhook after this retry window ends, so it must survive a relaunch.
+      if (
+        shouldClearPaymentRecoveryContext(
+          snapshot.recovery,
+          snapshot.bookingStatus,
+        )
+      ) {
+        await clearPaymentRecoveryContext(paymentRecoveryStore).catch(
+          () => {},
+        );
+      }
       return snapshot;
     } finally {
       onRecovered();
@@ -141,7 +161,11 @@ export function PaymentPanel({
           throw outcome.browserError;
         }
       } catch (cause) {
-        setCheckoutError(asMobileError(cause));
+        const failure = asMobileError(cause);
+        setCheckoutError(failure);
+        // The server already knows better than this screen: refresh instead
+        // of leaving Pay/Resume on a stale active attempt.
+        if (isCheckoutConflict(failure)) onRecovered();
       } finally {
         setOpening(false);
       }

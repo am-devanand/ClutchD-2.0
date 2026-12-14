@@ -45,8 +45,17 @@ import {
 } from "../../../src/lib/booking-api.ts";
 import { messageKeyFor } from "../../../src/lib/errors.ts";
 import { fetchBookingPayments } from "../../../src/lib/payment-api.ts";
+import {
+  clearPaymentRecoveryContext,
+  readPaymentRecoveryContext,
+} from "../../../src/lib/payment-recovery-storage.ts";
 import { subscribeAppStateRefresh } from "../../../src/lib/payment-flow.ts";
-import { derivePaymentRecovery } from "../../../src/lib/payments.ts";
+import {
+  derivePaymentRecovery,
+  shouldClearPaymentRecoveryContext,
+  shouldClearStoredPaymentRecoveryContext,
+} from "../../../src/lib/payments.ts";
+import { paymentRecoveryStore } from "../../../src/lib/secure-storage.ts";
 import { useI18n } from "../../../src/providers/i18n-provider.tsx";
 import { useSession } from "../../../src/providers/session-provider.tsx";
 
@@ -171,6 +180,40 @@ export default function BookingDetailScreen() {
       },
     );
   }, [focused, reloadAll]);
+
+  // The return route keeps the recovery context while an attempt can still
+  // settle. Once this screen's authoritative polling sees a final (or absent)
+  // payment state for the same booking, the context is no longer needed.
+  const recoveryBooking = booking.data;
+  const recoveryPayments = payments.data;
+  useEffect(() => {
+    if (!bookingId || !recoveryBooking || !recoveryPayments) return;
+    const recovery = derivePaymentRecovery(recoveryPayments);
+    if (!shouldClearPaymentRecoveryContext(recovery, recoveryBooking.status)) {
+      return;
+    }
+    let active = true;
+    void (async () => {
+      const context = await readPaymentRecoveryContext(
+        paymentRecoveryStore,
+      ).catch(() => null);
+      if (
+        !active ||
+        !shouldClearStoredPaymentRecoveryContext(
+          context,
+          bookingId,
+          recovery,
+          recoveryBooking.status,
+        )
+      ) {
+        return;
+      }
+      await clearPaymentRecoveryContext(paymentRecoveryStore).catch(() => {});
+    })();
+    return () => {
+      active = false;
+    };
+  }, [bookingId, recoveryBooking, recoveryPayments]);
 
   const [cancelReason, setCancelReason] = useState<CancelReason>("changed_mind");
   const [cancelPickerOpen, setCancelPickerOpen] = useState(false);

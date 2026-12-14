@@ -47,6 +47,11 @@ describe("deep-link return route", () => {
     assert.ok(route.includes("/(app)/booking/[id]"));
   });
 
+  it("does not discard an unresolved context after a successful read", () => {
+    assert.ok(route.includes("derivePaymentRecovery"));
+    assert.ok(route.includes("shouldClearPaymentRecoveryContext"));
+  });
+
   it("offers a neutral state and retry instead of claiming success", () => {
     assert.ok(route.includes("payment.return.noneTitle"));
     assert.ok(route.includes("payment.return.errorTitle"));
@@ -85,6 +90,14 @@ describe("booking detail payment integration", () => {
     assert.ok(detail.includes("AppState"));
   });
 
+  it("clears a kept recovery context only after later polling resolves it", () => {
+    assert.ok(detail.includes("shouldClearPaymentRecoveryContext"));
+    assert.ok(detail.includes("shouldClearStoredPaymentRecoveryContext"));
+    assert.ok(detail.includes("readPaymentRecoveryContext"));
+    assert.ok(detail.includes("clearPaymentRecoveryContext"));
+    assert.ok(detail.includes("paymentRecoveryStore"));
+  });
+
   it("renders server invoice fields with formatPaise", () => {
     for (const field of [
       "service_paise",
@@ -109,6 +122,18 @@ describe("payment UI safety", () => {
     assert.equal(panel.includes('result.type === "success"'), false);
     assert.equal(panel.includes("checkout_url:"), false);
     assert.ok(panel.includes("openCheckoutAndRecover"));
+  });
+
+  it("clears the recovery context only from a settled authoritative snapshot", () => {
+    const panel = source("src/components/payment-panel.tsx");
+    assert.ok(panel.includes("shouldClearPaymentRecoveryContext"));
+  });
+
+  it("refreshes booking and payments after checkout or cancel conflicts", () => {
+    const panel = source("src/components/payment-panel.tsx");
+    assert.ok(panel.includes("isCheckoutConflict"));
+    assert.ok(panel.includes("isCancelPaymentConflict"));
+    assert.ok(panel.includes("onRecovered()"));
   });
 
   it("contains no capture or signature-verification endpoint call", () => {

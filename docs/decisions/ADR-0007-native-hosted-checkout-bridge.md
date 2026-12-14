@@ -255,9 +255,16 @@ first, or any capture/verification endpoint.
 - Cash and QR remain informational waiting states. The Customer cannot confirm
   cash (provider-authorized) or QR (admin-authorized).
 - A payment-list request or parsing failure shows a verification error and retry
-  and hides the Pay CTA; it is never converted into an empty list.
+  and hides the Pay CTA; it is never converted into an empty list. Statuses are
+  validated against the backend's exact set (`created`, `pending`, `captured`,
+  `failed`, `cancelled`, `refund_pending`, `refunded`), so an unknown value fails
+  closed instead of becoming "no active attempt" or exposing Pay.
 - Cancel-attempt is offered only for an active Razorpay attempt, requires an
   explicit confirmation and cancels the payment attempt, never the booking.
+- A checkout `already_paid`/`payment_conflict` or cancel
+  `already_paid`/`payment_not_active` refusal triggers a booking and payment
+  refetch; the panel never stays on a stale active attempt after the server has
+  moved on.
 
 #### Checkout creation and system browser
 
@@ -291,9 +298,12 @@ first, or any capture/verification endpoint.
   detail after an authoritative read. No context, an expired context or an
   unavailable API produces a neutral retry state, never a success claim.
 - SecureStore holds only `{booking_id, created_at}` under an explicit key. The
-  context expires after 24 hours, is validated before use, and is cleared after
-  an authoritative read. Checkout URL, token, signature, payment data and
-  browser status are never persisted.
+  context expires after 24 hours, is validated before use, and is cleared only
+  when the authoritative read shows a settled/refund/reconciliation state or no
+  active unresolved attempt. An active Razorpay attempt on a `payment_pending`
+  booking is kept so a late webhook still reconciles after a kill/relaunch, and
+  booking-detail polling clears it later. Checkout URL, token, signature, payment
+  data and browser status are never persisted.
 - The booking detail refreshes on focus and on a focused `background`/`inactive`
   → `active` AppState transition, with one guarded refresh to prevent concurrent
   refetches. The app layout renders a loading screen while the session is

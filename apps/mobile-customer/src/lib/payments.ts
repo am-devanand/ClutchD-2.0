@@ -29,6 +29,23 @@ const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const IDEMPOTENCY_PATTERN = /^[\x20-\x7e]{1,80}$/;
 const PAYMENT_METHODS = ["razorpay", "cash", "qr"] as const;
+const PAYMENT_STATUSES = [
+  "created",
+  "pending",
+  "captured",
+  "failed",
+  "cancelled",
+  "refund_pending",
+  "refunded",
+] as const;
+
+/** Checkout conflicts mean the server's state already moved on. */
+const CHECKOUT_CONFLICT_CODES = ["already_paid", "payment_conflict"] as const;
+/** Cancelling a stale attempt can race the gateway/webhook state. */
+const CANCEL_PAYMENT_CONFLICT_CODES = [
+  "already_paid",
+  "payment_not_active",
+] as const;
 
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 
@@ -129,6 +146,10 @@ function isPaymentMethod(value: string): value is PaymentMethod {
   return (PAYMENT_METHODS as readonly string[]).includes(value);
 }
 
+function isPaymentStatus(value: string): boolean {
+  return (PAYMENT_STATUSES as readonly string[]).includes(value);
+}
+
 /**
  * The backend emits `${PUBLIC_CHECKOUT_ORIGIN}/pay#t=${token}`.
  *
@@ -191,7 +212,10 @@ function validatePayment(value: unknown): Payment {
 
   const method = requiredString(value, "method", 32);
   if (!isPaymentMethod(method)) throw malformed("payment.method");
-  requiredString(value, "status", 40);
+  const status = requiredString(value, "status", 40);
+  // Fail closed: an unrecognised status must surface as a verification error,
+  // never silently fall through to "no payment" and expose a Pay button.
+  if (!isPaymentStatus(status)) throw malformed("payment.status");
   const amount = value.amount_paise;
   if (
     typeof amount !== "number" ||
@@ -303,6 +327,37 @@ export function shouldContinueRecovery(
   return recovery.kind === "razorpay_active" || recovery.kind === "none";
 }
 
+/**
+ * A successful read is not proof that payment finished. The local recovery
+ * context is only disposable once the server shows a settled/reconciliation
+ * state, no active unresolved attempt, or a booking that can no longer take
+ * this payment. An active Razorpay attempt on a payment-pending booking is
+ * kept so a late webhook can still be reconciled after a kill/relaunch.
+ */
+export function shouldClearPaymentRecoveryContext(
+  recovery: PaymentRecovery,
+  bookingStatus: string,
+): boolean {
+  if (recovery.kind === "razorpay_active") {
+    return bookingStatus !== "payment_pending";
+  }
+  return true;
+}
+
+/**
+ * The stored context belongs to one booking. Another booking's detail screen
+ * must never clear it just because its own payment list is settled or empty.
+ */
+export function shouldClearStoredPaymentRecoveryContext(
+  context: PaymentRecoveryContext | null,
+  bookingId: string,
+  recovery: PaymentRecovery,
+  bookingStatus: string,
+): boolean {
+  if (!context || context.booking_id !== bookingId) return false;
+  return shouldClearPaymentRecoveryContext(recovery, bookingStatus);
+}
+
 export function canStartNewPayment(
   bookingStatus: string,
   recovery: PaymentRecovery,
@@ -316,6 +371,28 @@ export function canResumePayment(recovery: PaymentRecovery): boolean {
 
 export function canCancelPaymentAttempt(recovery: PaymentRecovery): boolean {
   return recovery.kind === "razorpay_active";
+}
+
+/** Checkout refusals that prove the server state is newer than this screen. */
+export function isCheckoutConflict(
+  error: MobileApiError | null | undefined,
+): boolean {
+  return (
+    error !== null &&
+    error !== undefined &&
+    (CHECKOUT_CONFLICT_CODES as readonly string[]).includes(error.code)
+  );
+}
+
+/** Cancel refusals that prove the server state is newer than this screen. */
+export function isCancelPaymentConflict(
+  error: MobileApiError | null | undefined,
+): boolean {
+  return (
+    error !== null &&
+    error !== undefined &&
+    (CANCEL_PAYMENT_CONFLICT_CODES as readonly string[]).includes(error.code)
+  );
 }
 
 function positiveSafeInteger(value: number | null | undefined): number | null {
