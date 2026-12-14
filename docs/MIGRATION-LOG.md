@@ -1365,6 +1365,97 @@ weakened.
 
 ---
 
+## 2026-12-12 — Provider job detail and invoice finalization
+
+### Changed
+
+- `apps/mobile-provider` gains the authenticated stack screen
+  `app/(app)/job/[id].tsx`; the jobs list and `JobCard` navigate to it.
+- Detail lifecycle: `assigned` → Start journey, `en_route` → Start work,
+  `in_progress` → invoice workflow (owner) or owner-only notice (member),
+  `payment_pending` → read-only invoice with "Awaiting customer payment", and
+  `completed`/`cancelled`/`expired` read-only.
+- `providers-api.ts` adds `fetchBooking()` and `finalizeInvoice()`. The latter
+  posts exactly `{ service_paise }` to
+  `POST /api/v1/bookings/{id}/finalize`; no total, fee or GST field is sent.
+- `src/lib/invoice.ts` holds the pure helpers: strict `can_invoice === true`
+  capability, whole-rupee parsing to integer paise (₹1–₹10,00,000), the
+  authoritative invoice rows, the detail view mode, lost-response
+  reconciliation and the submit guard.
+- `provider-workflow.ts` no longer maps `in_progress → payment_pending`; it
+  exposes `jobListAction`/`jobListNote` and keeps `payment_pending` in the
+  active set via `isActiveJob`.
+- `jobs.tsx` groups by `isActiveJob` and refreshes on focus; the dashboard also
+  refreshes on focus so counters follow a finalization.
+- EN/TA strings cover the invoice title, amount label/hint, breakdown, total,
+  owner-only notice, awaiting-payment state, validation errors and retry copy.
+
+### Why
+
+PR #10 rejects a direct provider transition from `in_progress` to
+`payment_pending`: an invoice must be finalized first. The app still called
+`updateJobStatus(..., "payment_pending")` and grouped `payment_pending` jobs as
+past work. This change uses the existing finalize endpoint, keeps pricing
+server-authoritative, and makes a lost response recoverable without sending a
+second invoice.
+
+### Verified (local, this tree)
+
+| Command | Result |
+| --- | --- |
+| `cd apps/mobile-provider && node --test tests/*.test.ts` | **50 passed** |
+| `node_modules/.bin/tsc -p apps/mobile-provider/tsconfig.json --noEmit` | **pass** |
+
+### Open
+
+- No device/simulator UI run or E2E was performed here; the screens are covered
+  by pure-helper tests and typecheck, not a renderer.
+- Customer payment UI, Razorpay/QR/cash controls, push and backend changes are
+  out of scope.
+
+---
+
+## 2026-12-12 — Provider invoice review follow-up
+
+### Changed
+
+- Invoice rows now use `formatInvoicePaise()`: whole-rupee amounts stay compact
+  and server amounts with paise keep exactly two decimals (303378 → ₹3,033.78,
+  303400 → ₹3,034). `formatPaise()` and unrelated screens are unchanged.
+- `JobCard` renders the navigation body and the action button as sibling
+  controls. The card is one accessible button; Start journey / Start work /
+  Create invoice / View invoice is a separate button with its own EN/TA hint.
+- The amount hint is rendered once, through `TextField.hint`.
+- Reconciliation success now records a confirmed-finalization snapshot. The
+  editable form disappears immediately even if the follow-up booking refetch
+  fails, and the refetched snapshot supplies the read-only invoice.
+- A missing route id no longer calls `GET /api/v1/bookings/`;
+  `fetchBookingOrNull()` returns null so the not-found screen stays API-free.
+- Documented the intentional whole-rupee mobile UX restriction versus the wider
+  integer-paise backend contract.
+
+### Why
+
+Freebuff's review found rounded invoice paise, an action button hidden inside an
+accessible card wrapper, a duplicated hint, a stale form after confirmed
+finalization, and an empty booking detail request.
+
+### Verified (local, this tree)
+
+| Command | Result |
+| --- | --- |
+| `cd apps/mobile-provider && node --test tests/*.test.ts` | **62 passed** |
+| `node_modules/.bin/tsc -p apps/mobile-provider/tsconfig.json --noEmit` | **pass** |
+| `cd packages/mobile-core && node --test tests/*.test.ts` | **52 passed** |
+| `bash scripts/scan-secrets.sh` | **pass** |
+
+### Open
+
+- No device/simulator screen-reader run; accessibility structure is covered by
+  the pure card-control model plus typecheck, not a rendered tree.
+
+---
+
 
 
 

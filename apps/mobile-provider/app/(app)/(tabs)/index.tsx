@@ -9,7 +9,8 @@ import {
   Screen,
   StateView,
 } from "@clutchd/mobile-core/ui";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
+import { useCallback } from "react";
 import { RefreshControl, StyleSheet, Switch, View } from "react-native";
 
 import { LanguageToggle } from "../../../src/components/language-toggle.tsx";
@@ -72,12 +73,20 @@ export default function DashboardScreen() {
 
   const latestKyc = kyc.data?.[0] ?? null;
 
-  const reloadAll = () => {
+  const reloadAll = useCallback(() => {
     reloadProviders();
     offers.reload();
     jobs.reload();
     kyc.reload();
-  };
+  }, [reloadProviders, offers.reload, jobs.reload, kyc.reload]);
+
+  // Jobs and invoices change elsewhere (detail screen, another device); refresh
+  // the counters whenever the dashboard regains focus.
+  useFocusEffect(
+    useCallback(() => {
+      reloadAll();
+    }, [reloadAll]),
+  );
 
   const loadError = providersError ?? offers.error ?? jobs.error;
 

@@ -145,9 +145,64 @@ export const ta: Record<keyof ProviderDictionary, string> = {
   "jobs.loadError": "வேலைகளை ஏற்ற முடியவில்லை.",
   "jobs.action.en_route": "புறப்படு",
   "jobs.action.in_progress": "வேலையைத் தொடங்கு",
-  "jobs.action.payment_pending": "வேலையை முடி",
+  "jobs.action.create_invoice": "விலைப்பட்டியல் உருவாக்கு",
+  "jobs.action.view_invoice": "விலைப்பட்டியலைப் பார்",
+  "jobs.action.view_job": "வேலையைப் பார்",
+  "jobs.a11y.openJob": "வேலை விவரங்களைத் திறக்கும்",
+  "jobs.a11y.status": "இந்த வேலையின் நிலையைப் புதுப்பிக்கும்",
+  "jobs.a11y.invoice": "இந்த வேலையின் விலைப்பட்டியலைத் திறக்கும்",
   "jobs.updated": "வேலை நிலை புதுப்பிக்கப்பட்டது.",
   "jobs.awaitingCustomer": "வாடிக்கையாளருக்காக காத்திருக்கிறது",
+
+  "job.detail.summary": "வேலை விவரங்கள்",
+  "job.detail.address": "முகவரி",
+  "job.detail.scheduled": "{when} அன்று திட்டமிடப்பட்டது",
+  "job.detail.description": "விளக்கம்",
+  "job.detail.assigned":
+    "வேலை ஒதுக்கப்பட்டுள்ளது. தயாராக இருக்கும்போது புறப்படுங்கள்.",
+  "job.detail.enRoute":
+    "நீங்கள் வழியில் உள்ளீர்கள். வந்ததும் வேலையைத் தொடங்குங்கள்.",
+  "job.detail.inProgress": "வேலை நடைபெறுகிறது.",
+  "job.detail.completed": "இந்த வேலை முடிந்தது.",
+  "job.detail.cancelled": "இந்த வேலை ரத்து செய்யப்பட்டது.",
+  "job.detail.expired": "இந்த வேலை காலாவதியானது.",
+  "job.detail.loadError": "இந்த வேலையை ஏற்ற முடியவில்லை.",
+  "job.detail.notFound": "இந்த வேலை கண்டுபிடிக்கப்படவில்லை.",
+
+  "invoice.title": "விலைப்பட்டியல்",
+  "invoice.createTitle": "விலைப்பட்டியல் உருவாக்கு",
+  "invoice.amountLabel": "வேலை மற்றும் உதிரிபாகங்கள் (₹)",
+  "invoice.amountHint":
+    "தூரம், வசதிக் கட்டணம் மற்றும் GST-ஐ ClutchD கணக்கிடும். நீங்கள் வேலைத் தொகையை மட்டும் உள்ளிடுங்கள்.",
+  "invoice.amountPlaceholder": "எ.கா. 2500",
+  "invoice.submit": "விலைப்பட்டியலை அனுப்பு",
+  "invoice.submitting": "விலைப்பட்டியல் அனுப்பப்படுகிறது…",
+  "invoice.service": "சேவைத் தொகை",
+  "invoice.distance": "தூரக் கட்டணம்",
+  "invoice.convenience": "வசதிக் கட்டணம்",
+  "invoice.cancellation": "ரத்துக் கட்டணம்",
+  "invoice.subtotal": "துணை மொத்தம்",
+  "invoice.gst": "GST ({rate}%)",
+  "invoice.total": "இறுதி செலுத்த வேண்டிய மொத்தம்",
+  "invoice.readOnly":
+    "இந்த விலைப்பட்டியலை ClutchD உருவாக்குகிறது; திருத்த முடியாது.",
+  "invoice.ownerOnlyTitle": "உரிமையாளர் மட்டும்",
+  "invoice.ownerOnly":
+    "இந்த விலைப்பட்டியலை வழங்குநர் உரிமையாளர் மட்டுமே உருவாக்க முடியும். அவர் உருவாக்கும் வரை வேலை செயலில் இருக்கும்.",
+  "invoice.ownerOnlyShort": "உரிமையாளர் விலைப்பட்டியலை உருவாக்க வேண்டும்.",
+  "invoice.awaitingPayment": "வாடிக்கையாளர் பணத்திற்காக காத்திருக்கிறது",
+  "invoice.finalized":
+    "விலைப்பட்டியல் உருவாக்கப்பட்டது. வாடிக்கையாளர் ClutchD-க்கு பணம் செலுத்துவார்.",
+  "invoice.retryHint":
+    "விலைப்பட்டியல் உருவாக்கப்படவில்லை. மீண்டும் முயற்சி செய்யலாம்.",
+  "invoice.reconcileUnavailable":
+    "இந்த வேலைக்கு இப்போது விலைப்பட்டியல் தேவையில்லை. தற்போதைய நிலையைப் பார்க்க புதுப்பிக்கவும்.",
+  "invoice.error.required": "வேலைத் தொகையை உள்ளிடுங்கள்.",
+  "invoice.error.integer": "முழு ரூபாயில் மட்டும் உள்ளிடுங்கள்.",
+  "invoice.error.positive":
+    "வேலைத் தொகை பூஜ்ஜியத்தை விட அதிகமாக இருக்க வேண்டும்.",
+  "invoice.error.tooLarge":
+    "வேலைத் தொகை ₹10,00,000-ஐ மீற முடியாது.",
 
   "kyc.title": "KYC",
   "kyc.subtitle":

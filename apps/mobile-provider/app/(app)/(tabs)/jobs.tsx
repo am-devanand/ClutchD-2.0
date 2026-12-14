@@ -7,7 +7,8 @@ import {
   Screen,
   StateView,
 } from "@clutchd/mobile-core/ui";
-import { useState } from "react";
+import { useFocusEffect, useRouter } from "expo-router";
+import { useCallback, useState } from "react";
 import { RefreshControl, StyleSheet, View } from "react-native";
 
 import { JobCard } from "../../../src/components/job-card.tsx";
@@ -17,13 +18,18 @@ import {
   fetchProviderJobs,
   updateJobStatus,
 } from "../../../src/lib/providers-api.ts";
-import { nextProviderAction } from "../../../src/lib/provider-workflow.ts";
+import {
+  isActiveJob,
+  jobListAction,
+  jobListNote,
+} from "../../../src/lib/provider-workflow.ts";
 import { useI18n } from "../../../src/providers/i18n-provider.tsx";
 import { useSession } from "../../../src/providers/session-provider.tsx";
 
 export default function JobsScreen() {
   const { api } = useSession();
   const { t } = useI18n();
+  const router = useRouter();
 
   const jobs = useApiResource(
     (signal) => fetchProviderJobs(api, signal),
@@ -32,13 +38,20 @@ export default function JobsScreen() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  async function advance(booking: Booking) {
-    const action = nextProviderAction(booking.status);
-    if (!action) return;
+  // Returning from the detail screen must show a freshly finalized invoice and
+  // a booking that moved out of the active list.
+  const reloadJobs = jobs.reload;
+  useFocusEffect(
+    useCallback(() => {
+      reloadJobs();
+    }, [reloadJobs]),
+  );
+
+  async function advance(booking: Booking, status: "en_route" | "in_progress") {
     setBusyId(booking.id);
     setActionError(null);
     try {
-      await updateJobStatus(api, booking.id, action.status);
+      await updateJobStatus(api, booking.id, status);
       jobs.reload();
     } catch (cause) {
       setActionError(t(messageKeyFor(asMobileError(cause))));
@@ -47,12 +60,25 @@ export default function JobsScreen() {
     }
   }
 
-  const activeJobs = (jobs.data ?? []).filter(
-    (booking) => nextProviderAction(booking.status) !== null,
-  );
-  const pastJobs = (jobs.data ?? []).filter(
-    (booking) => nextProviderAction(booking.status) === null,
-  );
+  function openJob(bookingId: string) {
+    router.push(`/job/${bookingId}`);
+  }
+
+  function handleAction(booking: Booking) {
+    const action = jobListAction(booking);
+    if (!action) return;
+    if (action.kind === "status") {
+      if (action.nextStatus) void advance(booking, action.nextStatus);
+      return;
+    }
+    // Invoice creation/viewing happens on the detail screen; the list never
+    // mutates an in_progress or payment_pending booking.
+    openJob(booking.id);
+  }
+
+  const allJobs = jobs.data ?? [];
+  const activeJobs = allJobs.filter((booking) => isActiveJob(booking.status));
+  const pastJobs = allJobs.filter((booking) => !isActiveJob(booking.status));
 
   return (
     <Screen
@@ -93,15 +119,17 @@ export default function JobsScreen() {
           {activeJobs.length > 0 ? (
             <View style={styles.list}>
               {activeJobs.map((booking) => {
-                const action = nextProviderAction(booking.status);
+                const action = jobListAction(booking);
+                const noteKey = jobListNote(booking);
                 return (
                   <JobCard
                     key={booking.id}
                     booking={booking}
                     actionLabel={action ? t(action.labelKey) : null}
-                    onAction={
-                      action ? () => advance(booking) : null
-                    }
+                    actionHint={action ? t(action.hintKey) : null}
+                    onAction={action ? () => handleAction(booking) : null}
+                    onPress={() => openJob(booking.id)}
+                    note={noteKey ? t(noteKey) : null}
                     busy={busyId === booking.id}
                   />
                 );
@@ -114,7 +142,11 @@ export default function JobsScreen() {
               <AppText variant="heading">{t("provider.completedJobs")}</AppText>
               <View style={styles.list}>
                 {pastJobs.map((booking) => (
-                  <JobCard key={booking.id} booking={booking} />
+                  <JobCard
+                    key={booking.id}
+                    booking={booking}
+                    onPress={() => openJob(booking.id)}
+                  />
                 ))}
               </View>
             </View>

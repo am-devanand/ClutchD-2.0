@@ -3,6 +3,7 @@ import type {
   BookingOffer,
   Provider,
   ProviderKind,
+  Quote,
 } from "@clutchd/contracts";
 import type { ApiClient } from "@clutchd/mobile-core/api";
 
@@ -95,13 +96,58 @@ export function fetchProviderJobs(
   });
 }
 
+export function fetchBooking(
+  api: ApiClient,
+  bookingId: string,
+  signal?: AbortSignal,
+): Promise<Booking> {
+  return api.get<Booking>(`/api/v1/bookings/${bookingId}`, { signal });
+}
+
+/**
+ * Load a booking only when the route supplied an id.
+ *
+ * A missing route param must not trigger `GET /api/v1/bookings/`, which is the
+ * collection path rather than a detail path. Returning null keeps the screen in
+ * its existing not-found state without an API call.
+ */
+export function fetchBookingOrNull(
+  api: ApiClient,
+  bookingId: string | null | undefined,
+  signal?: AbortSignal,
+): Promise<Booking | null> {
+  if (!bookingId) return Promise.resolve(null);
+  return fetchBooking(api, bookingId, signal);
+}
+
 export function updateJobStatus(
   api: ApiClient,
   bookingId: string,
   status: string,
+  signal?: AbortSignal,
 ): Promise<Booking> {
   return api.post<Booking>(`/api/v1/bookings/${bookingId}/status`, {
+    signal,
     body: { status },
+  });
+}
+
+/**
+ * Finalise the server-owned invoice.
+ *
+ * `servicePaise` is the only client money field allowed here. Distance,
+ * convenience, cancellation and GST are computed and persisted by the API; the
+ * caller must never send or derive the total.
+ */
+export function finalizeInvoice(
+  api: ApiClient,
+  bookingId: string,
+  servicePaise: number,
+  signal?: AbortSignal,
+): Promise<Quote> {
+  return api.post<Quote>(`/api/v1/bookings/${bookingId}/finalize`, {
+    signal,
+    body: { service_paise: servicePaise },
   });
 }
 
