@@ -120,6 +120,19 @@ async function cspViolations(page: import("@playwright/test").Page) {
   );
 }
 
+function scriptDirective(csp: string): string {
+  return (
+    csp
+      .split(";")
+      .map((part) => part.trim())
+      .find((part) => part.startsWith("script-src")) ?? ""
+  );
+}
+
+function nonceFromCsp(csp: string): string | null {
+  return /'nonce-([A-Za-z0-9+/_-]+={0,2})'/.exec(csp)?.[1] ?? null;
+}
+
 async function openCheckout(page: import("@playwright/test").Page) {
   await page.goto(`/pay#t=${TOKEN}`);
   await expect(page.getByTestId("checkout-ready")).toBeVisible();
@@ -417,7 +430,129 @@ test.describe("E. public Razorpay hosted checkout", () => {
       expect(csp, path).toContain("https://checkout.razorpay.com");
       expect(csp, path).toContain("connect-src");
       expect(csp, path).not.toContain("*");
+      expect(scriptDirective(csp), path).not.toContain("'unsafe-inline'");
+      expect(nonceFromCsp(csp), path).not.toBeNull();
     }
+  });
+
+  test("each response mints a fresh nonce and framework scripts carry it", async ({
+    page,
+  }) => {
+    const first = await page.request.get("/pay");
+    const second = await page.request.get("/pay");
+    const firstNonce = nonceFromCsp(
+      first.headers()["content-security-policy"] ?? "",
+    );
+    const secondNonce = nonceFromCsp(
+      second.headers()["content-security-policy"] ?? "",
+    );
+    expect(firstNonce).not.toBeNull();
+    expect(secondNonce).not.toBeNull();
+    expect(firstNonce).not.toBe(secondNonce);
+
+    await installCheckout(page);
+    const response = await page.goto(`/pay#t=${TOKEN}`);
+    await expect(page.getByTestId("checkout-ready")).toBeVisible();
+
+    const headerNonce = nonceFromCsp(
+      (await response?.allHeaders())["content-security-policy"] ?? "",
+    );
+    expect(headerNonce).not.toBeNull();
+
+    const published = await page
+      .locator('meta[name="csp-nonce"]')
+      .getAttribute("content");
+    expect(published).toBe(headerNonce);
+
+    // Every nonce Next.js put in the server-rendered document must be the one
+    // from this response's policy. The HTML is authoritative: later chunks are
+    // loaded by `'strict-dynamic'` and correctly carry no nonce at all.
+    const html = (await response?.text()) ?? "";
+    const htmlNonces = [...html.matchAll(/\bnonce="([^"]+)"/g)].map(
+      (match) => match[1],
+    );
+    expect(htmlNonces.length).toBeGreaterThan(0);
+    for (const nonce of htmlNonces) expect(nonce).toBe(headerNonce);
+
+    // In the live DOM, any script that still exposes a nonce must match, and a
+    // framework script must be among them.
+    const domNonces = await page.evaluate(() =>
+      Array.from(document.querySelectorAll<HTMLScriptElement>("script[nonce]")).map(
+        (script) => ({ src: script.src, nonce: script.nonce }),
+      ),
+    );
+    expect(domNonces.length).toBeGreaterThan(0);
+    for (const script of domNonces) expect(script.nonce).toBe(headerNonce);
+    expect(domNonces.some((script) => script.src.includes("/_next/"))).toBe(true);
+
+    // Next.js streams hydration/RSC data as inline scripts; they must be
+    // nonced too or the page falls back to client rendering.
+    const inlineNonces = await page.evaluate(() =>
+      Array.from(document.querySelectorAll<HTMLScriptElement>("script:not([src])"))
+        .map((script) => script.nonce),
+    );
+    expect(inlineNonces.some((nonce) => nonce === headerNonce)).toBe(true);
+  });
+
+  test("a parser-inserted inline script without the nonce is blocked", async ({
+    page,
+    consoleGuard,
+  }) => {
+    // The browser logs the blocked script as a console error on purpose.
+    consoleGuard.allow(/Content Security Policy/);
+    await recordCspViolations(page);
+    await page.route("**/pay", async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace(
+        "</body>",
+        "<script>window.__injectedInlineRan = true</script></body>",
+      );
+      // `response.text()` is already decoded; keeping the upstream
+      // content-encoding/length would make the browser truncate the body.
+      const headers = { ...response.headers() };
+      for (const key of [
+        "content-encoding",
+        "content-length",
+        "transfer-encoding",
+        "etag",
+      ]) {
+        delete headers[key];
+      }
+      await route.fulfill({ status: response.status(), headers, body });
+    });
+
+    await page.goto("/pay");
+    await expect(page.getByTestId("checkout-error")).toBeVisible();
+
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __injectedInlineRan?: boolean }).__injectedInlineRan,
+      ),
+    ).toBeUndefined();
+    const violations = await cspViolations(page);
+    expect(violations.some((entry) => entry.startsWith("script-src-elem"))).toBe(
+      true,
+    );
+  });
+
+  test("Razorpay's injected script carries the page nonce", async ({ page }) => {
+    await recordCspViolations(page);
+    await installCheckout(page);
+    await stubRazorpay(page);
+    await openCheckout(page);
+    await clickPay(page);
+
+    const published = await page
+      .locator('meta[name="csp-nonce"]')
+      .getAttribute("content");
+    const scriptNonce = await page.evaluate(
+      () =>
+        document.querySelector<HTMLScriptElement>(
+          'script[src="https://checkout.razorpay.com/v1/checkout.js"]',
+        )?.nonce ?? null,
+    );
+    expect(scriptNonce).toBe(published);
+    expect(await cspViolations(page)).toEqual([]);
   });
 
   test("the public checkout follows the Tamil locale cookie", async ({
