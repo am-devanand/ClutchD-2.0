@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
+  CSP_NONCE_META,
   CheckoutError,
   buildRazorpayOptions,
   ensureRazorpayScript,
@@ -9,6 +10,7 @@ import {
   extractCheckoutToken,
   getRazorpayConstructor,
   parseCheckoutSession,
+  readCspNonce,
   stripCheckoutFragment,
   type CheckoutSession,
 } from "../src/lib/checkout.ts";
@@ -241,15 +243,19 @@ test("a missing or malformed Razorpay global is rejected", () => {
 interface FakeScript {
   src: string;
   async: boolean;
+  nonce?: string;
   onload: (() => void) | null;
   onerror: (() => void) | null;
   remove: () => void;
 }
 
-function fakeDocument(): { doc: Document; scripts: FakeScript[] } {
+function fakeDocument(nonce?: string): { doc: Document; scripts: FakeScript[] } {
   const scripts: FakeScript[] = [];
   const doc = {
     querySelector(selector: string) {
+      if (selector === `meta[name="${CSP_NONCE_META}"]`) {
+        return nonce ? { content: nonce } : null;
+      }
       const prefix = 'script[src="';
       const suffix = '"]';
       if (!selector.startsWith(prefix) || !selector.endsWith(suffix)) return null;
@@ -279,18 +285,22 @@ function fakeDocument(): { doc: Document; scripts: FakeScript[] } {
   return { doc: doc as unknown as Document, scripts };
 }
 
-test("the Razorpay script loads once and a failure can be retried", async () => {
-  const { doc, scripts } = fakeDocument();
+test("the Razorpay script loads once, carries the page nonce and can be retried", async () => {
+  const { doc, scripts } = fakeDocument("nonce-value-123");
+  assert.equal(readCspNonce(doc), "nonce-value-123");
+
   const first = ensureRazorpayScript(doc);
   const second = ensureRazorpayScript(doc);
   assert.equal(scripts.length, 1);
   assert.equal(first, second);
+  assert.equal(scripts[0]!.nonce, "nonce-value-123");
   scripts[0]!.onload?.();
   assert.equal(await first, true);
 
-  const failed = fakeDocument();
+  const failed = fakeDocument("nonce-value-456");
   const attempt = ensureRazorpayScript(failed.doc);
   assert.equal(failed.scripts.length, 1);
+  assert.equal(failed.scripts[0]!.nonce, "nonce-value-456");
   failed.scripts[0]!.onerror?.();
   assert.equal(await attempt, false);
   assert.equal(failed.scripts.length, 0);
@@ -299,6 +309,15 @@ test("the Razorpay script loads once and a failure can be retried", async () => 
   assert.equal(failed.scripts.length, 1);
   failed.scripts[0]!.onload?.();
   assert.equal(await retry, true);
+});
+
+test("a document without the nonce meta still loads the trusted script", async () => {
+  const { doc, scripts } = fakeDocument();
+  assert.equal(readCspNonce(doc), undefined);
+  const loaded = ensureRazorpayScript(doc);
+  assert.equal(scripts[0]!.nonce, undefined);
+  scripts[0]!.onload?.();
+  assert.equal(await loaded, true);
 });
 
 test("the public checkout never uses storage, logs, callback_url or a capture call", () => {
@@ -340,17 +359,35 @@ test("public routes skip the authenticated session, location bootstrap and site 
   );
 });
 
-test("public checkout responses are hardened at the Next.js layer", () => {
+test("static config keeps checkout hardening but no longer owns the CSP", () => {
   const config = readSource("../next.config.ts");
-  assert.match(config, /Cache-Control/);
-  assert.match(config, /"no-store, max-age=0"/);
+  // A nonce changes per request, so the policy and its cache headers moved to
+  // the Proxy. A static `unsafe-inline` CSP must never come back here.
+  assert.doesNotMatch(config, /Content-Security-Policy/);
+  assert.doesNotMatch(config, /unsafe-inline/);
+  assert.doesNotMatch(config, /Cache-Control/);
   assert.match(config, /Referrer-Policy/);
   assert.match(config, /"no-referrer"/);
   assert.match(config, /X-Robots-Tag/);
   assert.match(config, /"noindex, nofollow"/);
-  assert.match(config, /frame-ancestors 'none'/);
   assert.match(config, /https:\/\/checkout\.razorpay\.com/);
   assert.match(config, /source: "\/pay\/:path\*"/);
+});
+
+test("the proxy mints the nonce and the layout publishes it", () => {
+  const proxy = readSource("../src/proxy.ts");
+  assert.match(proxy, /createCspNonce/);
+  assert.match(proxy, /requestHeaders\.set\("x-nonce", nonce\)/);
+  assert.match(proxy, /Content-Security-Policy/);
+  assert.match(proxy, /matcher: \["\/pay", "\/pay\/:path\*"\]/);
+
+  const layout = readSource("../src/app/pay/layout.tsx");
+  assert.match(layout, /export const dynamic = "force-dynamic"/);
+  assert.match(layout, /name=["']csp-nonce["']/);
+
+  const checkout = readSource("../src/lib/checkout.ts");
+  assert.match(checkout, /CSP_NONCE_META = "csp-nonce"/);
+  assert.match(checkout, /script\.nonce = nonce/);
 });
 
 test("checkout copy is present in English and Tamil", () => {

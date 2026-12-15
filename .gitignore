@@ -40,7 +40,9 @@ yarn-error.log*
 
 # ── Test / tooling output ────────────────────────────────────────────────
 playwright-report/
+playwright-report-production/
 test-results/
+test-results-production/
 blob-report/
 coverage/
 # Browser-automation helpers, logs and mocked screenshots are scratch data.

@@ -320,21 +320,42 @@ export function buildRazorpayOptions(
   };
 }
 
+export const CSP_NONCE_META = "csp-nonce";
+
+/**
+ * The per-request nonce emitted by the `/pay` layout. It is not a secret: a
+ * nonce only authorises the exact scripts parsed with this document.
+ */
+export function readCspNonce(doc: Document): string | undefined {
+  const value = doc
+    .querySelector<HTMLMetaElement>(`meta[name="${CSP_NONCE_META}"]`)
+    ?.content?.trim();
+  return value || undefined;
+}
+
 const scriptPromises = new WeakMap<Document, Promise<boolean>>();
 
 /**
  * Load the Standard Checkout script once per document, only in the browser and
  * only after the customer presses the payment button. A failed load removes the
  * script element and clears the cache so a retry can try again.
+ *
+ * The script is created by already-trusted (nonced) framework code, so
+ * `'strict-dynamic'` alone would allow it in modern browsers. Tagging it with
+ * the page nonce as well keeps the checkout working in CSP2 browsers that do
+ * not understand `'strict-dynamic'`, and satisfies a policy that names the
+ * Razorpay host instead of relying on dynamic trust.
  */
 export function ensureRazorpayScript(doc: Document): Promise<boolean> {
   const cached = scriptPromises.get(doc);
   if (cached) return cached;
 
+  const nonce = readCspNonce(doc);
   const existing = doc.querySelector<HTMLScriptElement>(
     `script[src="${RAZORPAY_SCRIPT_URL}"]`,
   );
   if (existing) {
+    if (nonce && !existing.nonce) existing.nonce = nonce;
     const loaded = Promise.resolve(true);
     scriptPromises.set(doc, loaded);
     return loaded;
@@ -344,6 +365,7 @@ export function ensureRazorpayScript(doc: Document): Promise<boolean> {
     const script = doc.createElement("script");
     script.src = RAZORPAY_SCRIPT_URL;
     script.async = true;
+    if (nonce) script.nonce = nonce;
     script.onload = () => resolve(true);
     script.onerror = () => {
       scriptPromises.delete(doc);

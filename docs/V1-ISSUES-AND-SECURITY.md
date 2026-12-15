@@ -446,3 +446,61 @@ validation that refuses unsafe production settings.
   settlement is deliberately deferred rather than simulated.
 - **Admin bootstrap is manual.** The first admin must be promoted with a
   documented database/CLI step; there is no self-service admin signup.
+
+## 7. V2 security control — public checkout CSP
+
+This is not a V1 defect; it records the control that closes the "strict CSP was
+not possible because Razorpay injected inline styles" gap on the public
+`/pay` surface.
+
+### C-1 · Nonce-scoped CSP with pinned third-party hashes — High
+
+**Threat.** `/pay` and `/pay/return` load Razorpay Standard Checkout into our
+document. A permissive CSP (`'unsafe-inline'`) would let any injected inline
+script or style execute on the payment page.
+
+**V2 control.**
+
+- `apps/web/src/proxy.ts` mints a fresh 256-bit nonce per request and
+  `apps/web/src/lib/csp.ts` reflects it in the response policy and in every
+  Next.js framework/inline script tag (`<meta name="csp-nonce">` publishes it).
+  The response is `no-store`, so nonces are never reused. The policy is scoped
+  to `/pay*`; authenticated routes keep their existing headers.
+- Production `script-src` is `'nonce-…'` + `'strict-dynamic'` + the explicit
+  Razorpay host; `style-src` is `'nonce-…'` + pinned hashes; `style-src-attr`
+  is `'unsafe-hashes'` + pinned hashes. `'unsafe-inline'` appears in no
+  production directive. `'unsafe-eval'` is development-only.
+- Razorpay's un-nonceable inline CSS is pinned by SHA-256 in
+  `apps/web/src/lib/razorpay-hashes.ts` for **every known `checkout.js`
+  variant** (currently the 138 KB legacy build and the 64 KB compact build).
+  The verifier inventories *every* inline stylesheet and CSS declaration-list
+  literal and compares the complete set, so an added style block or attribute
+  fails even when all previously known strings are still present.
+  `node scripts/razorpay-csp-hashes.mjs <file|live>` exits non-zero on
+  extra/missing/partial/stale/mixed/empty sets. Inventorying the real builds
+  caught a separate 555-byte compact stylesheet and a runtime-assembled legacy
+  loader attribute (base + one of two branches); both actual values are now
+  pinned deliberately. Deterministic fixtures and
+  `apps/web/tests/razorpay-verifier.test.ts` exercise the CLI offline in CI, so
+  CI never depends on a live Razorpay download.
+- Deterministic fixtures in `apps/web/tests/fixtures/` plus
+  `apps/web/tests/csp.test.ts` re-derive the exact hashes. The standalone
+  production suite (`npm run test:e2e:production`) asserts the built server
+  serves them and that no `'unsafe-inline'` is present.
+- CI runs that suite in a dedicated `csp-production` job against
+  `.next/standalone/apps/web/server.js` (static/public copied in), with the
+  browser report uploaded on failure.
+
+**Limitations.**
+
+- Hash drift: a future `checkout.js` variant drops the modal overlay/loader
+  CSS until it is captured and pinned. Payment completes regardless because
+  CSSOM writes (`element.style.x = …`) are not CSP-governed; the degradation is
+  cosmetic.
+- Browser floor: `'strict-dynamic'` and `'unsafe-hashes'` need Safari/iOS
+  **15.4+**. Older Safari ignores `strict-dynamic` (host allowlist applies) and
+  does not support `unsafe-hashes` (loader attribute blocked); payment still
+  completes.
+- `NEXT_PUBLIC_API_URL` is inlined at build time. The production suite builds
+  the standalone artifact with it set; a runtime-only change cannot fix a
+  bundle built with the wrong origin.

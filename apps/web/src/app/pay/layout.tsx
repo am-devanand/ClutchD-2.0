@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 
 /**
  * The hosted checkout is a capability URL, not a search result. It must never
@@ -11,6 +12,23 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-export default function PayLayout({ children }: { children: React.ReactNode }) {
-  return children;
+// A nonce is only valid for the dynamically rendered response that received
+// it. This also makes the requirement explicit even though the root layout's
+// cookie read already opts the tree into dynamic rendering.
+export const dynamic = "force-dynamic";
+
+export default async function PayLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
+  const nonce = (await headers()).get("x-nonce") ?? null;
+
+  return (
+    <>
+      {/* The checkout script loader reads this before injecting Razorpay. */}
+      {nonce ? <meta name="csp-nonce" content={nonce} /> : null}
+      {children}
+    </>
+  );
 }

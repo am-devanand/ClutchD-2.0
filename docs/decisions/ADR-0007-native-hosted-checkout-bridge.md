@@ -10,6 +10,9 @@
   `apps/web/src/app/pay/page.tsx`,
   `apps/web/src/app/pay/return/page.tsx`,
   `apps/web/src/lib/checkout.ts`,
+  `apps/web/src/lib/csp.ts`,
+  `apps/web/src/lib/razorpay-hashes.ts`,
+  `apps/web/src/proxy.ts`,
   `apps/web/next.config.ts`,
   `apps/mobile-customer/app/(app)/booking/[id].tsx`,
   `apps/mobile-customer/app/(app)/payment/return.tsx`,
@@ -211,8 +214,13 @@ The routes are deliberately outside the authenticated Web shell:
 - `PUBLIC_CHECKOUT_ORIGIN` must equal the deployed Web origin exactly (scheme,
   host and port); it is both the `checkout_url` origin and an allowed CORS /
   browser origin for the exchange.
-- `NEXT_PUBLIC_API_URL` must be the API origin at build and runtime. The Next.js
-  CSP derives `connect-src` from it, so a mismatched value blocks the exchange.
+- `NEXT_PUBLIC_API_URL` is **build-time configuration**, not a runtime switch:
+  Next.js inlines it into the client bundle and the CSP `connect-src` is derived
+  from the same value in `csp.ts`. It must be set when `next build` runs. Passing
+  or changing it only in runtime environment variables does **not** update the
+  already-built frontend or its CSP; **the application must be rebuilt** for a
+  new origin to take effect. A runtime/build mismatch blocks the exchange. The
+  production Playwright config passes it through the standalone build explicitly.
 - `/pay` and `/pay/return` send `Cache-Control: no-store`, `Pragma: no-cache`,
   `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex, nofollow`,
   `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, a restrictive
@@ -221,6 +229,68 @@ The routes are deliberately outside the authenticated Web shell:
   the configured API origin, Razorpay Checkout (`checkout.razorpay.com`),
   Razorpay API (`api.razorpay.com`), the Razorpay Lumberjack telemetry origins
   and `cdn.razorpay.com` for images. `'unsafe-eval'` is development-only.
+
+#### CSP nonce architecture and Razorpay hashes
+
+- The per-request policy is built in `apps/web/src/proxy.ts` and
+  `apps/web/src/lib/csp.ts`. Every `/pay` request gets a fresh 256-bit nonce;
+  it is written into the header and into each Next.js framework/inline
+  `<script>` tag, and published as `<meta name="csp-nonce">`. The response is
+  `no-store`, so a nonce is never reused. The policy is scoped to `/pay` and
+  `/pay/return`; authenticated routes keep the existing header contract.
+- Production keeps `'unsafe-inline'` out of `script-src`, `style-src` and
+  `style-src-attr`. `'strict-dynamic'` lets the nonced bootstrap load its own
+  chunks and lets Razorpay load its JSONP helper; the explicit hosts remain the
+  CSP2 fallback. Development alone adds `'unsafe-eval'` and relaxed inline
+  styles for the Next.js dev overlay.
+- Razorpay Standard Checkout injects un-nonceable inline CSS: modal overlay and
+  mobile-layout `<style>` elements, sometimes a separate `@keyframes rzp-rot`
+  block, and the loader element's `style` attribute (which the legacy build
+  assembles at runtime from a base plus one of two branches). These are pinned
+  by SHA-256 in `apps/web/src/lib/razorpay-hashes.ts`. Every known `checkout.js`
+  variant contributes its hashes to the policy union, and `style-src-attr`
+  allows the loader values only via `'unsafe-hashes'`.
+- Refresh the pins with `node scripts/razorpay-csp-hashes.mjs <checkout.js>`
+  (no argument fetches the live file). It inventories every inline stylesheet
+  and CSS declaration-list literal and compares the **complete** set to the
+  pinned variant, exiting non-zero on extra, missing, partial, stale, mixed or
+  empty results. An unexpected inventory means "capture a deterministic fixture
+  and add it deliberately"; it is never resolved with `'unsafe-inline'`, and the
+  CSP is never widened automatically. `apps/web/tests/csp.test.ts` re-derives
+  every pinned hash from the fixtures and asserts the exact values, while
+  `apps/web/tests/razorpay-verifier.test.ts` runs the CLI offline in CI.
+- Static inventory cannot follow arbitrary runtime string assembly or CSSOM
+  writes (which CSP does not govern). The known runtime-assembled legacy
+  attribute is pinned from its observed final values; a future build that
+  assembles CSS differently fails verification and is reviewed manually.
+
+#### Production verification and standalone execution
+
+- The production CSP suite runs against the **standalone** artifact, not
+  `next start`. `scripts/start-standalone.mjs` builds with the required
+  `NEXT_PUBLIC_API_URL`, copies `.next/static` and `public` into
+  `.next/standalone/apps/web/`, then starts
+  `.next/standalone/apps/web/server.js` — the same entry point a container
+  deployment runs.
+- `npm run test:e2e:production` drives that script via
+  `playwright.production.config.ts`. CI has a dedicated `csp-production` job
+  that installs Chromium, runs the suite and uploads
+  `playwright-report-production/` plus `test-results-production/` on failure,
+  so header, nonce, hash and violation assertions gate a merge.
+
+#### Browser support
+
+- `'strict-dynamic'` and `'unsafe-hashes'` both require Safari/iOS **15.4+**
+  (Chromium 69+/79+, Firefox 109+ for `unsafe-hashes`). Below 15.4,
+  `strict-dynamic` is ignored and the explicit host allowlist applies, while
+  `unsafe-hashes` is unsupported so the loader's inline `style` attribute is
+  blocked. Payment still completes in both cases because CSSOM writes
+  (`element.style.x = …`) are not CSP-governed; only the injected spinner and
+  modal layout may look degraded.
+- An unknown Razorpay CSS variant degrades the same way: the script itself is
+  still allowed via `'strict-dynamic'`, but its un-pinned overlay/loader CSS is
+  blocked until the variant is re-pinned. This is a cosmetic degradation, not a
+  payment failure.
 - Razorpay dashboard prerequisites (staging): the deployed public checkout
   origin must be allowlisted for Checkout, test keys must be issued for the
   staging account, and the webhook endpoint/secret must be configured. The
@@ -353,10 +423,16 @@ first, or any capture/verification endpoint.
 - PR 1 supplied the token endpoints, PR 2 the public Web surface and PR 3 the
   native Customer panel, system-browser launch, deep-link return, SecureStore
   recovery and receipt view.
-- **Outstanding security follow-up (PR 2):** the production CSP still contains
-  `'unsafe-inline'`. It must be removed or nonce-scoped before staging
-  acceptance. This PR does not change the Web app and does not claim that issue
-  as resolved.
+- **Resolved (PR 2 follow-up):** the production CSP no longer contains
+  `'unsafe-inline'` in any script or style directive. Scripts are nonce +
+  `'strict-dynamic'`; styles are nonce + the pinned Razorpay variant hashes;
+  `style-src-attr` uses `'unsafe-hashes'` with the pinned loader hashes.
+  Verified by `apps/web/tests/csp.test.ts` and the standalone production suite.
+- **Remaining third-party risk:** a Razorpay `checkout.js` rotation changes the
+  inline CSS, so the overlay/loader CSS can be blocked until the new variant is
+  captured and pinned. Payment is unaffected (CSSOM writes still apply). The
+  hash script and unit fixtures fail loudly on an unexpected variant so this is
+  a review trigger rather than a silent regression.
 - Real Razorpay sandbox end-to-end remains a staging acceptance step after the
   dashboard allowlisting and keys described above. It must cover bank/UPI and
   3-D Secure returns, a delayed webhook, and a refund/reconciliation path.

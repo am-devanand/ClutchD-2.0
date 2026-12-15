@@ -1513,6 +1513,153 @@ second Razorpay order.
 
 ---
 
+## 2026-12-15 — Production CSP hardening follow-up (PR 2)
+
+### Changed
+
+- Added `apps/web/src/lib/razorpay-hashes.ts` as the single source of Razorpay
+  inline-style variants: variant ids, their `style-src`/`style-src-attr`
+  SHA-256 hashes, variant-aware extraction and `known`/`empty`/`unexpected`
+  classification.
+- `apps/web/src/lib/csp.ts` now serves the union of every known variant for
+  `style-src` and `style-src-attr` (the latter with `'unsafe-hashes'`).
+  Production keeps `'unsafe-inline'` out of every script and style directive.
+- Rewrote `scripts/razorpay-csp-hashes.mjs` to accept a local `checkout.js` or
+  fetch the live file, extract variant-aware strings, and exit non-zero on
+  empty, partial or unexpected hashes instead of printing stale values.
+- Added deterministic fixtures `apps/web/tests/fixtures/razorpay-variant-legacy.js`
+  (138 KB build: 751-byte overlay, 116-byte keyframes, 233-byte loader
+  attribute) and `razorpay-variant-compact.js` (64 KB build: 101-byte block,
+  214-byte attribute), with `.d.ts` type surfaces.
+- `apps/web/tests/csp.test.ts` re-derives every pinned hash from those fixtures,
+  asserts the exact SHA-256 values, checks the union sizes, and covers
+  `known`/`empty`/stale/partial/mixed classification.
+  `e2e-production/csp-production.spec.ts` asserts the built server serves every
+  pinned hash.
+- Added `scripts/start-standalone.mjs`: builds with the required
+  `NEXT_PUBLIC_API_URL`, copies `.next/static` and `public` into the standalone
+  tree, then starts `.next/standalone/apps/web/server.js`. The production
+  Playwright config now runs that script instead of `next start`.
+- Added `test:e2e:production` / `test:e2e:production:report` root scripts and a
+  dedicated `csp-production` CI job that uploads
+  `playwright-report-production/` and `test-results-production/` on failure.
+- Updated `docs/decisions/ADR-0007-native-hosted-checkout-bridge.md` (nonce
+  architecture, strict policy, Razorpay hash limits, standalone execution,
+  build-time `NEXT_PUBLIC_API_URL`, Safari 15.4+ floor) and
+  `docs/V1-ISSUES-AND-SECURITY.md`.
+
+### Why
+
+Freebuff's post-audit found two served `checkout.js` variants: the older 138 KB
+build and a newer 64 KB build whose style/attribute hashes
+(`sha256-twhjK…`, `sha256-cDLk6…`) were missing, so the strict CSP blocked the
+newer modal CSS. Both audited hashes were independently re-derived from captured
+source before use, not copied on trust. The production suite also ran
+`next start` while deployments run the standalone server, so CI could miss
+standalone-only static/asset gaps.
+
+### Evidence (captured sources)
+
+- Legacy 138 KB build: style `sha256-VYoJM+B5VwF3YDs5YIEt5XASBqk8M2apkiuz5wugOu4=`
+  (751 B) and `sha256-x8KwkBlDnBKg2FKvRD2OrmWxJgLZcjB8E1HEMQTqnCs=` (116 B),
+  attribute `sha256-/1RzQeRcRf63a79SAFFw8Q69YB4Xz9gVociaP3apyUY=` (233 B).
+- Compact 64 KB build: style
+  `sha256-twhjKut0sH54Pd9MJk5NfNRG9SjsPfvZZkpOZsN4xDo=` (101 B), attribute
+  `sha256-cDLk6csQpb6vNIEensePP/KedHSBHUxvCtsD+k0VTQ4=` (214 B).
+- The live `checkout.js` fetched at verification time matched the compact
+  variant; the audit values were reproduced, not trusted.
+
+### Verified (local, this tree)
+
+| Command | Result |
+| --- | --- |
+| `npm --workspace @clutchd/web run test` | **199 passed, 11 skipped, 0 failed** (210 total; skips are Redis-backed) |
+| `npm run typecheck` | **pass** |
+| `npm run test:e2e:production` | **6 passed** against the standalone artifact (build included) |
+| `node scripts/razorpay-csp-hashes.mjs <legacy fixture>` | **matches legacy-138k**, exit 0 |
+| `node scripts/razorpay-csp-hashes.mjs <compact fixture>` | **matches compact-64k**, exit 0 |
+| `node scripts/razorpay-csp-hashes.mjs <live checkout.js>` | **matches compact-64k**, exit 0 |
+| transformed/empty fixtures | **exit 1** with an explicit next step |
+| `bash scripts/scan-secrets.sh` | **pass** |
+| `git diff --check` | **pass** |
+
+### Open
+
+- Hash drift is a third-party risk: a future `checkout.js` rotation degrades the
+  modal overlay/loader CSS until re-pinned. Payment is unaffected (CSSOM writes
+  still apply), and the hash script fails loudly.
+- The browser floor is Safari/iOS 15.4+ for `'strict-dynamic'`/`'unsafe-hashes'`;
+  older versions fall back to the host allowlist and degrade cosmetically.
+- Real Razorpay sandbox end-to-end remains a staging step; no live keys or
+  credentials were enabled.
+
+---
+
+## 2026-12-15 — CSP inventory and harness follow-up
+
+### Changed
+
+- Aligned the production Playwright harness with the dev harness: the
+  `--disable-features=LocalNetworkAccessChecks` flag is now applied in
+  `playwright.production.config.ts` as a test-only launch option. The CSP suite
+  fulfils one document to inject an un-nonced script; without the flag Chromium
+  may treat that document as public and block same-origin hydration. No
+  application CSP or production header is weakened.
+- Rewrote `extractRazorpayInlineStyles` to inventory **all** inline CSS in a
+  source instead of matching only known patterns: every JavaScript string
+  literal that is a stylesheet or a CSS declaration list is collected, plus
+  every `<style>` block. Verification compares the complete extracted hash set
+  to the pinned variant, so extra, missing, partial, stale and mixed sets all
+  fail.
+- Inventorying the real builds exposed two previously unpinned strings:
+  - legacy loader attribute is assembled as a 233-byte base plus one of two
+    branches (100-byte parent branch or 35-byte standalone branch), so the old
+    233-byte pin was a fragment, not the final attribute value;
+  - compact injects a separate 555-byte mobile-layout stylesheet via
+    `style.textContent`, which was not pinned at all.
+  The production CSP now deliberately pins the two assembled legacy values
+  (`sha256-LdIiU…`, `sha256-tEXNQ…`) and the compact 555-byte stylesheet
+  (`sha256-uwlsm…`). Nothing is added automatically; each value is asserted by
+  a fixture test.
+- Added `apps/web/tests/fixtures/razorpay-variant-unexpected.js`: it retains
+  every known compact string and adds one undeclared `background:red;color:blue`
+  style attribute. `apps/web/tests/razorpay-verifier.test.ts` runs the real CLI
+  against both known fixtures (exit 0) and this fixture (exit non-zero), so
+  deterministic verification runs in CI without any live download.
+- Added an offline fixture-verification step to the `csp-production` CI job.
+- Clarified in ADR-0007 that `NEXT_PUBLIC_API_URL` is build-time configuration:
+  changing it only at runtime does not update the built frontend or its CSP;
+  the application must be rebuilt.
+
+### Why
+
+Freebuff's second audit found that the extractor could miss an additional
+inline style or attribute while all known strings remained, and that the
+production harness lacked the dev harness's Local Network Access flag. The
+inventory rewrite closes both the detection gap and two real unpinned styles.
+
+### Verified (local, this tree)
+
+| Command | Result |
+| --- | --- |
+| `node scripts/razorpay-csp-hashes.mjs <legacy fixture>` | **matches legacy-138k**, exit 0 |
+| `node scripts/razorpay-csp-hashes.mjs <compact fixture>` | **matches compact-64k**, exit 0 |
+| `node scripts/razorpay-csp-hashes.mjs <unexpected fixture>` | **unexpected**, exit 1 |
+| `node scripts/razorpay-csp-hashes.mjs <real legacy capture>` | **matches legacy-138k**, exit 0 |
+| `node scripts/razorpay-csp-hashes.mjs <real compact capture>` | **matches compact-64k**, exit 0 |
+| `npm --workspace @clutchd/web run test` | **pass** (includes the offline verifier test) |
+| `npm run typecheck` | **pass** |
+
+### Open
+
+- Static inventory covers literals and `<style>` blocks. It cannot follow
+  arbitrary runtime assembly or CSSOM writes (`element.style.x = …`, which CSP
+  does not govern). The runtime-assembled legacy attribute is handled by pinning
+  the observed final values explicitly; a future build that assembles CSS in a
+  new way fails classification and is reviewed manually.
+
+---
+
 
 
 
