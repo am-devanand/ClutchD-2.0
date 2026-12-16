@@ -141,9 +141,12 @@ async def initialize_deployment_identity(
     """Record the identity once, on a newly provisioned database.
 
     This is deliberately separate from the admin bootstrap: it cannot be invoked
-    as a bootstrap option and it refuses to change an existing identity, so it
-    cannot be used to relabel a production database as staging. Staging
-    initialisation additionally refuses a database that already contains users.
+    as a bootstrap option and it refuses to change an existing identity, so an
+    already-identified or already-populated database cannot be relabelled
+    through it. Staging initialisation additionally refuses a database that
+    already contains users. It cannot by itself prove an empty database really
+    is staging if the calling process is misconfigured; the runbook requires an
+    independently verified provisioning record before this is run.
     """
     if environment not in IDENTITY_ENVIRONMENTS:
         raise DeploymentIdentityError(

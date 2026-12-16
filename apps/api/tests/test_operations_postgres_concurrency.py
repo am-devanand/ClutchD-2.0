@@ -25,8 +25,8 @@ from urllib.parse import urlsplit, urlunsplit
 import asyncpg
 import pytest
 import pytest_asyncio
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncConnection, async_sessionmaker, create_async_engine
 
 from app.db.base import utcnow
 from app.jobs import expire_offers as sweep_job
@@ -375,6 +375,54 @@ async def test_lease_is_released_after_a_cancelled_sweep(
 
     # The cancelled task released the lock, so a fresh sweep can run.
     monkeypatch.setattr(sweep_job, "expire_stale_offers", expire_stale_offers)
+    result = await asyncio.wait_for(run_once(), timeout=30)
+    assert result is not None
+    assert (result.expired_offers, result.expired_bookings) == (1, 1)
+    assert await _offer_state(factory, booking_id, offer_id) == ("expired", "expired")
+
+
+# ── O-3: cancellation of the post-acquire commit releases the lock ─────────
+
+
+async def test_lease_is_released_when_the_post_acquire_commit_is_cancelled(
+    factory, engine, monkeypatch
+) -> None:
+    booking_id, offer_id = await _seed_expired_offer(factory)
+    _use_test_engine(monkeypatch, engine, factory)
+
+    real_commit = AsyncConnection.commit
+    cancelled_once = False
+
+    async def cancelling_commit(self) -> None:
+        nonlocal cancelled_once
+        if not cancelled_once:
+            cancelled_once = True
+            raise asyncio.CancelledError()
+        await real_commit(self)
+
+    monkeypatch.setattr(AsyncConnection, "commit", cancelling_commit)
+
+    # Hold a probe connection open for the whole attempt: it is a different
+    # physical session from the lease connection, so acquiring the lock on it
+    # afterwards proves the lease was released, not merely re-entrant.
+    async with engine.connect() as probe:
+        with pytest.raises(asyncio.CancelledError):
+            await run_once()
+
+        acquired = await probe.scalar(
+            text("SELECT pg_try_advisory_lock(:key)"),
+            {"key": sweep_job.SWEEP_LOCK_KEY},
+        )
+        assert acquired is True
+        await probe.execute(
+            text("SELECT pg_advisory_unlock(:key)"),
+            {"key": sweep_job.SWEEP_LOCK_KEY},
+        )
+        await probe.commit()
+
+    # And a normal sweep still runs afterwards.
+    monkeypatch.undo()
+    _use_test_engine(monkeypatch, engine, factory)
     result = await asyncio.wait_for(run_once(), timeout=30)
     assert result is not None
     assert (result.expired_offers, result.expired_bookings) == (1, 1)

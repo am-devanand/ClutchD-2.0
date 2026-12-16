@@ -95,11 +95,15 @@ async def _sweep_lease(engine: AsyncEngine) -> AsyncIterator[Lease]:
             yield False, None
             return
 
-        # Acquiring the lock autobegan a transaction. Close it so the sweep
-        # session controls, and commits, its own transaction on this same
-        # connection. Session-scoped advisory locks survive a commit.
-        await connection.commit()
+        # Every failure after acquisition -- including cancellation of the
+        # post-acquire commit below -- must enter the cleanup in ``finally``;
+        # otherwise the session-scoped lock would be stranded on a connection
+        # that returns to the pool still holding it.
         try:
+            # Acquiring the lock autobegan a transaction. Close it so the sweep
+            # session controls, and commits, its own transaction on this same
+            # connection. Session-scoped advisory locks survive a commit.
+            await connection.commit()
             factory = async_sessionmaker(
                 bind=connection,
                 expire_on_commit=False,

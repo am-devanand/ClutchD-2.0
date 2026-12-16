@@ -1974,6 +1974,59 @@ now backed by tests that fail if the guard is removed.
 
 ---
 
+## 2026-12-16 — Stage B1 final review fixes (O-2/O-3/O-4)
+
+Final non-blocking review findings on the Stage B1 remediation. No behaviour
+change beyond O-3's cleanup path; no schema, payment or auth change.
+
+### Changed
+
+- **O-3 — advisory-lock release covers the post-acquire commit.**
+  `app/jobs/expire_offers.py`: the `connection.commit()` that closes the
+  lock-acquisition transaction now sits inside the `try/finally`, so every
+  exception or cancellation after a successful `pg_try_advisory_lock` — a failed
+  or cancelled commit included — enters cleanup on the same connection:
+  rollback, then `pg_advisory_unlock`, then connection invalidation if the
+  unlock fails. Cleanup exceptions never replace the original error (pinned by
+  tests where the unlock also fails). New stub tests cover cancellation and
+  failure of the post-acquire commit; a new PostgreSQL test cancels that commit
+  on a real server and proves a separately held probe connection can then
+  acquire the lock.
+- **O-4 — identity CLI exit codes documented accurately.**
+  `docs/STAGING-OPERATIONS.md` now distinguishes argparse usage errors (exit
+  `2`, before application code runs — verified with an invalid
+  `--environment` choice) from runtime refusals (`0` recorded, `1` refused,
+  `2` process/identity mismatch).
+- **O-2 — residual risk stated plainly.** The runbook now says database identity
+  initialisation is **not tamper-proof**: an empty production database could be
+  mislabelled `staging` if the process is misconfigured or its `DEPLOYMENT_ENV`
+  is overridden, and the identity alone does not prevent that. Initialisation
+  now requires an independently verified, deployment-specific provisioning
+  record (created-by record showing deployment, region and endpoint) checked
+  against the printed `Database target:` line before the command runs. The
+  earlier "defeating an inline override" claim is qualified accordingly: that
+  holds for a correctly initialised production database.
+
+### Verified
+
+| Command | Result |
+| --- | --- |
+| `cd apps/api && .venv/bin/pytest -q tests/test_offer_expiry_worker.py` | **20 passed** (includes O-3 stub tests; existing sweep/failure/cancellation/unlock-failure tests unchanged in outcome) |
+| local `pgserver` check incl. cancelling the real post-acquire commit | **pass**; a separately held probe connection acquired the lock afterwards, then a normal sweep ran |
+| PostgreSQL concurrency suite (`tests/test_operations_postgres_concurrency.py`, incl. new O-3 test) | **run in CI** (`postgres-concurrency` job, `REQUIRE_POSTGRES=1`); no local PostGIS |
+| `python -m app.cli.init_deployment_identity --environment bogus` | **exit 2** (argparse usage error), as documented |
+| `ruff check` / `bash scripts/scan-secrets.sh` / `git diff --check` | **pass** (see commit-run results recorded at push time) |
+
+### Open
+
+- The database identity remains operator-controlled (see O-2 above); the
+  provisioning-record check is a procedural control, not a technical one.
+- A cancellation delivered *during cleanup itself* (rather than during the
+  commit or sweep) still relies on connection close/invalidation to drop the
+  session lock.
+
+---
+
 ```
 ## YYYY-MM-DD — <milestone>
 

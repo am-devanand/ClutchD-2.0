@@ -26,15 +26,37 @@ provisioned database and never updated. The first-admin bootstrap refuses unless
 (`deployment_identity.environment = 'staging'`) agree that the target is
 staging. A missing row, an unrecognised value or any mismatch fails closed.
 
+**Residual risk — the database identity is not tamper-proof.** It is a row an
+operator-controlled process wrote, and its initialisation checks only that the
+process marker matches the requested identity and, for staging, that no accounts
+exist yet. An *empty* production database could therefore be incorrectly
+labelled `staging` if the process pointing at it is itself misconfigured or its
+`DEPLOYMENT_ENV` marker is overridden. The database identity alone does **not**
+prevent that scenario; it prevents bootstrap against a database that was
+correctly initialised as production, and against any database that already has
+an identity or accounts. That is why the provisioning control below is
+required: never initialise an identity until the target database has been
+independently verified to belong to this deployment.
+
 ### One-time identity initialisation
 
 This is the only supported way to record the identity. It is a separate command,
-not a bootstrap option, and it refuses to change an existing row, so it cannot be
-used to relabel a production database as staging. It also refuses a staging
-database that already contains users.
+not a bootstrap option, and it refuses to change an existing row, so an
+already-identified or already-populated database cannot be relabelled through
+it. It also refuses a staging database that already contains users. It cannot,
+by itself, prove that an empty database really is staging — see the residual
+risk above.
 
 Run it exactly once, on a **newly provisioned** database, after migrations and
-before any account is created:
+before any account is created. **Before running it**, independently verify —
+from a source other than the process's own environment — that the target
+database belongs to this deployment: for example the provisioning record or
+infrastructure output that created it, showing the deployment name, region and
+database endpoint, checked by the operator (ideally a second person). Confirm
+the endpoint in that record matches the `Database target:` line the command
+prints. If the two disagree, stop and fix the deployment configuration; do not
+initialise. This deployment-specific provisioning control is what stands
+between an empty production database and a mistaken `staging` label:
 
 ```bash
 # The deployment's own .env supplies DEPLOYMENT_ENV=staging.
@@ -47,9 +69,14 @@ database name, then asks you to type the database name to confirm. It records
 the row and a `deployment.identity.initialized` audit entry in one transaction.
 
 Exit codes: `0` recorded, `1` refused (identity already exists, database not
-empty, unknown environment), `2` the process `DEPLOYMENT_ENV` does not match the
-requested identity. Never pass `DEPLOYMENT_ENV=...` inline for this command: fix
-the deployment configuration instead.
+empty, confirmation mismatch), `2` the process `DEPLOYMENT_ENV` does not match
+the requested identity. Those are the application's runtime codes. Separately,
+argparse exits `2` for a usage error — a missing `--environment`, an unknown
+option, or a value outside the `staging`/`production` choices — before any
+application code runs, so a `2` there means "fix the command line", not
+"environment mismatch"; check the message on stderr to tell them apart. Never
+pass `DEPLOYMENT_ENV=...` inline for this command: fix the deployment
+configuration instead.
 
 Verify:
 
@@ -61,9 +88,10 @@ SQL
 ```
 
 A production deployment should be initialised the same way with
-`--environment production`. Initialising a production database as `staging` is
-impossible through this command when the deployment correctly reports
-`DEPLOYMENT_ENV=production`.
+`--environment production`. When the deployment correctly reports
+`DEPLOYMENT_ENV=production`, this command will refuse to record `staging`
+(process/identity mismatch); the residual risk above covers the case where the
+process itself is misconfigured.
 
 ## Recurring offer expiry
 
@@ -237,7 +265,10 @@ Exit codes:
 
 - **Two independent environment guards.** The process marker and the database
   identity must both say `staging`; a command-line `DEPLOYMENT_ENV=staging`
-  cannot make a production database eligible.
+  cannot make a correctly-initialised production database eligible. (An empty
+  production database mislabelled at initialisation time is the residual risk
+  described above — the provisioning control, not the identity row, prevents
+  it.)
 - **Explicit confirmation.** The operator must type the target database name
   after seeing the database identity. Confirmation is additional protection, not
   a replacement for the identity check.

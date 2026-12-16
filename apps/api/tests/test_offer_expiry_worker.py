@@ -289,9 +289,18 @@ async def test_cancelled_sweep_rolls_back_and_releases_the_process_lease(
 class _StubConnection:
     """Minimal asyncpg-like connection for the advisory-lock context manager."""
 
-    def __init__(self, *, acquire: bool = True, fail_unlock: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        acquire: bool = True,
+        fail_unlock: bool = False,
+        cancel_commit: bool = False,
+        fail_commit: bool = False,
+    ) -> None:
         self._acquire = acquire
         self._fail_unlock = fail_unlock
+        self._cancel_commit = cancel_commit
+        self._fail_commit = fail_commit
         self.calls: list[str] = []
 
     async def scalar(self, statement, parameters):
@@ -300,9 +309,16 @@ class _StubConnection:
 
     async def commit(self) -> None:
         self.calls.append("commit")
+        if self._cancel_commit:
+            raise asyncio.CancelledError()
+        if self._fail_commit:
+            raise RuntimeError("post-acquire commit failed")
 
     async def rollback(self) -> None:
         self.calls.append("rollback")
+
+    async def invalidate(self) -> None:
+        self.calls.append("invalidate")
 
     async def execute(self, statement, parameters):
         self.calls.append(str(statement))
@@ -373,3 +389,47 @@ async def test_unlock_failure_does_not_mask_the_sweep_error() -> None:
             raise RuntimeError("sweep exploded")
 
     assert any("pg_advisory_unlock" in call for call in connection.calls)
+    assert "invalidate" in connection.calls
+
+
+# ── O-3: cancellation/failure of the post-acquire commit still cleans up ──
+
+
+async def test_cancellation_during_post_acquire_commit_releases_the_lease() -> None:
+    connection = _StubConnection(cancel_commit=True)
+    engine = _StubEngine(connection)
+
+    with pytest.raises(asyncio.CancelledError):
+        async with sweep_job._sweep_lease(engine):
+            pytest.fail("the lease must not be yielded when the commit is cancelled")
+
+    # Cleanup ran on the same connection despite never entering the body.
+    assert connection.calls[0] == "commit"
+    assert "rollback" in connection.calls
+    assert any("pg_advisory_unlock" in call for call in connection.calls)
+    assert "invalidate" not in connection.calls
+
+
+async def test_commit_failure_is_not_masked_by_a_failing_unlock() -> None:
+    connection = _StubConnection(fail_commit=True, fail_unlock=True)
+    engine = _StubEngine(connection)
+
+    with pytest.raises(RuntimeError, match="post-acquire commit failed"):
+        async with sweep_job._sweep_lease(engine):
+            pytest.fail("the lease must not be yielded when the commit fails")
+
+    assert "rollback" in connection.calls
+    assert any("pg_advisory_unlock" in call for call in connection.calls)
+    # The failed unlock drops the connection so the session lock cannot strand.
+    assert "invalidate" in connection.calls
+
+
+async def test_cancellation_during_post_acquire_commit_survives_a_failing_unlock() -> None:
+    connection = _StubConnection(cancel_commit=True, fail_unlock=True)
+    engine = _StubEngine(connection)
+
+    with pytest.raises(asyncio.CancelledError):
+        async with sweep_job._sweep_lease(engine):
+            pytest.fail("the lease must not be yielded when the commit is cancelled")
+
+    assert "invalidate" in connection.calls
