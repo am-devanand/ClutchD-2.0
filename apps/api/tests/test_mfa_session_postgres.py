@@ -139,22 +139,23 @@ async def test_uncommitted_enrolment_is_invisible_and_rolls_back(factory) -> Non
     user_id, refresh_plain, secret = await _seed_user_with_session(factory)
     code = pyotp.TOTP(secret).now()
 
-    async with factory() as writer, writer.begin():
-        pending = await writer.get(User, user_id)
-        await confirm_mfa_enrolment(writer, pending, code)
+    with pytest.raises(RuntimeError, match="operator abort"):
+        async with factory() as writer, writer.begin():
+            pending = await writer.get(User, user_id)
+            await confirm_mfa_enrolment(writer, pending, code)
 
-        # A second connection still sees the committed, pre-enrolment state.
-        async with factory() as reader:
-            seen = await reader.get(User, user_id)
-            assert seen is not None
-            assert seen.mfa_enabled is False
-            session_row = await reader.scalar(
-                select(AuthSession)
-                .where(AuthSession.user_id == user_id)
-            )
-            assert session_row is not None
-            assert session_row.revoked_at is None
-        raise RuntimeError("operator abort")
+            # A second connection still sees the committed, pre-enrolment state.
+            async with factory() as reader:
+                seen = await reader.get(User, user_id)
+                assert seen is not None
+                assert seen.mfa_enabled is False
+                session_row = await reader.scalar(
+                    select(AuthSession)
+                    .where(AuthSession.user_id == user_id)
+                )
+                assert session_row is not None
+                assert session_row.revoked_at is None
+            raise RuntimeError("operator abort")
 
     # Rolled back: MFA still disabled, session still usable, and rotating it
     # does NOT upgrade assurance now that nothing is enabled... then enable
