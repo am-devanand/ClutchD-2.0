@@ -1,13 +1,21 @@
-name: clutchd
+# The project name namespaces containers, networks and volumes. It is required
+# rather than defaulted so staging can never silently reuse a production
+# volume: every environment sets COMPOSE_PROJECT_NAME explicitly.
+name: ${COMPOSE_PROJECT_NAME:?Set COMPOSE_PROJECT_NAME to a unique value per environment}
 
 # Local/production-like stack: PostgreSQL 16 + PostGIS, Redis, the FastAPI
 # service, the Next.js web app and Caddy as the single TLS entry point.
 #
 #   cp .env.example .env      # fill in real values, never commit it
-#   docker compose -f infra/docker-compose.yml up --build
+#   docker compose --env-file .env -f infra/docker-compose.yml up --build
+#
+# --env-file is required: Compose resolves ${...} against the *project*
+# directory (infra/), so without it a root .env would be ignored and every
+# interpolated value below would silently fall back to its default.
 #
 # The browser reaches both the web app and the API through Caddy, so cookies
-# stay same-site. Set PUBLIC_API_URL to the public origin when deploying.
+# stay same-site. Set NEXT_PUBLIC_API_URL to the public origin when deploying;
+# the web image bakes it into the browser bundle at build time.
 
 services:
   db:
@@ -19,8 +27,16 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-clutchd}
     volumes:
       - pgdata:/var/lib/postgresql/data
+    # Long-form binding so the database is reachable from the host loopback
+    # only (psql/pg_dump during a restore drill). Docker publishes ports through
+    # its own NAT chain, which bypasses UFW's INPUT rules, so the bind address —
+    # not a firewall rule — is the control. Override POSTGRES_HOST_IP only on a
+    # host where remote access is deliberate.
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - target: 5432
+        published: "${POSTGRES_PORT:-5432}"
+        host_ip: "${POSTGRES_HOST_IP:-127.0.0.1}"
+        protocol: tcp
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-clutchd} -d ${POSTGRES_DB:-clutchd}"]
       interval: 5s
@@ -33,8 +49,14 @@ services:
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redisdata:/data
+    # Same loopback-only rule as the database. Redis has no password here, so
+    # publishing it would hand rate-limit and geocoder-budget state to anyone
+    # who can reach the host's public interface.
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - target: 6379
+        published: "${REDIS_PORT:-6379}"
+        host_ip: "${REDIS_HOST_IP:-127.0.0.1}"
+        protocol: tcp
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -80,7 +102,18 @@ services:
     build:
       context: ..
       dockerfile: apps/api/Dockerfile
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+    command:
+      [
+        "uvicorn",
+        "app.main:app",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8000",
+        "--workers",
+        "2",
+        "--proxy-headers",
+      ]
     restart: unless-stopped
     env_file:
       - ../.env
@@ -88,6 +121,11 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-clutchd}:${POSTGRES_PASSWORD:-clutchd}@db:5432/${POSTGRES_DB:-clutchd}
       SYNC_DATABASE_URL: postgresql://${POSTGRES_USER:-clutchd}:${POSTGRES_PASSWORD:-clutchd}@db:5432/${POSTGRES_DB:-clutchd}
       REDIS_URL: redis://redis:6379/0
+      # Trust X-Forwarded-* from Caddy only. The address is Caddy's fixed
+      # address on the private network below; "*" would let any container that
+      # can reach this unpublished port spoof a client IP (rate limits, audit
+      # rows). The API port is never published to the host.
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-172.30.99.10}
       # Geocoder: the API serves /api/v1/geocode for deployments that route
       # /api/* here. It shares one outbound budget with the web tier by claiming
       # the same Redis key with the same atomic script, so `redis` above is the
@@ -120,7 +158,12 @@ services:
       context: ..
       dockerfile: apps/web/Dockerfile
       args:
-        NEXT_PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8080}
+        # Canonical build-time API origin. `next build` inlines it into the
+        # browser bundle and the server-side checkout CSP derives `connect-src`
+        # from the same variable, so both must be produced from this one value.
+        # Required: a missing value would bake the localhost default into a
+        # production image and be invisible until checkout fails.
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?Set NEXT_PUBLIC_API_URL to the public web origin}
     restart: unless-stopped
     depends_on:
       api:
@@ -130,6 +173,11 @@ services:
     environment:
       NODE_ENV: production
       PORT: "3000"
+      # The runtime half of the build-time value above. `src/proxy.ts` reads it
+      # on the server to build the per-request checkout CSP; if it were only a
+      # build arg the standalone server would fall back to localhost and the
+      # policy would contradict the bundle it protects.
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?Set NEXT_PUBLIC_API_URL to the public web origin}
       # Same-origin geocoder proxy. The browser only ever calls /api/geocode on
       # this origin; the server forwards to the configured provider. Without a
       # real contact value the proxy refuses to call out rather than pretend.
@@ -145,9 +193,6 @@ services:
       GEOCODER_REDIS_URL: redis://redis:6379/0
       GEOCODER_MIN_INTERVAL_MS: ${GEOCODER_MIN_INTERVAL_MS:-1000}
       MAP_TILE_UPSTREAM: ${MAP_TILE_UPSTREAM:-https://tile.openstreetmap.org}
-    depends_on:
-      redis:
-        condition: service_healthy
 
   caddy:
     image: caddy:2-alpine
@@ -161,9 +206,22 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddydata:/data
       - caddyconfig:/config
+    networks:
+      default:
+        # Fixed so the API can name exactly one trusted proxy instead of
+        # trusting "*". Keep this in sync with FORWARDED_ALLOW_IPS.
+        ipv4_address: 172.30.99.10
     depends_on:
       - web
       - api
+
+networks:
+  # A pinned private range makes the trusted-proxy address above deterministic.
+  # It is not reachable from outside the host; only Caddy publishes ports.
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.99.0/24
 
 volumes:
   pgdata:

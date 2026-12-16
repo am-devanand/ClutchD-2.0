@@ -1,5 +1,16 @@
 import type { NextConfig } from "next";
 
+import { validateApiOriginEnv } from "./src/lib/api-origin.ts";
+
+// Build-time gate: `NEXT_PUBLIC_API_URL` is inlined into the browser bundle and
+// supplies the checkout CSP's `connect-src`, so a missing, malformed or
+// plain-HTTP public origin must stop the build rather than ship a bundle whose
+// own policy blocks it.
+validateApiOriginEnv({
+  NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL,
+  NODE_ENV: process.env.NODE_ENV,
+});
+
 const RAZORPAY_SCRIPT = "https://checkout.razorpay.com";
 const RAZORPAY_API = "https://api.razorpay.com";
 

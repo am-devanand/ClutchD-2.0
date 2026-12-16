@@ -173,16 +173,33 @@ See `docs/V1-ISSUES-AND-SECURITY.md` for the defects this design closes.
 ## Deployment
 
 `infra/docker-compose.yml` runs PostGIS, Redis, migrations, the API, the web app
-and Caddy behind one origin. Set `DOMAIN` and `PUBLIC_API_URL`, point DNS at the
+and Caddy behind one origin. Copy `.env.example` to `.env`, set
+`COMPOSE_PROJECT_NAME` (for example `clutchd-staging` — never reuse another
+environment's value), `DOMAIN`, `HTTP_PORT=80`, `HTTPS_PORT=443` and the single
+build-time API origin `NEXT_PUBLIC_API_URL=https://<host>`, point DNS at the
 host, and run:
 
 ```bash
-docker compose -f infra/docker-compose.yml up --build -d
+docker compose --env-file .env -f infra/docker-compose.yml up --build -d
 ```
 
+`--env-file` is required: Compose interpolates `${...}` from the project
+directory (`infra/`), so without it a root `.env` is ignored and every value
+falls back to its default.
+
+`NEXT_PUBLIC_API_URL` is inlined by `next build` and also supplies the checkout
+CSP's `connect-src`; changing it requires a rebuild, not a restart. The build
+fails if it is missing, malformed, or plain HTTP on a public host.
+
+Postgres and Redis bind to `127.0.0.1` (`POSTGRES_HOST_IP`/`REDIS_HOST_IP`) and
+the API and web ports are never published; only Caddy is reachable from outside.
+The API trusts `X-Forwarded-*` only from Caddy's fixed address on the private
+Compose network (`FORWARDED_ALLOW_IPS`).
+
 Production requires `APP_ENV=production`, a 48+ character `JWT_SECRET`,
-`PAYMENT_GATEWAY=razorpay` with real keys, `COOKIE_SECURE=true`, and
-`AUTH_DEBUG_CODES=false`. The API refuses to boot otherwise.
+`PAYMENT_GATEWAY=razorpay` with real keys, `COOKIE_SECURE=true`,
+`AUTH_DEBUG_CODES=false`, and a same-origin HTTPS `PUBLIC_CHECKOUT_ORIGIN`. The
+API refuses to boot otherwise.
 
 The geocoder's shared Redis budget has its own operational runbook:
 [`docs/GEOCODER-OPERATIONS.md`](docs/GEOCODER-OPERATIONS.md). It covers the exact
