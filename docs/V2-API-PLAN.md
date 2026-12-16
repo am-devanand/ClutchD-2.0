@@ -276,8 +276,13 @@ sweep then persists the change:
 
 - `python -m app.jobs.expire_offers` opens its own session, expires lapsed
   pending offers, moves searching bookings with no remaining live offer to
-  `expired` (one `system` event each) and exits. It is idempotent, so repeated
-  or overlapping ticks are safe.
+  `expired` (one `system` event each) and exits. `python -m
+  app.jobs.expire_offers_worker` runs the same sweep every
+  `OFFER_EXPIRY_INTERVAL_SECONDS` (default 60) until `SIGTERM`/`SIGINT`; a
+  failed sweep is logged and retried with a capped backoff. Both paths take a
+  PostgreSQL advisory lease, so a second worker, an overlapping systemd tick or
+  a manual run cannot sweep concurrently. The sweep is also idempotent, so
+  repeated or overlapping ticks are safe even without the lease.
 - A scheduled booking is only closed once `scheduled_at − TTL <= now`, even if
   its offer rows are missing or were written with the shorter immediate TTL by
   an older build. The sweep cannot end a scheduled acceptance window early.
@@ -312,9 +317,11 @@ sweep then persists the change:
   `Persistent=` to `OnCalendar=` timers; for this `OnBootSec` /
   `OnUnitActiveSec` pair a missed tick is not replayed, which is acceptable only
   because the sweep is idempotent and the next minute's tick catches up.
-- Locally `infra/docker-compose.yml` has an `expire-offers` oneshot service that
-  runs after `migrate`. This is deliberately not an in-process timer, so scaling
-  API workers cannot multiply it.
+- Locally `infra/docker-compose.yml` runs a long-lived `expire-offers` worker
+  after `migrate`, restarting it if it exits. This is deliberately not an
+  in-process timer, so scaling API workers cannot multiply it, and the advisory
+  lease keeps it safe alongside the systemd timer. Operational checks (logs,
+  lease skips, backlog SQL) are in `docs/STAGING-OPERATIONS.md`.
 - `POST /admin/offers/sweep` is the audited manual trigger for operations and
   tests and calls the same `expire_stale_offers()` function.
 

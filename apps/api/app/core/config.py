@@ -24,6 +24,12 @@ class Settings(BaseSettings):
 
     app_name: str = "ClutchD API"
     app_env: Literal["development", "test", "production"] = "development"
+    # Where this process is deployed, independent of APP_ENV. Staging commonly
+    # runs APP_ENV=production so the strict production validators execute; this
+    # marker is what gates destructive one-off operations such as the first
+    # admin bootstrap. Operations that must never run against production require
+    # exactly "staging".
+    deployment_env: Literal["development", "staging", "production"] = "development"
     debug: bool = False
     api_prefix: str = "/api/v1"
 
@@ -66,6 +72,11 @@ class Settings(BaseSettings):
     search_radius_km: float = 25.0
     offers_per_booking: int = 10
     offer_ttl_minutes: int = 15
+    # Recurring sweep cadence. The worker is the only scheduler in Compose; the
+    # systemd timer keeps its one-minute one-shot cadence on VM installs.
+    offer_expiry_interval_seconds: int = Field(default=60, ge=10, le=3_600)
+    # First retry delay after a failed sweep; doubles up to the interval.
+    offer_expiry_retry_seconds: int = Field(default=10, ge=1, le=600)
 
     # ── Pricing policy (paise / basis points) ───────────────────────────
     currency: str = "INR"

@@ -201,6 +201,12 @@ Production requires `APP_ENV=production`, a 48+ character `JWT_SECRET`,
 `AUTH_DEBUG_CODES=false`, and a same-origin HTTPS `PUBLIC_CHECKOUT_ORIGIN`. The
 API refuses to boot otherwise.
 
+The `expire-offers` worker sweeps lapsed offers every minute and the first
+administrator is granted with an audited CLI, both documented in
+[`docs/STAGING-OPERATIONS.md`](docs/STAGING-OPERATIONS.md). The bootstrap only
+runs when `DEPLOYMENT_ENV=staging`; it never relaxes the production `APP_ENV`
+validators.
+
 The geocoder's shared Redis budget has its own operational runbook:
 [`docs/GEOCODER-OPERATIONS.md`](docs/GEOCODER-OPERATIONS.md). It covers the exact
 key, fail-closed behaviour, safe inspection and repair, persistence/eviction,

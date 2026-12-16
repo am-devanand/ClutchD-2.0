@@ -1,37 +1,112 @@
-"""One-shot offer/booking expiry sweep.
+"""Offer/booking expiry sweep, safe for one-shot and recurring execution.
 
-The API never expires offers on a timer inside the web process: a restart, a
-second worker or a paused container would silently stop it. Instead this module
-opens its own session, runs exactly one sweep and exits. It is scheduled by
-``infra/systemd/clutchd-expire-offers.timer`` in production and by the
-``expire-offers`` compose one-shot service locally.
+The API never expires offers on a timer inside the web process: a restart or a
+second worker would silently multiply or stop it. The sweep instead runs in a
+dedicated process:
 
-    python -m app.jobs.expire_offers
+* ``python -m app.jobs.expire_offers`` is exactly one sweep. It is what the
+  systemd timer runs every minute on a VM install.
+* ``python -m app.jobs.expire_offers_worker`` runs the same sweep on a fixed
+  interval and is what Compose starts.
 
-Exit code 0 means the sweep committed. Any exception exits non-zero so the
-supervisor records the failure and retries on the next tick. The sweep is
-idempotent, so overlapping or repeated runs are safe.
+Both paths take the same lease before touching a booking. On PostgreSQL that is
+a session-scoped advisory lock, so two containers (or a timer tick overlapping a
+worker) cannot sweep at the same time; on SQLite, where there is no advisory
+lock, a per-event-loop lock serialises them within the process. The sweep is
+also idempotent independently of the lease: every write is conditional on the
+state it replaces and each booking row is locked before it is closed.
+
+Exit code 0 means the sweep committed (or that another worker held the lease).
+Any exception exits non-zero so the supervisor records the failure and retries.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+from weakref import WeakKeyDictionary
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
-from app.db.session import dispose_engine, get_session_factory
-from app.services.bookings import expire_stale_offers
+from app.db.session import dispose_engine, get_engine, get_session_factory
+from app.services.bookings import ExpirySweepResult, expire_stale_offers
 
 logger = get_logger("clutchd.jobs.expire_offers")
 
+#: Stable 64-bit key for ``pg_try_advisory_lock``. Changing it would let an old
+#: and a new worker sweep at the same time, so it is a compatibility constant.
+SWEEP_LOCK_KEY = 0x434C55544348_0001
 
-async def run_once() -> int:
-    """Open a session, sweep expired offers/bookings, commit, return a count."""
-    factory = get_session_factory()
-    try:
+#: In-process fallback for SQLite tests and ``memory://`` development. Keyed by
+#: event loop because a lock bound to a closed loop cannot be reused by the next
+#: ``asyncio.run``.
+_PROCESS_LOCKS: WeakKeyDictionary[Any, asyncio.Lock] = WeakKeyDictionary()
+
+
+def _process_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _PROCESS_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _PROCESS_LOCKS[loop] = lock
+    return lock
+
+
+@asynccontextmanager
+async def _sweep_lease(engine: AsyncEngine) -> AsyncIterator[bool]:
+    """Yield whether this process may sweep now, releasing on exit."""
+    if engine.dialect.name != "postgresql":
+        lock = _process_lock()
+        if lock.locked():
+            yield False
+            return
+        async with lock:
+            yield True
+        return
+
+    async with engine.connect() as connection:
+        acquired = bool(
+            await connection.scalar(
+                text("SELECT pg_try_advisory_lock(:key)"), {"key": SWEEP_LOCK_KEY}
+            )
+        )
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                # Session-scoped: survives a rollback, so it must be released
+                # explicitly before the connection returns to the pool.
+                await connection.execute(
+                    text("SELECT pg_advisory_unlock(:key)"), {"key": SWEEP_LOCK_KEY}
+                )
+
+
+async def run_once() -> ExpirySweepResult | None:
+    """Take the lease, sweep once, commit. ``None`` means another worker won."""
+    engine = get_engine()
+    async with _sweep_lease(engine) as acquired:
+        if not acquired:
+            logger.info(
+                "offer sweep skipped",
+                extra={
+                    "path": "/jobs/expire_offers",
+                    "method": "JOB",
+                    "event": "offer_sweep_skipped",
+                    "reason": "another sweep holds the lease",
+                },
+            )
+            return None
+
+        factory = get_session_factory()
         async with factory() as session:
             result = await expire_stale_offers(session)
             await session.commit()
+
         logger.info(
             "offer sweep complete",
             extra={
@@ -44,6 +119,12 @@ async def run_once() -> int:
                 ),
             },
         )
+        return result
+
+
+async def _run_once_and_dispose() -> int:
+    try:
+        await run_once()
         return 0
     finally:
         await dispose_engine()
@@ -51,7 +132,7 @@ async def run_once() -> int:
 
 def main() -> int:
     configure_logging(get_settings().debug)
-    return asyncio.run(run_once())
+    return asyncio.run(_run_once_and_dispose())
 
 
 if __name__ == "__main__":

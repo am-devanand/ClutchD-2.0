@@ -1787,6 +1787,80 @@ a trusted-proxy mismatch without failing CI.
 
 ---
 
+## 2026-12-16 — Staging operations reliability (Stage B1)
+
+### Changed
+
+- `app/jobs/expire_offers.py` now takes a PostgreSQL session-scoped advisory
+  lease before sweeping, so a second worker, an overlapping systemd tick or a
+  manual run cannot sweep concurrently. The per-booking row locks and
+  conditional updates keep it idempotent independently of the lease.
+- New `app/jobs/expire_offers_worker.py` runs the same sweep every
+  `OFFER_EXPIRY_INTERVAL_SECONDS` (60), retries a failure with capped
+  exponential backoff (`OFFER_EXPIRY_RETRY_SECONDS`, 10s), and shuts down
+  gracefully on `SIGTERM`/`SIGINT` after the in-flight sweep commits.
+- `infra/docker-compose.yml`: `expire-offers` is now a long-running worker
+  (`restart: unless-stopped`, `stop_grace_period: 30s`) rather than a one-shot.
+  The systemd timer keeps its one-minute one-shot cadence and is safe alongside
+  it because both take the same lease.
+- New `app/services/admin_bootstrap.py` and `app/cli/bootstrap_admin.py`:
+  `python -m app.cli.bootstrap_admin --email …` grants the first `admin` role to
+  an existing, active, MFA-enabled staging account. It refuses any
+  `DEPLOYMENT_ENV` other than `staging`, refuses if an administrator already
+  exists, writes the role and `admin.bootstrap` audit row in one transaction,
+  and serialises concurrent attempts on PostgreSQL. No password or secret is
+  accepted on the command line.
+- New `deployment_env` setting (`DEPLOYMENT_ENV`, default `development`). It is
+  independent of `APP_ENV`; staging can keep `APP_ENV=production` for the strict
+  validators while marking itself as staging for this operation.
+- New `docs/STAGING-OPERATIONS.md`: scheduler overlap/retry/shutdown behaviour,
+  log events, SQL health checks, bootstrap preconditions, audit queries and
+  troubleshooting.
+- `.env.example` documents `DEPLOYMENT_ENV`, `OFFER_EXPIRY_INTERVAL_SECONDS` and
+  `OFFER_EXPIRY_RETRY_SECONDS`.
+
+### Why
+
+B-04 (recurring expiry) and B-05 (first-admin bootstrap). Compose previously
+ran the sweep only once per `up`, and a fresh deployment had no supported way to
+create its first administrator without manual SQL. The advisory lease and the
+in-Postgres serialisation keep both operations safe under duplicate or
+overlapping execution; the environment marker keeps the bootstrap off
+production without weakening the strict `APP_ENV=production` validators.
+
+### Verified
+
+| Command | Result |
+| --- | --- |
+| `cd apps/api && .venv/bin/pytest -q tests/test_offer_expiry_worker.py tests/test_admin_bootstrap.py tests/test_staging_config.py` | **59 passed** |
+| `cd apps/api && .venv/bin/pytest -q` | **293 passed, 96 skipped** (Postgres-only tests skip without `TEST_POSTGRES_URL`) |
+| `cd apps/api && .venv/bin/ruff check app tests` | **pass** |
+| `npm run typecheck` | **pass** |
+| `npm --workspace @clutchd/web run test` | **210 passed, 11 skipped** (221 tests) |
+| `NEXT_PUBLIC_API_URL=https://staging.example.com npm run build` | **pass** |
+| `docker compose --env-file .env -f infra/docker-compose.yml config` | **pass**; renders `app.jobs.expire_offers_worker`, `restart: unless-stopped`, `stop_grace_period: 30s`, both `OFFER_EXPIRY_*` values |
+| `python -m app.jobs.expire_offers_worker` / `python -m app.cli.bootstrap_admin --help` | **imports and parser verified**; no database or worker runtime exercised (see limitations) |
+| `bash scripts/scan-secrets.sh` | **pass** |
+| `git diff --check` | **pass** |
+
+### Open
+
+- The worker exposes health through structured logs and SQL checks, not a
+  metrics endpoint (B-14 remains open).
+- No customer notification is sent when an offer or booking expires.
+- The bootstrap grants the role only; the operator still enrols the account and
+  MFA through the normal flows. `DEPLOYMENT_ENV` is an operator-set marker, not
+  a hardware-enforced production boundary.
+- The systemd timer remains a repository asset; this change does not deploy,
+  enable or observe it.
+- The Docker daemon was not reachable from the authoring environment
+  (`/var/run/docker.sock` permission denied), so Compose was validated with
+  `docker compose config` only: no image build or container runtime check. The
+  worker loop, retry/backoff and shutdown path are covered by unit tests with a
+  stubbed sweep, not by a live container stop.
+
+---
+
 ```
 ## YYYY-MM-DD — <milestone>
 

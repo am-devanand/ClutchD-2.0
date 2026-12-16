@@ -59,8 +59,9 @@ real provider can accept, serve and get paid; an admin can verify and audit.
       Re-dispatch is locked on the booking row and rejected after the cutoff with
       `409 booking_window_closed`; no automatic repeated-dispatch rounds yet.
       Runnable via the systemd timer (a repository asset, not confirmed
-      deployed), the Compose `expire-offers` oneshot and the audited
-      `POST /admin/offers/sweep`.
+      deployed), the Compose `expire-offers` recurring worker and the audited
+      `POST /admin/offers/sweep`. The worker and one-shot share a PostgreSQL
+      advisory lease, retry failures with capped backoff and stop gracefully.
 - [ ] Customer notification when an offer/booking expires (the worker does not
       send push or email yet).
 - [ ] Multi-worker WebSocket fan-out via Redis pub/sub (or sticky sessions as

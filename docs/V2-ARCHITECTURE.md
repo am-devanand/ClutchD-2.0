@@ -337,14 +337,15 @@ scheduled booking before its own cutoff. Its candidate query excludes future
 scheduled bookings (`scheduled_at > now + TTL`) entirely, in both branches, so
 a backlog of future jobs cannot fill the `limit` window and starve an immediate
 booking that is genuinely due; when each cutoff arrives the booking and its
-offers are handled in one pass. It is idempotent. The timer at
+offers are handled in one pass. It is idempotent and takes a PostgreSQL advisory
+lease, so concurrent workers are safe. The timer at
 `infra/systemd/clutchd-expire-offers.timer` is configured to run every minute,
 but it is a repository asset: it is not deployed or observed running, it only
 takes effect once deployed and enabled (enabling `clutchd.target` starts the
 timer it `Wants`), and its `Persistent=true` does not replay `OnUnitActiveSec`
-ticks. The Compose `expire-offers` oneshot and the audited
-`POST /admin/offers/sweep` run the same function. No customer notification is
-sent yet.
+ticks. The Compose `expire-offers` worker (recurring), the one-shot module and
+the audited `POST /admin/offers/sweep` all run the same function. No customer
+notification is sent yet.
 
 ### Pricing and cancellation
 
