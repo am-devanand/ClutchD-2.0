@@ -183,6 +183,7 @@ const ERROR_KEYS: Record<string, import("@/locales/en").TranslationKey> = {
   missing_event_id: "error.missing_event_id",
   provider_exists: "error.provider_exists",
   unknown_expertise: "error.unknown_expertise",
+  service_not_dispatchable: "error.service_not_dispatchable",
   use_cancel: "error.use_cancel",
   self_lockout: "error.self_lockout",
   mfa_required: "error.mfa_required",

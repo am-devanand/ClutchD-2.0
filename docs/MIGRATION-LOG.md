@@ -1787,6 +1787,70 @@ a trusted-proxy mismatch without failing CI.
 
 ---
 
+## 2026-12-16 — Provider capabilities and service-aware dispatch (PR #16)
+
+### Changed
+
+- Provider capabilities (native provider app): added a capability screen
+  with canonical grouped multi-select services from
+  `packages/domain/taxonomy.json`; expertise is derived via
+  `@clutchd/domain` `expertiseForServices`, not picked separately.
+- `CreateProviderInput` now requires `expertise` + `services`, sent
+  sorted/deduped in snake_case; added `updateCapabilities` (PATCH) for
+  the same fields. Backend `_validate_tags` validates and persists
+  server-side as the union of declared expertise and service-implied
+  expertise, including a PATCH flush-deletes-first fix.
+- Saved services/expertise are rendered on the account tab. EN/TA
+  strings were added on mobile and for the web
+  `error.service_not_dispatchable` message.
+- Service-aware dispatch: `dispatch_expertise` is the single rule in
+  `taxonomy.py`. Service-only bookings filter by the canonical service
+  expertise; issue-tag-only behaviour is unchanged, and when both
+  inputs are present the issue tag takes precedence.
+- Unknown service fails closed with `422 unknown_service`, validated
+  before precedence (search fix, commit `8801167`), on
+  `GET /providers/search` (new optional `service_id`), booking
+  create and estimate. A known but unmapped service (`towing`) returns
+  `422 service_not_dispatchable` only when no resolvable issue
+  expertise is present; with a valid issue tag it keeps precedence.
+- An unknown issue tag keeps only the legacy no-filter behaviour in
+  search/ranking; booking create/estimate still validate strictly.
+  No new endpoints, schema changes or migrations were added for
+  dispatch.
+- Integration: this branch was merged with `origin/main` `3e40d8b`
+  (PRs #15/#17/#18/#19) via a merge commit; the web locale overlap was
+  resolved keeping both key sets.
+
+### Why
+
+Providers advertise services, so expertise should follow from those
+services instead of a free-standing declaration, and dispatch should
+match a service-only booking to providers with that service's
+expertise. Issue-tag precedence is preserved where an issue is known,
+while unknown services fail closed rather than silently matching
+everyone.
+
+### Verified (local, this tree)
+
+| Command | Result |
+| --- | --- |
+| `cd apps/api && .venv/bin/python -m pytest -q` | **290 passed, 96 skipped** (Postgres/Redis unavailable locally) |
+| `cd apps/api && .venv/bin/python -m pytest -q tests/test_service_dispatch.py tests/test_matching.py` | **34 passed** |
+| `cd apps/api && .venv/bin/ruff check app tests` | **pass** (`All checks passed!`) |
+| `npm run test:mobile` | **pass** — core 52, customer 133, provider 71 |
+| `npm run typecheck:mobile` | **pass** (clean) |
+| `bash scripts/scan-secrets.sh` | **pass** (`No obvious credentials found.`) |
+
+### Open
+
+- The 96 local skips need `TEST_POSTGRES_URL`/Redis; CI runs the
+  Postgres suites. No local PostgreSQL verification is claimed.
+- `towing` is known but not dispatchable, pending a product decision.
+- The capability screen was not viewed on a device; CI compiles the
+  Android/iOS apps only.
+
+---
+
 ```
 ## YYYY-MM-DD — <milestone>
 

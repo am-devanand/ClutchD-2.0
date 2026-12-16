@@ -1,5 +1,8 @@
 import Constants from "expo-constants";
 import {
+  getExpertise,
+  getService,
+  labelFor,
   providerKindLabel,
   providerStatusLabel,
 } from "@clutchd/domain";
@@ -157,6 +160,55 @@ export default function AccountScreen() {
               </AppText>
             </View>
           </View>
+
+          <View style={styles.section}>
+            <AppText variant="caption" tone="inkFaint">
+              {t("account.services")}
+            </AppText>
+            {activeProvider.services.length > 0 ? (
+              <>
+                <View style={styles.chips}>
+                  {activeProvider.services.map((serviceId) => {
+                    const service = getService(serviceId);
+                    return (
+                      <View key={serviceId} style={styles.chip}>
+                        <AppText variant="caption">
+                          {service ? labelFor(service, locale) : serviceId}
+                        </AppText>
+                      </View>
+                    );
+                  })}
+                </View>
+                {activeProvider.expertise.length > 0 ? (
+                  <AppText variant="caption" tone="inkSoft">
+                    {t("account.expertise")}:{" "}
+                    {activeProvider.expertise
+                      .map((expertiseId) => {
+                        const expertise = getExpertise(expertiseId);
+                        return expertise
+                          ? labelFor(expertise, locale)
+                          : expertiseId;
+                      })
+                      .join(", ")}
+                  </AppText>
+                ) : null}
+              </>
+            ) : (
+              <AppText variant="body" tone="inkSoft">
+                {t("account.servicesEmpty")}
+              </AppText>
+            )}
+            <Button
+              label={t("account.editServices")}
+              variant="secondary"
+              onPress={() =>
+                router.push({
+                  pathname: "/(app)/capability",
+                  params: { providerId: activeProvider.id },
+                })
+              }
+            />
+          </View>
         </Card>
       ) : (
         <Card style={styles.section}>
@@ -294,5 +346,19 @@ const styles = StyleSheet.create({
   },
   list: {
     gap: spacing.sm,
+  },
+  chips: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: spacing.sm,
+  },
+  chip: {
+    justifyContent: "center",
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.ice,
   },
 });

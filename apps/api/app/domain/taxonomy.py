@@ -19,6 +19,14 @@ class TaxonomyError(RuntimeError):
     pass
 
 
+class UnknownServiceError(TaxonomyError):
+    """A service id that does not exist in the canonical taxonomy."""
+
+
+class ServiceExpertiseMissingError(TaxonomyError):
+    """A canonical service that maps to no expertise, so cannot be matched."""
+
+
 @dataclass(frozen=True)
 class IssueTag:
     id: str
@@ -148,8 +156,50 @@ def issue_tag_to_expertise(tag: str | None) -> str | None:
 def assert_known_service(service_id: str) -> Service:
     service = services().get(service_id)
     if service is None:
-        raise TaxonomyError(f"Unknown service id: {service_id}")
+        raise UnknownServiceError(f"Unknown service id: {service_id}")
     return service
+
+
+def dispatch_expertise(
+    issue_tag: str | None, service_id: str | None
+) -> str | None:
+    """Expertise used to filter dispatch and search candidates.
+
+    One rule, one place:
+
+    * A supplied service id must exist in the canonical taxonomy before
+      anything else happens. An unknown service always raises, even when a
+      valid issue tag would otherwise resolve: a request that names a service
+      the product does not know is malformed, and the issue tag must not hide
+      that. This keeps every caller (dispatch, search, estimate, booking
+      validation) fail-closed through the same check.
+    * An issue tag that resolves to an expertise keeps its existing meaning, so
+      an issue-tag booking behaves exactly as before even if a service is also
+      present (the tag wins, it never widens the pool). A known-but-unmapped
+      service therefore does not block an issue tag that carries expertise.
+    * Otherwise a service id resolves through the canonical taxonomy.
+
+    A known service mapped to no expertise raises instead of returning
+    ``None``: returning ``None`` would silently match every available provider.
+    A tag-only booking with no service still returns ``None``, which preserves
+    the existing "no expertise filter" behaviour.
+    """
+    service: Service | None = None
+    if service_id:
+        service = services().get(service_id)
+        if service is None:
+            raise UnknownServiceError(f"Unknown service id: {service_id}")
+
+    resolved = issue_tag_to_expertise(issue_tag)
+    if resolved is not None:
+        return resolved
+    if service is None:
+        return None
+    if service.expertise is None:
+        raise ServiceExpertiseMissingError(
+            f"Service {service_id} has no expertise mapping"
+        )
+    return service.expertise
 
 
 def assert_known_issue(issue_id: str) -> IssueTag:

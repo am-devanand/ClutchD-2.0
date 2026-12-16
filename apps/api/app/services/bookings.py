@@ -16,8 +16,11 @@ from app.domain import booking_state, scheduling
 from app.domain.geo import haversine_m, is_within_service_area, parse_service_area
 from app.domain.pricing import CancellationContext, build_quote
 from app.domain.taxonomy import (
+    ServiceExpertiseMissingError,
+    UnknownServiceError,
     assert_known_issue,
     assert_known_service,
+    dispatch_expertise,
     estimate_band_paise,
 )
 from app.models import (
@@ -52,8 +55,27 @@ def _validate_taxonomy(issue_tag: str | None, service_id: str | None) -> None:
     if service_id:
         try:
             assert_known_service(service_id)
-        except Exception as exc:
+        except UnknownServiceError as exc:
             raise ApiError("unknown_service", "Unknown service", status_code=422) from exc
+    # Dispatch needs one resolvable expertise. A service that is unknown or
+    # maps to no expertise must be rejected here, before a booking exists that
+    # could never be offered to the right providers.
+    try:
+        dispatch_expertise(issue_tag, service_id)
+    except UnknownServiceError as exc:
+        raise ApiError(
+            "unknown_service",
+            "Unknown service",
+            status_code=422,
+            details={"service_id": service_id},
+        ) from exc
+    except ServiceExpertiseMissingError as exc:
+        raise ApiError(
+            "service_not_dispatchable",
+            "This service has no provider expertise mapping yet",
+            status_code=422,
+            details={"service_id": service_id},
+        ) from exc
 
 
 async def create_booking(
@@ -191,6 +213,7 @@ async def estimate_booking(
         lat=payload.lat,
         lon=payload.lon,
         issue_tag=payload.issue_tag,
+        service_id=payload.service_id,
         limit=1,
     )
     nearest = matches[0].distance_m if matches else None
@@ -272,6 +295,7 @@ async def dispatch_offers(db: AsyncSession, booking: Booking) -> list[BookingOff
         lat=booking.location_lat,
         lon=booking.location_lon,
         issue_tag=booking.issue_tag,
+        service_id=booking.service_id,
         limit=settings.offers_per_booking,
     )
     offers: list[BookingOffer] = []
