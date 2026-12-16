@@ -167,24 +167,34 @@ def dispatch_expertise(
 
     One rule, one place:
 
+    * A supplied service id must exist in the canonical taxonomy before
+      anything else happens. An unknown service always raises, even when a
+      valid issue tag would otherwise resolve: a request that names a service
+      the product does not know is malformed, and the issue tag must not hide
+      that. This keeps every caller (dispatch, search, estimate, booking
+      validation) fail-closed through the same check.
     * An issue tag that resolves to an expertise keeps its existing meaning, so
       an issue-tag booking behaves exactly as before even if a service is also
-      present (the tag wins, it never widens the pool).
+      present (the tag wins, it never widens the pool). A known-but-unmapped
+      service therefore does not block an issue tag that carries expertise.
     * Otherwise a service id resolves through the canonical taxonomy.
 
-    A service that is unknown, or known but mapped to no expertise, raises
-    instead of returning ``None``: returning ``None`` would silently match every
-    available provider. A tag-only booking with no service still returns
-    ``None``, which preserves the existing "no expertise filter" behaviour.
+    A known service mapped to no expertise raises instead of returning
+    ``None``: returning ``None`` would silently match every available provider.
+    A tag-only booking with no service still returns ``None``, which preserves
+    the existing "no expertise filter" behaviour.
     """
+    service: Service | None = None
+    if service_id:
+        service = services().get(service_id)
+        if service is None:
+            raise UnknownServiceError(f"Unknown service id: {service_id}")
+
     resolved = issue_tag_to_expertise(issue_tag)
     if resolved is not None:
         return resolved
-    if not service_id:
-        return None
-    service = services().get(service_id)
     if service is None:
-        raise UnknownServiceError(f"Unknown service id: {service_id}")
+        return None
     if service.expertise is None:
         raise ServiceExpertiseMissingError(
             f"Service {service_id} has no expertise mapping"

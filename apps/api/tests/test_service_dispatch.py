@@ -9,8 +9,11 @@ Scenario matrix (documented in ``docs/V2-API-PLAN.md``):
 * issue tag only          -> issue tag expertise (unchanged)
 * service only            -> canonical service expertise
 * both                    -> issue tag wins when it carries an expertise
-* unknown service         -> 422 ``unknown_service`` (fail closed)
-* service without mapping -> 422 ``service_not_dispatchable`` (fail closed)
+* unknown service         -> 422 ``unknown_service`` (fail closed, even with
+                             a valid issue tag: existence precedes precedence)
+* service without mapping -> 422 ``service_not_dispatchable`` (fail closed
+                             when it is the only matching input; with a valid
+                             issue tag the tag's expertise wins)
 """
 
 from __future__ import annotations
@@ -74,11 +77,45 @@ def test_unknown_service_fails_closed() -> None:
         dispatch_expertise(None, "not_a_service")
     with pytest.raises(UnknownServiceError):
         dispatch_expertise("other", "not_a_service")
+    # Existence precedes precedence: a valid issue tag must never make an
+    # unknown service id acceptable.
+    with pytest.raises(UnknownServiceError):
+        dispatch_expertise("flat_tire", "not_a_service")
 
 
 def test_service_without_expertise_fails_closed() -> None:
     with pytest.raises(ServiceExpertiseMissingError):
         dispatch_expertise(None, "towing")
+    with pytest.raises(ServiceExpertiseMissingError):
+        dispatch_expertise("other", "towing")
+
+
+def test_unmapped_service_with_valid_issue_tag_uses_issue_precedence() -> None:
+    # ``towing`` is known but unmapped; the valid issue tag is the selected
+    # matching input, so its expertise wins instead of failing closed.
+    assert dispatch_expertise("flat_tire", "towing") == "tires"
+
+    tires = _candidate("tires", "tires")
+    brakes = _candidate("brakes", "brakes")
+    ranked = rank_candidates(
+        [tires, brakes],
+        origin_lat=ORIGIN[0],
+        origin_lon=ORIGIN[1],
+        radius_m=5_000,
+        issue_tag="flat_tire",
+        service_id="towing",
+    )
+    assert [item.candidate.id for item in ranked] == ["tires"]
+
+    with pytest.raises(UnknownServiceError):
+        rank_candidates(
+            [tires],
+            origin_lat=ORIGIN[0],
+            origin_lon=ORIGIN[1],
+            radius_m=5_000,
+            issue_tag="flat_tire",
+            service_id="not_a_service",
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -571,6 +608,87 @@ async def test_search_with_both_inputs_keeps_issue_tag_precedence(
     assert search.status_code == 200, search.text
     assert [item["id"] for item in search.json()] == [brakes["id"]]
     assert tyres["id"] not in [item["id"] for item in search.json()]
+
+
+@pytest.mark.asyncio
+async def test_combined_input_validation_edge_cases(
+    app_client, db_session
+) -> None:
+    """Unknown services fail closed even with a valid issue tag (search,
+    booking create and estimate); a known unmapped service with a valid
+    issue tag keeps issue-tag precedence and filters by the tag expertise."""
+    customer = await register(app_client, email="combined-edge@example.com")
+    customer_token = customer["access_token"]
+    vehicle = await create_vehicle(app_client, customer_token)
+    admin_token = await make_admin(db_session)
+    tyres = await _verified_provider(
+        app_client,
+        admin_token,
+        email="combined-edge-tyres@example.com",
+        expertise=["tires"],
+        services=["flat_tyre_help"],
+    )
+    brakes = await _verified_provider(
+        app_client,
+        admin_token,
+        email="combined-edge-brakes@example.com",
+        expertise=["brakes"],
+        services=["brake_repair"],
+    )
+
+    # Unknown service + valid issue tag: rejected on every entry point.
+    search = await app_client.get(
+        "/api/v1/providers/search",
+        params={
+            "lat": ORIGIN[0],
+            "lon": ORIGIN[1],
+            "issue_tag": "flat_tire",
+            "service_id": "not_a_service",
+        },
+        headers=auth_header(customer_token),
+    )
+    assert search.status_code == 422, search.text
+    assert search.json()["error"]["code"] == "unknown_service"
+
+    booking = await _create_booking(
+        app_client,
+        customer_token,
+        vehicle["id"],
+        issue_tag="flat_tire",
+        service_id="not_a_service",
+    )
+    assert booking.status_code == 422, booking.text
+    assert booking.json()["error"]["code"] == "unknown_service"
+
+    estimate = await app_client.post(
+        "/api/v1/bookings/estimate",
+        json={
+            "vehicle_id": vehicle["id"],
+            "issue_tag": "flat_tire",
+            "service_id": "not_a_service",
+            "lat": ORIGIN[0],
+            "lon": ORIGIN[1],
+        },
+        headers=auth_header(customer_token),
+    )
+    assert estimate.status_code == 422, estimate.text
+    assert estimate.json()["error"]["code"] == "unknown_service"
+
+    # Known unmapped service + valid issue tag: tag precedence, candidate
+    # set filtered to the tag expertise only.
+    search = await app_client.get(
+        "/api/v1/providers/search",
+        params={
+            "lat": ORIGIN[0],
+            "lon": ORIGIN[1],
+            "issue_tag": "flat_tire",
+            "service_id": "towing",
+        },
+        headers=auth_header(customer_token),
+    )
+    assert search.status_code == 200, search.text
+    assert [item["id"] for item in search.json()] == [tyres["id"]]
+    assert brakes["id"] not in [item["id"] for item in search.json()]
 
 
 @pytest.mark.asyncio
