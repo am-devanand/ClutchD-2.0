@@ -10,6 +10,13 @@
 | Changes applied | None to source, config, tests, migrations or Git history |
 | Report file | This file only (`docs/PRE-PUSH-REVIEW.md`) |
 
+> **Historical record — do not rewrite.**
+> This review describes `b423cf1` (2026-11-30) and is kept unchanged as an
+> audit trail. Several findings have since been fixed on `main` and in the
+> Stage A deployment-safety work. Where that has happened, a dated
+> **Resolved** note is appended under the original text; the original finding,
+> its severity and its wording are left intact on purpose.
+
 ## Verdict
 
 The foundation is a coherent, well-structured monorepo with a real FastAPI
@@ -147,7 +154,7 @@ actually does; “gap” describes what is missing or fragile.
 | Access tokens | `apps/api/app/core/security.py` | HS256 JWT with `sub`, `sid`, `roles`, `mfa`, `iss`, `aud`, `iat`, `exp`, `jti`, `type="access"`; 15-minute default; `decode_access_token` requires `exp/sub/sid/iat`, verifies issuer/audience and `type` | **Strength.** Short-lived, session-bound tokens. |
 | Session validation | `apps/api/app/api/deps.py`, `apps/api/app/services/auth.py` | `get_auth` decodes the token, loads `AuthSession` by `sid`, rejects revoked/expired sessions, loads the user and checks `is_active` | **Strength.** Revocation is immediate because every request checks the session row. |
 | Refresh tokens | `apps/api/app/services/auth.py`, `apps/api/app/core/security.py` | Opaque `token_urlsafe(48)`; only SHA-256 hash stored; rotation revokes the old row, creates a replacement in the same `family_id`; replay of a revoked token calls `_revoke_family` and commits before raising | **Strength in design; race gap.** Replay detection is correct, but there is **no row lock** on the token row, so two concurrent refreshes can both rotate successfully. |
-| Cookies | `apps/api/app/api/v1/auth.py` | Access cookie `HttpOnly`, `path=/`; refresh cookie `HttpOnly`, `path=/api/v1/auth`; CSRF cookie deliberately not `HttpOnly`; `SameSite=Lax` by default, `SameSite=None` when `COOKIE_CROSS_SITE=true`; `Secure` from `COOKIE_SECURE` | **Partial.** Flags are correct when configured. Production only logs a warning if `COOKIE_SECURE=false` (`apps/api/app/main.py`); it does not fail startup. No `__Host-` prefix. |
+| Cookies | `apps/api/app/api/v1/auth.py` | Access cookie `HttpOnly`, `path=/`; refresh cookie `HttpOnly`, `path=/api/v1/auth`; CSRF cookie deliberately not `HttpOnly`; `SameSite=Lax` by default, `SameSite=None` when `COOKIE_CROSS_SITE=true`; `Secure` from `COOKIE_SECURE` | **Partial.** Flags are correct when configured. Production only logs a warning if `COOKIE_SECURE=false` (`apps/api/app/main.py`); it does not fail startup. No `__Host-` prefix. <br>**Resolved 2026-12-15 (Stage A):** production now refuses to boot, and `COOKIE_CROSS_SITE` requires `COOKIE_SECURE`; see M-03. |
 | Logout | `apps/api/app/api/v1/auth.py` | Revokes the current session and the cookie's refresh session, clears all three cookies | **Strength.** |
 | Password reset | `apps/api/app/services/auth.py`, `apps/api/app/api/v1/auth.py` | 6-digit code, SHA-256 hash with domain prefix, 15-minute expiry, max 5 attempts, single use, revokes all sessions on success; forgot/reset limited to 5/minute; generic `sent: true` response | **Strength in token handling.** No email/SMS delivery provider exists; codes are only usable through `AUTH_DEBUG_CODES` in non-production. Account lockout after 5 attempts is per token row, not per account. |
 | MFA (TOTP) | `apps/api/app/services/auth.py`, `apps/api/app/core/security.py` | `pyotp` TOTP; secret encrypted with AES-GCM using a key derived from `JWT_SECRET`; setup returns secret + `otpauth://` URI; enable verifies a code and sets `mfa_enabled` | **Strength.** Secrets are encrypted at rest and never logged. **Gaps:** no recovery codes, no disable/re-enrol endpoint, no rate limit on `/auth/mfa/enable`, and rotating `JWT_SECRET` invalidates all MFA enrolments (documented but operationally sharp). |
@@ -182,7 +189,7 @@ actually does; “gap” describes what is missing or fragile.
 
 | Feature | Implementation | How it works | Assessment |
 |---|---|---|---|
-| Login/register/write limits | `apps/api/app/core/limiter.py`, `apps/api/app/api/v1/auth.py`, endpoint decorators | slowapi with Redis storage if `REDIS_URL` is set; `get_remote_address` key; login `10/minute`, register `5/minute`, refresh `60/minute`, forgot/reset `5/minute`, webhook `120/minute`, fake capture `10/minute` | **Partial.** With `REDIS_URL=memory://` (the default) limits are per-process. `infra/docker-compose.yml` runs `uvicorn --workers 2` and does **not** pass `--proxy-headers`/`--forwarded-allow-ips`, even though `apps/api/app/api/deps.py` claims it does. Behind Caddy, `request.client.host` is likely the Caddy container IP, so all clients share one bucket and one abuser can exhaust a limit for everyone. |
+| Login/register/write limits | `apps/api/app/core/limiter.py`, `apps/api/app/api/v1/auth.py`, endpoint decorators | slowapi with Redis storage if `REDIS_URL` is set; `get_remote_address` key; login `10/minute`, register `5/minute`, refresh `60/minute`, forgot/reset `5/minute`, webhook `120/minute`, fake capture `10/minute` | **Partial.** With `REDIS_URL=memory://` (the default) limits are per-process. `infra/docker-compose.yml` runs `uvicorn --workers 2` and does **not** pass `--proxy-headers`/`--forwarded-allow-ips`, even though `apps/api/app/api/deps.py` claims it does. Behind Caddy, `request.client.host` is likely the Caddy container IP, so all clients share one bucket and one abuser can exhaust a limit for everyone. <br>**Resolved 2026-12-15 (Stage A):** Compose now passes `--proxy-headers` and pins `FORWARDED_ALLOW_IPS` to Caddy's fixed address; see M-04. |
 
 ### 3.5 File uploads
 
@@ -600,10 +607,21 @@ A pre-MFA access token can use admin endpoints until expiry.
 **M-03 — Production does not enforce `COOKIE_SECURE=true`.** `main.py` only logs
 a warning. A misconfigured production deploy can send session cookies over HTTP.
 
+> **Resolved (2026-12-15, Stage A).** The warning is gone. `Settings` now
+> refuses to construct in production when `COOKIE_SECURE=false`, and it rejects
+> `COOKIE_CROSS_SITE=true` without `COOKIE_SECURE`. The API fails to boot before
+> serving a request; see `apps/api/app/core/config.py` and
+> `apps/api/tests/test_staging_config.py`.
+
 **M-04 — Rate limiting is proxy-unaware.** Compose does not pass
 `--proxy-headers`/`--forwarded-allow-ips`; `get_remote_address` and `client_ip`
 may see Caddy's container IP. Limits become global per endpoint and audit IPs are
 wrong.
+
+> **Resolved (2026-12-15, Stage A).** `infra/docker-compose.yml` now runs
+> `uvicorn --proxy-headers` with `FORWARDED_ALLOW_IPS` pinned to Caddy's fixed
+> address on the private network (`172.30.99.10`, subnet `172.30.99.0/24`), not
+> a wildcard. Tests assert that the API trusts only that address.
 
 **M-05 — Scheduled bookings dispatch immediately and never wait.** No scheduler;
 offers expire in 15 minutes and the booking stays `searching` indefinitely.

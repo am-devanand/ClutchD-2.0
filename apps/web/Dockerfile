@@ -14,7 +14,12 @@ RUN npm ci --no-audit --no-fund
 COPY apps/web apps/web
 COPY packages packages
 
-ARG NEXT_PUBLIC_API_URL=http://localhost:8000
+# No default: a production image must be built for a known API origin. Leaving
+# this unset makes `next build` fail at the NEXT_PUBLIC_API_URL validation in
+# next.config.ts instead of baking localhost into the bundle. Compose always
+# passes it (from .env, e.g. http://localhost:8080 locally, https://<host> in
+# staging).
+ARG NEXT_PUBLIC_API_URL
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
     NEXT_TELEMETRY_DISABLED=1
 

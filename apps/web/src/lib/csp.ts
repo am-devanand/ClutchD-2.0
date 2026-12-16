@@ -8,6 +8,7 @@
  * header contract.
  */
 
+import { resolveApiOrigin } from "./api-origin.ts";
 import {
   RAZORPAY_STYLE_ATTR_HASHES,
   RAZORPAY_STYLE_HASHES,
@@ -32,6 +33,7 @@ export { RAZORPAY_STYLE_ATTR_HASHES, RAZORPAY_STYLE_HASHES };
 
 export const CSP_NONCE_META = "csp-nonce";
 
+/** Inlined build-time value; the same one baked into the browser bundle. */
 export interface CspOptions {
   nonce: string;
   isDev: boolean;
@@ -67,14 +69,6 @@ export function createCspNonce(byteLength = 32): string {
 
 export function isValidCspNonce(nonce: string): boolean {
   return /^[A-Za-z0-9+/_-]{16,}={0,2}$/.test(nonce);
-}
-
-function apiOrigin(raw: string | undefined): string {
-  try {
-    return new URL(raw ?? "http://localhost:8000").origin;
-  } catch {
-    return "http://localhost:8000";
-  }
 }
 
 /** Extracts the first nonce from a CSP header, for tests and diagnostics. */
@@ -127,7 +121,7 @@ export function buildCheckoutCsp({
         ]),
     `img-src 'self' data: ${RAZORPAY_CDN}`,
     "font-src 'self' data:",
-    `connect-src 'self' ${apiOrigin(apiUrl)} ${RAZORPAY_SCRIPT} ${RAZORPAY_API} ${RAZORPAY_LUMBERJACK} ${RAZORPAY_LUMBERJACK_CX}`,
+    `connect-src 'self' ${resolveApiOrigin(apiUrl)} ${RAZORPAY_SCRIPT} ${RAZORPAY_API} ${RAZORPAY_LUMBERJACK} ${RAZORPAY_LUMBERJACK_CX}`,
     `frame-src ${RAZORPAY_API} ${RAZORPAY_SCRIPT}`,
     `form-action 'self' ${RAZORPAY_API} ${RAZORPAY_SCRIPT}`,
   ];

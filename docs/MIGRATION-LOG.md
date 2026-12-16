@@ -1663,6 +1663,130 @@ inventory rewrite closes both the detection gap and two real unpinned styles.
 
 
 
+## 2026-12-15 — Staging deployment safety (Stage A)
+
+### Changed
+
+- `infra/docker-compose.yml`: PostgreSQL and Redis now use long-form port
+  bindings with `host_ip: ${POSTGRES_HOST_IP:-127.0.0.1}` /
+  `${REDIS_HOST_IP:-127.0.0.1}`. The API and web ports remain unpublished.
+- The default Compose network is pinned to `172.30.99.0/24` and Caddy gets the
+  fixed address `172.30.99.10`; the API runs with `--proxy-headers` and
+  `FORWARDED_ALLOW_IPS=172.30.99.10`. It no longer trusts forwarded headers
+  from every peer.
+- `PUBLIC_API_URL` is gone. `NEXT_PUBLIC_API_URL` is the single canonical
+  build-time API origin: it is the web build arg, the web runtime value used by
+  the checkout CSP, and the value the route handler reads. The Compose build
+  fails if it is unset.
+- `apps/web/src/lib/api-origin.ts` resolves and validates that origin;
+  `config.ts`, `csp.ts` and `next.config.ts` all use it, so the bundle and
+  `connect-src` cannot drift. A production build rejects a missing value, a
+  path/query/fragment/credential, or plain HTTP on a non-loopback host.
+- `apps/api/app/core/config.py`: production refuses to boot with
+  `COOKIE_SECURE=false`; `COOKIE_CROSS_SITE` requires `COOKIE_SECURE`; a
+  production Razorpay deployment must set an HTTPS `PUBLIC_CHECKOUT_ORIGIN`.
+- `name:` is `${COMPOSE_PROJECT_NAME:?...}` so every environment names its
+  project explicitly and staging cannot reuse another environment's volumes.
+- `.env.example` documents every Compose variable (project name, domain, host
+  ports, bind addresses, trusted proxy) and keeps placeholder values only.
+- `Makefile build` defaults `NEXT_PUBLIC_API_URL` to the loopback dev origin.
+- The documented Compose command now passes `--env-file .env`. Compose
+  interpolates `${...}` from the project directory (`infra/`), so a root `.env`
+  was silently ignored and every interpolated value — including the database
+  password in the DSN — fell back to its default.
+- Removed a duplicate `depends_on` key in the `web` service that made
+  `docker compose config` fail on Compose v2 (YAML parsers that keep the last
+  key had hidden it).
+
+### Why
+
+Stage A of the staging readiness audit: B-01, B-02, B-03, B-09, B-10, B-13 and
+B-19. Docker port publishing bypasses UFW, so the bind address is the control;
+and a bundle whose CSP blocks its own API origin fails only at checkout time,
+which is too late to discover.
+
+### Verified
+
+| Command | Result |
+| --- | --- |
+| `docker compose --env-file .env -f infra/docker-compose.yml config` (staging `.env`) | **pass**; db/redis render `host_ip: 127.0.0.1`, caddy `172.30.99.10`, subnet `172.30.99.0/24` |
+| same with `cp .env.example .env` | **pass** (`name: clutchd`) |
+| same with `NEXT_PUBLIC_API_URL=` or `COMPOSE_PROJECT_NAME=` | **fails** with the intended required-variable error |
+| `cd apps/api && .venv/bin/pytest -q` | **257 passed, 96 skipped** (SQLite; Postgres/Redis tests skip) |
+| `cd apps/api && .venv/bin/ruff check app tests` | **pass** |
+| `npm run typecheck` | **pass** |
+| `NEXT_PUBLIC_API_URL=https://staging.example.com npm run build` | **pass**; the origin is inlined in the client bundle and the server CSP chunk |
+| `npm run build` without the variable | **fails**: `NEXT_PUBLIC_API_URL is not set` |
+| `NEXT_PUBLIC_API_URL=http://staging.example.com npm run build` | **fails**: `must use HTTPS for a public host` |
+| `npm --workspace @clutchd/web run test` | **210 passed, 11 skipped** (221 tests) |
+| `bash scripts/scan-secrets.sh` | **pass** |
+| `git diff --check` | **pass** |
+
+### Open
+
+- B-04 (continuous offer expiry), B-05 (admin bootstrap), B-06 (backups),
+  B-07 (versioned rollback) and B-08 (refund execution) are Stage B or later.
+- The API healthcheck still probes liveness `/health`, not `/health/ready`.
+
+---
+
+## 2026-12-15 — Stage A final polish (Freebuff review)
+
+Follow-up to the entry above, resolving three non-blocking observations and
+cleaning up two stale records. No payment, refund or schema code was touched.
+
+### Changed
+
+- `apps/web/Dockerfile`: `ARG NEXT_PUBLIC_API_URL` no longer has a
+  `http://localhost:8000` default. A Docker build that does not pass the
+  argument now fails at the `next.config.ts` gate instead of baking localhost
+  into a production image. The documented local Compose build still passes
+  `http://localhost:8080` from `.env`, so it is unaffected.
+- `apps/api/tests/test_staging_config.py`: added `env_values` fixture and
+  `test_env_example_forwarded_allow_ips_matches_caddy`, asserting the template
+  value equals Caddy's fixed `ipv4_address`.
+- `test_no_service_publishes_on_every_interface` now rejects IPv4 and IPv6
+  wildcards (`0.0.0.0`, `[::]`, `:::`, `host_ip: "::"`), parses long-form
+  `host_ip` with `ipaddress` and requires `is_loopback`, and allows short-form
+  bindings only on `caddy`.
+- Added `test_web_dockerfile_has_no_default_api_origin` to stop the Dockerfile
+  default from returning.
+- `apps/api/app/main.py`: removed the obsolete startup warning about
+  `COOKIE_SECURE` — `Settings` already refuses to boot, so the warning was
+  unreachable — with a comment pointing at `app/core/config.py`.
+- `docs/PRE-PUSH-REVIEW.md`: added a "historical record" banner and dated
+  **Resolved** notes for M-03 (cookie enforcement) and M-04 (proxy-aware rate
+  limiting), including the Cookies and rate-limit table rows. Original findings
+  and wording are unchanged.
+
+### Why
+
+Freebuff approved Stage A with non-blocking observations. The Dockerfile
+default was the only remaining way to produce a silently misconfigured image;
+the two test gaps allowed a future edit to reintroduce wildcard publication or
+a trusted-proxy mismatch without failing CI.
+
+### Verified
+
+| Command | Result |
+| --- | --- |
+| `cd apps/api && .venv/bin/pytest -q` | **265 passed, 96 skipped** (eight new tests: template/Caddy parity, Dockerfile guard, and six wildcard-binding parametrisations) |
+| `cd apps/api && .venv/bin/ruff check app tests` | **pass** |
+| `npm run typecheck` | **pass** |
+| `npm --workspace @clutchd/web run test` | **210 passed, 11 skipped** (221 tests) |
+| `NEXT_PUBLIC_API_URL=https://staging.example.com npm run build` | **pass** |
+| `npm run build` with no `NEXT_PUBLIC_API_URL` | **fails** at the config gate |
+| `docker compose --env-file .env -f infra/docker-compose.yml config` | **pass** with the staging `.env`; renders loopback binds and the pinned Caddy address |
+| `bash scripts/scan-secrets.sh` | **pass** |
+| `git diff --check` | **pass** |
+
+### Open
+
+- Same Stage B+ items as above. The FastAPI healthcheck still probes
+  `/health`, not `/health/ready` (B-15).
+
+---
+
 ```
 ## YYYY-MM-DD — <milestone>
 

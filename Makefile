@@ -2,7 +2,7 @@ SHELL := /bin/bash
 PYTHON ?= python3.11
 API_DIR := apps/api
 VENV := $(API_DIR)/.venv
-COMPOSE := docker compose -f infra/docker-compose.yml
+COMPOSE := docker compose --env-file .env -f infra/docker-compose.yml
 
 .PHONY: help install install-api install-web install-mobile dev dev-api dev-web \
         migrate migration verify-migrations test test-api test-web test-domain \
@@ -95,7 +95,7 @@ doctor-mobile:
 	npm run doctor:mobile
 
 build:
-	npm run build
+	NEXT_PUBLIC_API_URL=$${NEXT_PUBLIC_API_URL:-http://localhost:8000} npm run build
 
 docker-up:
 	$(COMPOSE) up --build -d

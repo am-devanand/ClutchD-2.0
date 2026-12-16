@@ -1,5 +1,6 @@
-export const API_URL =
-  process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") ?? "http://localhost:8000";
+import { resolveApiOrigin } from "./api-origin.ts";
+
+export const API_URL = resolveApiOrigin(process.env.NEXT_PUBLIC_API_URL);
 
 export const DEFAULT_CITY =
   process.env.NEXT_PUBLIC_DEFAULT_CITY ?? "Coimbatore";
