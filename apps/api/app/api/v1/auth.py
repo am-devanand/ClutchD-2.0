@@ -139,7 +139,7 @@ async def login(
     payload: LoginIn,
     db: SessionDep,
 ) -> TokenOut:
-    user = await auth_service.authenticate(
+    user, mfa_verified = await auth_service.authenticate(
         db, email=payload.email, password=payload.password, totp_code=payload.totp_code
     )
     access, refresh, csrf, ttl = await auth_service.issue_session(
@@ -147,6 +147,7 @@ async def login(
         user,
         user_agent=request.headers.get("user-agent"),
         ip_address=client_ip(request),
+        mfa_verified=mfa_verified,
     )
     await db.commit()
     return _token_response(

@@ -38,7 +38,7 @@ kept in sync; `alembic check` must report no drift before a migration commit.
 | --- | --- | --- |
 | `users` | `email`, `phone`, `full_name`, `password_hash`, `locale`, `is_active`, `mfa_secret_encrypted`, `mfa_enabled` | unique email, unique phone (nullable), Argon2id hash, encrypted TOTP |
 | `role_assignments` | `user_id`, `role`, `granted_at` | `UNIQUE(user_id, role)`, cascade on user delete |
-| `auth_sessions` | `user_id`, `family_id`, `refresh_hash`, `user_agent`, `ip_address`, `expires_at`, `revoked_at`, `revoked_reason`, `replaced_by_id` | unique `refresh_hash`; indexes on user, family, expiry |
+| `auth_sessions` | `user_id`, `family_id`, `refresh_hash`, `mfa_verified`, `user_agent`, `ip_address`, `expires_at`, `revoked_at`, `revoked_reason`, `replaced_by_id` | unique `refresh_hash`; indexes on user, family, expiry; `mfa_verified` set only by a TOTP-completed login, preserved by rotation, defaults `false` (legacy rows never upgraded) |
 | `password_reset_tokens` | `user_id`, `code_hash`, `attempts`, `expires_at`, `used_at` | hash only, no plaintext code |
 
 Roles are additive: `customer`, `mechanic`, `virtual_garage`,
@@ -395,6 +395,9 @@ to haversine in `domain/geo.py`; the pure Python path is what unit tests cover.
   created empty on purpose: a new database has no identity until the one-time
   initialisation command runs, and the bootstrap fails closed while it is
   missing. Its downgrade drops only that table.
+  `0009_auth_session_mfa_verified` adds the per-session MFA assurance flag,
+  backfilled `false` for every existing session. Its downgrade drops the
+  column; re-upgrading backfills `false` again, so trust is never restored.
 - PostgreSQL-only steps run in dependency order: `CREATE EXTENSION postgis`
   first, application tables next, the two functional GiST indexes last. An
   index cannot be created before the table it indexes.

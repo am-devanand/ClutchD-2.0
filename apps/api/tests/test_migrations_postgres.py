@@ -41,7 +41,7 @@ ENGINE = "PostgreSQL + PostGIS"
 
 # The current Alembic head. Update this whenever a migration is added, so a
 # forgotten revision is caught here instead of only in a deploy.
-HEAD_REVISION = "0008_deployment_identity"
+HEAD_REVISION = "0009_auth_session_mfa_verified"
 
 # Every application table the migrations create, apart from PostGIS-owned objects.
 APP_TABLES = {
@@ -661,6 +661,55 @@ def test_manual_reference_migration_adds_and_removes_only_its_column(
     _alembic(fresh_database, "upgrade", "head")
     assert _alembic_version(fresh_database) == HEAD_REVISION
     assert "manual_reference_normalized" in _payment_columns(fresh_database)
+
+
+def test_auth_session_mfa_verified_defaults_false_for_legacy_rows(
+    fresh_database: str,
+) -> None:
+    """0009 must not upgrade any pre-existing session to MFA-verified."""
+    _alembic(fresh_database, "upgrade", "0008_deployment_identity")
+    user_id = uuid.uuid4()
+    _execute(
+        fresh_database,
+        f"""
+        INSERT INTO users (id, email, full_name, password_hash, locale,
+                           is_active, mfa_enabled, created_at, updated_at)
+        VALUES ('{user_id}'::uuid, 'legacy-{user_id.hex[:8]}@example.com',
+                'Legacy', 'x', 'en', true, true, now(), now())
+        """,
+        f"""
+        INSERT INTO auth_sessions (id, user_id, family_id, refresh_hash,
+                                   created_at, expires_at)
+        VALUES ('{uuid.uuid4()}'::uuid, '{user_id}'::uuid, '{uuid.uuid4()}'::uuid,
+                'legacy-refresh-hash', now(), now() + interval '30 days')
+        """,
+    )
+
+    _alembic(fresh_database, "upgrade", "head")
+    _alembic(fresh_database, "check")
+
+    def _flag() -> str:
+        rows = asyncio.run(
+            _fetch(fresh_database, "SELECT mfa_verified::text AS flag FROM auth_sessions")
+        )
+        return rows[0]["flag"]
+
+    # Even though the account has MFA enabled, the legacy session is unverified.
+    assert _flag() == "false"
+
+    # Downgrade drops the column; re-upgrading backfills false again rather
+    # than restoring any trust.
+    _alembic(fresh_database, "downgrade", "0008_deployment_identity")
+    rows = asyncio.run(
+        _fetch(
+            fresh_database,
+            "SELECT count(*) AS n FROM information_schema.columns "
+            "WHERE table_name = 'auth_sessions' AND column_name = 'mfa_verified'",
+        )
+    )
+    assert rows[0]["n"] == 0
+    _alembic(fresh_database, "upgrade", "head")
+    assert _flag() == "false"
 
 
 def test_payment_integrity_migration_repairs_legacy_rows(fresh_database: str) -> None:
