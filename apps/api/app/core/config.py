@@ -165,6 +165,15 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def _check_admin_mfa(self) -> "Settings":
+        # Admin endpoints are the highest-privilege surface. Production must
+        # never be allowed to run with the MFA requirement switched off; the
+        # bootstrap CLI also requires MFA unconditionally.
+        if self.app_env == "production" and not self.admin_mfa_required:
+            raise ValueError("ADMIN_MFA_REQUIRED must be true in production")
+        return self
+
+    @model_validator(mode="after")
     def _check_payment_config(self) -> "Settings":
         if self.payment_gateway == "razorpay" and not (
             self.razorpay_key_id and self.razorpay_key_secret and self.razorpay_webhook_secret

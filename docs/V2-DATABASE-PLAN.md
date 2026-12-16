@@ -113,6 +113,7 @@ used as a price, status or provider hint.
 | `notifications` | `user_id`, `type`, `title`, `body`, `booking_id`, `read_at` | indexes on user/created |
 | `device_tokens` | `user_id`, `token`, `platform`, `enabled`, `last_seen_at` | unique token; delivery not implemented |
 | `audit_logs` | `actor_user_id`, `action`, `entity_type`, `entity_id`, `ip_address`, `payload` (JSON) | indexes on actor/action/entity/created |
+| `deployment_identity` | singleton `id = 1`, `environment`, `initialized_at`, `initialized_by` | CHECK `id = 1` and `environment IN ('staging','production')`; written once on a newly provisioned database by `app.cli.init_deployment_identity`, never updated; the first-admin bootstrap requires a `staging` row as an independent guard against a command-line `DEPLOYMENT_ENV` override |
 | `outbox_events` | `topic`, `payload` (JSON), `dedupe_key`, `attempts`, `available_at`, `published_at`, `last_error` | transactional-outbox seam; indexes on topic/available_at; **partial unique** `dedupe_key` over non-null values so one financial incident cannot create duplicate instructions |
 
 `payments.amount_paise` is copied from `bookings.total_paise` server-side. It
@@ -390,6 +391,10 @@ to haversine in `domain/geo.py`; the pure Python path is what unit tests cover.
   `0007_payment_checkout_sessions` adds the hashed single-use checkout-capability
   table with its FKs, unique token hash, CHECK constraints and indexes; its
   downgrade drops only that table.
+  `0008_deployment_identity` adds the singleton database-identity table. It is
+  created empty on purpose: a new database has no identity until the one-time
+  initialisation command runs, and the bootstrap fails closed while it is
+  missing. Its downgrade drops only that table.
 - PostgreSQL-only steps run in dependency order: `CREATE EXTENSION postgis`
   first, application tables next, the two functional GiST indexes last. An
   index cannot be created before the table it indexes.

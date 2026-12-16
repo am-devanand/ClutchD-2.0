@@ -10,11 +10,17 @@ dedicated process:
   interval and is what Compose starts.
 
 Both paths take the same lease before touching a booking. On PostgreSQL that is
-a session-scoped advisory lock, so two containers (or a timer tick overlapping a
-worker) cannot sweep at the same time; on SQLite, where there is no advisory
-lock, a per-event-loop lock serialises them within the process. The sweep is
-also idempotent independently of the lease: every write is conditional on the
-state it replaces and each booking row is locked before it is closed.
+a session-scoped advisory lock taken on a dedicated connection, and the sweep
+itself runs on **that same connection**, so the lock is provably held for the
+whole transaction and not merely requested on a second one. The lock is released
+explicitly after the sweep commits; if that explicit release fails the connection
+is invalidated, and a process that dies mid-sweep drops its connection, which
+releases the lock with the session. On SQLite, where there is no advisory lock, a
+per-event-loop lock serialises sweeps within the process.
+
+The sweep is also idempotent independently of the lease: every write is
+conditional on the state it replaces and each booking row is locked before it is
+closed.
 
 Exit code 0 means the sweep committed (or that another worker held the lease).
 Any exception exits non-zero so the supervisor records the failure and retries.
@@ -24,12 +30,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 from weakref import WeakKeyDictionary
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
@@ -47,6 +53,10 @@ SWEEP_LOCK_KEY = 0x434C55544348_0001
 #: ``asyncio.run``.
 _PROCESS_LOCKS: WeakKeyDictionary[Any, asyncio.Lock] = WeakKeyDictionary()
 
+#: ``(acquired, session factory)``. The factory is bound to the leased
+#: connection on PostgreSQL, so the sweep and the lock share one connection.
+Lease = tuple[bool, async_sessionmaker[AsyncSession] | None]
+
 
 def _process_lock() -> asyncio.Lock:
     loop = asyncio.get_running_loop()
@@ -58,15 +68,21 @@ def _process_lock() -> asyncio.Lock:
 
 
 @asynccontextmanager
-async def _sweep_lease(engine: AsyncEngine) -> AsyncIterator[bool]:
-    """Yield whether this process may sweep now, releasing on exit."""
+async def _sweep_lease(engine: AsyncEngine) -> AsyncIterator[Lease]:
+    """Yield whether this process may sweep, releasing on exit.
+
+    On PostgreSQL the yielded session factory is bound to the connection that
+    holds the advisory lock. Any exception from the sweep (including
+    ``CancelledError``) propagates after the lease is released, and a failure
+    to unlock is logged rather than allowed to replace the original exception.
+    """
     if engine.dialect.name != "postgresql":
         lock = _process_lock()
         if lock.locked():
-            yield False
+            yield False, None
             return
         async with lock:
-            yield True
+            yield True, get_session_factory()
         return
 
     async with engine.connect() as connection:
@@ -75,21 +91,52 @@ async def _sweep_lease(engine: AsyncEngine) -> AsyncIterator[bool]:
                 text("SELECT pg_try_advisory_lock(:key)"), {"key": SWEEP_LOCK_KEY}
             )
         )
+        if not acquired:
+            yield False, None
+            return
+
+        # Acquiring the lock autobegan a transaction. Close it so the sweep
+        # session controls, and commits, its own transaction on this same
+        # connection. Session-scoped advisory locks survive a commit.
+        await connection.commit()
         try:
-            yield acquired
+            factory = async_sessionmaker(
+                bind=connection,
+                expire_on_commit=False,
+                autoflush=False,
+            )
+            yield True, factory
         finally:
-            if acquired:
-                # Session-scoped: survives a rollback, so it must be released
-                # explicitly before the connection returns to the pool.
+            # A failed or cancelled sweep can leave an aborted transaction;
+            # clear it before issuing the unlock statement.
+            with suppress(Exception):
+                await connection.rollback()
+            try:
                 await connection.execute(
                     text("SELECT pg_advisory_unlock(:key)"), {"key": SWEEP_LOCK_KEY}
+                )
+            except Exception:  # noqa: BLE001 - never mask the sweep's own error
+                # The lock is session-scoped and survives a rollback, so
+                # returning a live connection to the pool would strand it.
+                # Invalidate the DBAPI connection: that closes the session and
+                # releases the lock with it.
+                with suppress(Exception):
+                    await connection.invalidate()
+                logger.warning(
+                    "offer sweep lease release failed; dropped the connection to "
+                    "release it",
+                    extra={
+                        "path": "/jobs/expire_offers",
+                        "method": "JOB",
+                        "event": "offer_sweep_unlock_failed",
+                    },
                 )
 
 
 async def run_once() -> ExpirySweepResult | None:
     """Take the lease, sweep once, commit. ``None`` means another worker won."""
     engine = get_engine()
-    async with _sweep_lease(engine) as acquired:
+    async with _sweep_lease(engine) as (acquired, factory):
         if not acquired:
             logger.info(
                 "offer sweep skipped",
@@ -102,7 +149,7 @@ async def run_once() -> ExpirySweepResult | None:
             )
             return None
 
-        factory = get_session_factory()
+        assert factory is not None
         async with factory() as session:
             result = await expire_stale_offers(session)
             await session.commit()

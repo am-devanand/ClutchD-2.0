@@ -1,4 +1,4 @@
-"""Offer-expiry sweep: state transitions, idempotency and worker behaviour."""
+"""Offer-expiry sweep: state transitions, idempotency, worker and lease safety."""
 
 from __future__ import annotations
 
@@ -6,10 +6,11 @@ import asyncio
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from app.db.base import utcnow
 from app.db.session import get_session_factory
+from app.jobs import expire_offers as sweep_job
 from app.jobs.expire_offers import run_once
 from app.jobs.expire_offers_worker import run_forever
 from app.models import Booking, BookingEvent, BookingOffer, Provider, User, Vehicle
@@ -227,3 +228,148 @@ def test_scheduler_interval_rejects_sub_minute_polling() -> None:
             jwt_secret="t" * 32,
             offer_expiry_interval_seconds=5,
         )
+
+
+# ── L-1: failed or cancelled sweeps roll back and release the lease ───────
+
+
+async def test_failed_sweep_rolls_back_and_leaves_the_offer_pending(
+    db_session, monkeypatch
+) -> None:
+    booking_id, offer_id = await _seed_booking(db_session)
+
+    async def failing_sweep(session):
+        await session.execute(
+            update(BookingOffer)
+            .where(BookingOffer.id == offer_id)
+            .values(status="expired")
+        )
+        raise RuntimeError("database went away mid-sweep")
+
+    monkeypatch.setattr(sweep_job, "expire_stale_offers", failing_sweep)
+
+    with pytest.raises(RuntimeError, match="database went away"):
+        await run_once()
+
+    # The half-written update must not commit.
+    assert await _read_fresh(booking_id, offer_id) == ("searching", "pending", 0)
+
+
+async def test_cancelled_sweep_rolls_back_and_releases_the_process_lease(
+    db_session, monkeypatch
+) -> None:
+    booking_id, offer_id = await _seed_booking(db_session)
+    original = sweep_job.expire_stale_offers
+
+    async def cancelling_sweep(session):
+        await session.execute(
+            update(BookingOffer)
+            .where(BookingOffer.id == offer_id)
+            .values(status="expired")
+        )
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(sweep_job, "expire_stale_offers", cancelling_sweep)
+    with pytest.raises(asyncio.CancelledError):
+        await run_once()
+
+    assert await _read_fresh(booking_id, offer_id) == ("searching", "pending", 0)
+
+    # A cancellation must not strand the in-process lease: the next sweep runs.
+    monkeypatch.setattr(sweep_job, "expire_stale_offers", original)
+    result = await run_once()
+    assert result is not None
+    assert (result.expired_offers, result.expired_bookings) == (1, 1)
+    assert await _read_fresh(booking_id, offer_id) == ("expired", "expired", 1)
+
+
+# ── M-1: the lease and the sweep share one PostgreSQL connection ──────────
+
+
+class _StubConnection:
+    """Minimal asyncpg-like connection for the advisory-lock context manager."""
+
+    def __init__(self, *, acquire: bool = True, fail_unlock: bool = False) -> None:
+        self._acquire = acquire
+        self._fail_unlock = fail_unlock
+        self.calls: list[str] = []
+
+    async def scalar(self, statement, parameters):
+        assert "pg_try_advisory_lock" in str(statement)
+        return self._acquire
+
+    async def commit(self) -> None:
+        self.calls.append("commit")
+
+    async def rollback(self) -> None:
+        self.calls.append("rollback")
+
+    async def execute(self, statement, parameters):
+        self.calls.append(str(statement))
+        if self._fail_unlock and "unlock" in str(statement):
+            raise RuntimeError("unlock failed")
+        return None
+
+
+class _StubEngine:
+    """Engine stand-in that reports PostgreSQL and yields a fixed connection."""
+
+    class dialect:
+        name = "postgresql"
+
+    def __init__(self, connection: _StubConnection) -> None:
+        self._connection = connection
+
+    def connect(self):
+        connection = self._connection
+
+        class _Context:
+            async def __aenter__(self):
+                return connection
+
+            async def __aexit__(self, *exc_info):
+                return False
+
+        return _Context()
+
+
+async def test_sweep_session_is_bound_to_the_leased_connection() -> None:
+    connection = _StubConnection()
+    engine = _StubEngine(connection)
+
+    async with sweep_job._sweep_lease(engine) as (acquired, factory):
+        assert acquired is True
+        assert factory is not None
+        # The same connection that holds the lock also runs the sweep.
+        assert factory.kw["bind"] is connection
+        # The lock-acquisition transaction was closed before the sweep began.
+        assert connection.calls[0] == "commit"
+
+    assert any("pg_advisory_unlock" in call for call in connection.calls)
+    # The connection is left clean for the pool before it is returned.
+    assert "rollback" in connection.calls
+    assert "pg_advisory_unlock" in connection.calls[-1]
+
+
+async def test_skipped_postgres_lease_does_not_commit_or_unlock() -> None:
+    connection = _StubConnection(acquire=False)
+    engine = _StubEngine(connection)
+
+    async with sweep_job._sweep_lease(engine) as (acquired, factory):
+        assert acquired is False
+        assert factory is None
+
+    assert connection.calls == []
+
+
+async def test_unlock_failure_does_not_mask_the_sweep_error() -> None:
+    connection = _StubConnection(fail_unlock=True)
+    engine = _StubEngine(connection)
+
+    with pytest.raises(RuntimeError, match="sweep exploded"):
+        async with sweep_job._sweep_lease(engine) as (acquired, factory):
+            assert acquired is True
+            assert factory is not None
+            raise RuntimeError("sweep exploded")
+
+    assert any("pg_advisory_unlock" in call for call in connection.calls)

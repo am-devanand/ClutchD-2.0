@@ -337,8 +337,10 @@ scheduled booking before its own cutoff. Its candidate query excludes future
 scheduled bookings (`scheduled_at > now + TTL`) entirely, in both branches, so
 a backlog of future jobs cannot fill the `limit` window and starve an immediate
 booking that is genuinely due; when each cutoff arrives the booking and its
-offers are handled in one pass. It is idempotent and takes a PostgreSQL advisory
-lease, so concurrent workers are safe. The timer at
+offers are handled in one pass. It is idempotent, and it takes a PostgreSQL
+session-scoped advisory lease on a connection and runs the whole sweep on that
+same connection, so concurrent workers are safe and the lock cannot be held on a
+different connection from the one doing the writes. The timer at
 `infra/systemd/clutchd-expire-offers.timer` is configured to run every minute,
 but it is a repository asset: it is not deployed or observed running, it only
 takes effect once deployed and enabled (enabling `clutchd.target` starts the

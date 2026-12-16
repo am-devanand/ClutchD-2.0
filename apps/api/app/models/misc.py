@@ -272,6 +272,34 @@ class AuditLog(UUIDPrimaryKey, Base):
     )
 
 
+class DeploymentIdentity(Base):
+    """The deployment this database belongs to, stored next to the data.
+
+    ``DEPLOYMENT_ENV`` is process configuration an operator can set on a
+    command line, so it cannot be the only guard in front of a destructive
+    operation. This singleton row is the database's own identity: it is written
+    once on a freshly provisioned database, the bootstrap refuses to run unless
+    it says ``staging``, and it is never relabelled by the bootstrap itself.
+    Missing or unrecognised values fail closed.
+    """
+
+    __tablename__ = "deployment_identity"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="singleton_row"),
+        CheckConstraint(
+            "environment IN ('staging', 'production')",
+            name="environment_valid",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    environment: Mapped[str] = mapped_column(String(16), nullable=False)
+    initialized_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    initialized_by: Mapped[str | None] = mapped_column(String(120))
+
+
 class OutboxEvent(UUIDPrimaryKey, Base):
     """Transactional outbox for notifications/webhooks; no Celery beat required.
 

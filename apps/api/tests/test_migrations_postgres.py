@@ -41,7 +41,7 @@ ENGINE = "PostgreSQL + PostGIS"
 
 # The current Alembic head. Update this whenever a migration is added, so a
 # forgotten revision is caught here instead of only in a deploy.
-HEAD_REVISION = "0007_payment_checkout_sessions"
+HEAD_REVISION = "0008_deployment_identity"
 
 # Every application table the migrations create, apart from PostGIS-owned objects.
 APP_TABLES = {
@@ -50,6 +50,7 @@ APP_TABLES = {
     "booking_events",
     "booking_offers",
     "bookings",
+    "deployment_identity",
     "device_tokens",
     "notifications",
     "outbox_events",

@@ -1861,6 +1861,119 @@ production without weakening the strict `APP_ENV=production` validators.
 
 ---
 
+## 2026-12-16 — Stage B1 review remediation (Freebuff)
+
+Third-party review of the Stage B1 work raised two blocking findings (admin MFA
+enforcement, deployment identity) and two medium findings (advisory-lock
+connection correctness, real PostgreSQL concurrency coverage), plus low-severity
+documentation gaps. All are addressed in this entry; the earlier Stage B1 entry
+above is left unchanged.
+
+### Changed
+
+- **H-1 — admin MFA is enforced, not optional.**
+  `app/core/config.py` rejects `APP_ENV=production` with
+  `ADMIN_MFA_REQUIRED=false`. `app/api/deps.py` requires an MFA claim whenever
+  `app_env=production`, even if the flag were somehow false.
+  `app/cli/bootstrap_admin.py` no longer accepts a `require_mfa` override and
+  `app/services/admin_bootstrap.py` always requires `mfa_enabled=true`. There is
+  no remaining path that can bootstrap or reach an admin route without MFA.
+- **H-2 — the database carries its own deployment identity.**
+  New singleton table `deployment_identity` (`id = 1`,
+  `environment ∈ {staging, production}`, `initialized_at`, `initialized_by`)
+  added by `migrations/versions/0008_deployment_identity.py`. It is created
+  empty and written exactly once by
+  `python -m app.cli.init_deployment_identity --environment staging`, which
+  refuses an existing row (no relabelling), refuses a staging database that
+  already holds users, requires the loaded `DEPLOYMENT_ENV` to match the
+  requested identity, and records a `deployment.identity.initialized` audit row
+  in the same transaction. `app/services/deployment_identity.py` provides the
+  non-secret target descriptor (`host:port/database` plus a SHA-256 fingerprint
+  of those three fields, never the URL or credentials) and the
+  `require_staging_database()` check.
+  `app/services/admin_bootstrap.py` now requires **both** the process marker
+  (`DEPLOYMENT_ENV=staging`) and the database identity (`staging`); a missing
+  row, an unknown value or any mismatch maps to a distinct
+  `AdminBootstrapError` and fails closed. The CLI prints the target and identity
+  and requires the operator to type the database name before writing.
+- **M-1 — the advisory lock and the sweep share one connection.**
+  `app/jobs/expire_offers.py` takes `pg_try_advisory_lock` on a dedicated
+  connection, commits to end the lock transaction, then builds an
+  `async_sessionmaker(bind=connection)` so the sweep commits on that same
+  connection before `pg_advisory_unlock` runs in `finally`. A dropped connection
+  releases a session lock with the session. Unlock failures are logged
+  (`offer_sweep_unlock_failed`), invalidate the DBAPI connection so the lock
+  cannot survive in the pool, and are swallowed so they cannot mask the sweep's
+  own exception. `run_once()` returns `None` when the lease is lost; the one-shot
+  and worker interfaces are unchanged. `POST /admin/offers/sweep` documents that it
+  deliberately runs in the request transaction without the lease, relying on row
+  locks and conditional updates.
+- **M-2 — PostgreSQL concurrency coverage.** New
+  `apps/api/tests/test_operations_postgres_concurrency.py` exercises concurrent
+  bootstrap (one admin, one audit row), rollback on an aborted transaction, two
+  simultaneous sweeps (one skips), and lease release after both a failure and a
+  cancellation. The `postgres-concurrency` CI job runs it with the other
+  Postgres suites and `REQUIRE_POSTGRES=1`, so a skip is a failure.
+- **L-1/L-2 — shutdown and capacity documented.** The runbook now states that
+  the 30s `stop_grace_period` is not a guarantee, that a `SIGKILL` rolls back the
+  open transaction and PostgreSQL releases the session lock, and that the next
+  tick retries. It documents the 500-booking batch limit (about 500/min at a 60s
+  interval) and how to detect a growing backlog instead of raising the limit.
+- **L-3 — runbook accuracy.** SQL examples use the container's configured
+  `POSTGRES_USER`/`POSTGRES_DB` via `exec -T … sh -c 'psql -U "$POSTGRES_USER" -d
+  "$POSTGRES_DB"'` with a heredoc. The exit-code table now says `2` only for a
+  wrong process `DEPLOYMENT_ENV`; every other refusal is `1`. The CLI writes
+  errors to a real `stderr` separate from its injected `stdout`.
+- **L-4 — manual sweep bypass documented.** `POST /admin/offers/sweep` keeps its
+  current behaviour (no lease) and is documented in the endpoint docstring and
+  the runbook; behaviour did not change, so its existing tests stand.
+- Docs updated: `docs/STAGING-OPERATIONS.md`, `docs/V2-DATABASE-PLAN.md`,
+  `docs/V2-API-PLAN.md`, `docs/V2-ARCHITECTURE.md`, `docs/V2-ROADMAP.md`,
+  `README.md`, `.env.example`.
+
+### Why
+
+The Stage B1 review marked the PR **BLOCKED**. `ADMIN_MFA_REQUIRED=false` could
+disable the admin MFA control that the deployment safety work assumes, the
+bootstrap trusted a process environment variable an operator could override on
+the command line, and the advisory lock could be acquired on a different pooled
+connection from the one that committed the sweep. Each finding is fixed at the
+enforcement point rather than documented around, and the concurrency claims are
+now backed by tests that fail if the guard is removed.
+
+### Verified
+
+| Command | Result |
+| --- | --- |
+| `cd apps/api && .venv/bin/pytest -q tests/test_admin_bootstrap.py tests/test_offer_expiry_worker.py` | **49 passed** |
+| `cd apps/api && .venv/bin/pytest -q` | **315 passed, 101 skipped** (Postgres/Redis-only tests skip without `TEST_POSTGRES_URL`) |
+| `cd apps/api && .venv/bin/ruff check app tests` | **pass** |
+| `npm run typecheck` | **pass** |
+| `npm --workspace @clutchd/domain run test` | **32 passed** |
+| `npm --workspace @clutchd/web run test` | **210 passed, 11 skipped** (221 tests) |
+| `NEXT_PUBLIC_API_URL=https://staging.example.com npm run build` | **pass** |
+| `docker compose --env-file .env -f infra/docker-compose.yml config --quiet` | **pass** |
+| `bash scripts/scan-secrets.sh` | **pass** |
+| `git diff --check` | **pass** |
+| local `pgserver` (plain PostgreSQL, schema from models) exercising lease, sweep, failure/cancel release and concurrent bootstrap | **pass**; one sweep commits, overlapping sweep returns `None`, lease re-acquires after failure and cancellation, concurrent bootstrap yields exactly one admin and one `admin.bootstrap` audit row |
+| `apps/api/tests/test_operations_postgres_concurrency.py` against PostGIS + Alembic | **runs in CI** (`postgres-concurrency` job); not executable locally because the authoring environment has no PostGIS |
+
+### Open
+
+- No local PostGIS. The Alembic migration tests and the new concurrency file run
+  against the CI PostgreSQL service; the local `pgserver` check used
+  `Base.metadata.create_all` instead of the real migration chain.
+- The Docker daemon was still unreachable (`/var/run/docker.sock` permission
+  denied), so Compose was validated with `docker compose config` only.
+- The deployment identity is a database row plus a process marker. Both are
+  operator-controlled; together they defeat an inline environment override and
+  accidental cross-environment use, but they are not a hardware-attested
+  production boundary.
+- `ADMIN_MFA_REQUIRED` remains a setting for non-production profiles only; it can
+  no longer weaken production.
+
+---
+
 ```
 ## YYYY-MM-DD — <milestone>
 

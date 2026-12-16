@@ -4,10 +4,10 @@ The normal admin path is an existing administrator granting the role through
 ``POST /admin/users/{id}/roles``. That cannot work on a fresh deployment, so this
 module provides the one deliberate exception:
 
-* it only runs when ``DEPLOYMENT_ENV=staging``; ``APP_ENV`` keeps its own
-  meaning and production validation is not relaxed;
+* the process must report ``DEPLOYMENT_ENV=staging`` **and** the database must
+  carry its own ``staging`` identity row; either check alone is not enough;
 * the target must be an exact, existing, active account with MFA already
-  enabled when ``ADMIN_MFA_REQUIRED`` is on;
+  enabled — this module has no parameter that can relax that requirement;
 * it refuses if any administrator already exists, so a second run cannot grant
   a second first admin;
 * the role grant and its audit row are written in one transaction, and on
@@ -28,6 +28,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AuditLog, RoleAssignment, User
 from app.services.auth import normalize_email
+from app.services.deployment_identity import (
+    DeploymentIdentityError,
+    require_staging_database,
+)
 
 
 class AdminBootstrapError(Exception):
@@ -70,13 +74,14 @@ async def bootstrap_admin(
     *,
     email: str,
     deployment_env: str,
-    require_mfa: bool = True,
 ) -> AdminBootstrapResult:
     """Grant the first ``admin`` role to an existing staging user.
 
     The caller owns the transaction: it must commit on success and roll back on
     :class:`AdminBootstrapError`. The audit row is added to the same session, so
-    it cannot be separated from the role grant.
+    it cannot be separated from the role grant. MFA is mandatory and cannot be
+    disabled by a caller; production rejects ``ADMIN_MFA_REQUIRED=false`` at
+    configuration load.
     """
     if deployment_env != "staging":
         raise AdminBootstrapError(
@@ -84,6 +89,14 @@ async def bootstrap_admin(
             "Admin bootstrap is only allowed when DEPLOYMENT_ENV=staging "
             f"(this process reports {deployment_env!r})",
         )
+
+    # The database's own identity is an independent guard against an operator
+    # overriding DEPLOYMENT_ENV on the command line. Missing, unknown and
+    # production identities all fail closed before anything is written.
+    try:
+        identity = await require_staging_database(session)
+    except DeploymentIdentityError as exc:
+        raise AdminBootstrapError(exc.code, exc.message) from exc
 
     normalized = normalize_email(email)
     if not normalized:
@@ -111,7 +124,7 @@ async def bootstrap_admin(
         )
     if not user.is_active:
         raise AdminBootstrapError("user_inactive", "The target account is disabled")
-    if require_mfa and not user.mfa_enabled:
+    if not user.mfa_enabled:
         raise AdminBootstrapError(
             "mfa_required",
             "The target account must enable MFA before it can become an administrator",
@@ -127,6 +140,7 @@ async def bootstrap_admin(
             payload={
                 "email": normalized,
                 "deployment_env": deployment_env,
+                "database_environment": identity.environment,
                 "via": "cli",
                 "mfa_enabled": bool(user.mfa_enabled),
             },
