@@ -259,6 +259,18 @@ def test_web_dockerfile_has_no_default_api_origin() -> None:
     assert "ARG NEXT_PUBLIC_API_URL=" not in dockerfile
 
 
+def test_expiry_scheduler_is_a_recurring_worker(compose: dict) -> None:
+    service = compose["services"]["expire-offers"]
+    assert any("expire_offers_worker" in part for part in service["command"]), (
+        "Compose must run the recurring worker, not the one-shot sweep"
+    )
+    assert service["restart"] == "unless-stopped"
+    assert service["stop_grace_period"] == "30s"
+    env = service["environment"]
+    assert env["OFFER_EXPIRY_INTERVAL_SECONDS"].endswith(":-60}")
+    assert env["OFFER_EXPIRY_RETRY_SECONDS"].endswith(":-10}")
+
+
 def test_env_example_documents_every_compose_variable(env_example: str) -> None:
     required = {
         "COMPOSE_PROJECT_NAME",
@@ -272,6 +284,9 @@ def test_env_example_documents_every_compose_variable(env_example: str) -> None:
         "FORWARDED_ALLOW_IPS",
         "NEXT_PUBLIC_API_URL",
         "PUBLIC_CHECKOUT_ORIGIN",
+        "DEPLOYMENT_ENV",
+        "OFFER_EXPIRY_INTERVAL_SECONDS",
+        "OFFER_EXPIRY_RETRY_SECONDS",
     }
     keys = {
         line.split("=", 1)[0]

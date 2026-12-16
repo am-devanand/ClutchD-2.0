@@ -701,6 +701,13 @@ async def sweep_expired_offers(
     The scheduled worker (``python -m app.jobs.expire_offers``) calls the same
     service function, so this endpoint is a manual trigger for operations and
     for tests, not a second implementation.
+
+    This endpoint deliberately runs inside the request's own transaction and
+    **does not** take the advisory lease that the worker and one-shot take. It
+    is safe without it: the sweep only touches rows it locks with
+    ``SELECT ... FOR UPDATE`` and every write is conditional on the state it
+    replaces, so an overlapping worker either waits on the same row or observes
+    nothing left to do. See ``docs/STAGING-OPERATIONS.md``.
     """
     result = await booking_service.expire_stale_offers(db)
     await _audit(
