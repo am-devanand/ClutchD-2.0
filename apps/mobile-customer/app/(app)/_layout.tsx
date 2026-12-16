@@ -1,5 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import { colors } from "@clutchd/mobile-core/theme";
+import { Screen, StateView } from "@clutchd/mobile-core/ui";
 import { Redirect, Tabs } from "expo-router";
 
 import { useI18n } from "../../src/providers/i18n-provider.tsx";
@@ -10,7 +11,13 @@ export default function AppLayout() {
   const { t } = useI18n();
 
   if (snapshot.status === "restoring") {
-    return <Redirect href="/" />;
+    // A cold-start deep link (clutchd-customer://payment/return) must survive
+    // session restore; redirecting to the entry screen would drop it.
+    return (
+      <Screen scroll={false}>
+        <StateView kind="loading" title={t("auth.restore.title")} />
+      </Screen>
+    );
   }
   if (snapshot.status !== "signed_in") {
     return <Redirect href="/(auth)/welcome" />;
@@ -89,6 +96,8 @@ export default function AppLayout() {
       {/* Reached from Home and booking cards, not from the tab bar. */}
       <Tabs.Screen name="book" options={{ href: null }} />
       <Tabs.Screen name="booking/[id]" options={{ href: null }} />
+      {/* Deep-link return from the system browser; never a visible tab. */}
+      <Tabs.Screen name="payment/return" options={{ href: null }} />
     </Tabs>
   );
 }

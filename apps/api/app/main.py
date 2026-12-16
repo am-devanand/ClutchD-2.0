@@ -37,10 +37,10 @@ logger = get_logger("clutchd.app")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    settings = get_settings()
+    # Cookie flags are validated by Settings, which refuses to boot production
+    # with COOKIE_SECURE=false. A warning here would be unreachable, so the
+    # enforcement lives in app/core/config.py instead.
     logger.info("startup", extra={"path": "/", "method": "LIFESPAN"})
-    if settings.app_env == "production" and not settings.cookie_secure:
-        logger.warning("COOKIE_SECURE is false in production")
     yield
     await dispose_engine()
 

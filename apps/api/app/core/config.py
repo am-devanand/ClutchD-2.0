@@ -142,6 +142,18 @@ class Settings(BaseSettings):
         return value
 
     @model_validator(mode="after")
+    def _check_cookie_security(self) -> "Settings":
+        # SameSite=None cookies are rejected by browsers unless they are also
+        # Secure, so this pair is invalid in every environment.
+        if self.cookie_cross_site and not self.cookie_secure:
+            raise ValueError("COOKIE_CROSS_SITE requires COOKIE_SECURE=true")
+        # Production is HTTPS-only and the API's session cookies are the login
+        # credential: refuse to boot rather than serve them over plaintext.
+        if self.app_env == "production" and not self.cookie_secure:
+            raise ValueError("COOKIE_SECURE must be true in production")
+        return self
+
+    @model_validator(mode="after")
     def _check_payment_config(self) -> "Settings":
         if self.payment_gateway == "razorpay" and not (
             self.razorpay_key_id and self.razorpay_key_secret and self.razorpay_webhook_secret
@@ -170,6 +182,12 @@ class Settings(BaseSettings):
                 )
             if self.app_env == "production" and parts.scheme != "https":
                 raise ValueError("PUBLIC_CHECKOUT_ORIGIN must use HTTPS in production")
+        elif self.app_env == "production" and self.payment_gateway == "razorpay":
+            # Checkout would otherwise fail at request time with a 409 that is
+            # only discovered when a customer taps "pay". Fail at boot instead.
+            raise ValueError(
+                "PUBLIC_CHECKOUT_ORIGIN is required for Razorpay checkout in production"
+            )
         return self
 
     @property

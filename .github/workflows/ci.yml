@@ -359,6 +359,48 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  csp-production:
+    name: CSP (production standalone)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install
+        run: npm ci --no-audit --no-fund
+      # Deterministic fixture verification with no live Razorpay download. The
+      # third fixture keeps every known compact string and adds one undeclared
+      # style attribute, so the verifier must reject it.
+      - name: Verify Razorpay hash fixtures (offline)
+        run: |
+          node scripts/razorpay-csp-hashes.mjs apps/web/tests/fixtures/razorpay-variant-legacy.js
+          node scripts/razorpay-csp-hashes.mjs apps/web/tests/fixtures/razorpay-variant-compact.js
+          if node scripts/razorpay-csp-hashes.mjs apps/web/tests/fixtures/razorpay-variant-unexpected.js; then
+            echo "Expected the unexpected fixture to fail verification" >&2
+            exit 1
+          fi
+      - name: Install Chromium and system dependencies
+        run: npx playwright install --with-deps chromium
+      # Builds, copies .next/static + public into the standalone tree, and
+      # starts .next/standalone/apps/web/server.js — the deployed artifact.
+      # NEXT_PUBLIC_API_URL is baked in at build time by the config's webServer.
+      - name: Run production CSP suite
+        run: npm run test:e2e:production
+        env:
+          CI: "true"
+      - name: Upload Playwright report on failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-production
+          path: |
+            playwright-report-production/
+            test-results-production/
+          retention-days: 7
+          if-no-files-found: ignore
+
   # --- Native mobile -------------------------------------------------------
   # The Customer and Provider apps are Expo/React Native projects. These jobs
   # separate JavaScript quality verification from real native compilation so a

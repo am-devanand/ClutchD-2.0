@@ -4,7 +4,7 @@ import { useEffect, useRef } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useI18n } from "@/lib/i18n";
-import { isActiveNav, isCustomerAppRoute } from "@/lib/navigation";
+import { isActiveNav, isCustomerAppRoute, isPublicCheckoutRoute } from "@/lib/navigation";
 import type { Locale } from "@clutchd/domain";
 import { useSession } from "@/lib/session";
 
@@ -220,6 +220,14 @@ export function SiteFooter() {
  */
 export function AppChrome({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+
+  // Public checkout runs in a system browser with no ClutchD session. It must
+  // not show the marketing header, customer navigation, login controls or
+  // footer, so it renders the page on its own.
+  if (isPublicCheckoutRoute(pathname)) {
+    return <div className="min-h-dvh">{children}</div>;
+  }
+
   const app = isCustomerAppRoute(pathname);
 
   if (app) {

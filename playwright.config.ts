@@ -57,9 +57,19 @@ export default defineConfig({
         // browser CDN but often already have a Chromium build. Point at it
         // instead of re-downloading. Unset in GitHub Actions, which installs
         // its own browser and needs no override.
-        ...(process.env.PLAYWRIGHT_CHROMIUM_PATH
-          ? { launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH } }
-          : {}),
+        //
+        // Chromium's Local Network Access checks treat a `route.fulfill`ed
+        // document as coming from the public internet, so its same-origin
+        // chunk and HMR requests to 127.0.0.1 are then blocked and the page
+        // never hydrates. The CSP suite fulfils one document to inject an
+        // un-nonced inline script, so the heuristic is disabled for the
+        // harness only; it does not change any application behaviour.
+        launchOptions: {
+          ...(process.env.PLAYWRIGHT_CHROMIUM_PATH
+            ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH }
+            : {}),
+          args: ["--disable-features=LocalNetworkAccessChecks"],
+        },
       },
     },
   ],

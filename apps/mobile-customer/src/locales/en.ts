@@ -237,6 +237,8 @@ export const en = {
   "book.detail.cancelReasonTitle": "Why are you cancelling?",
   "book.detail.cancelled": "Booking cancelled",
   "book.detail.cancelFee": "Cancellation fee: {amount}",
+  "book.detail.cancelFeeLine": "Cancellation fee",
+  "book.detail.subtotal": "Subtotal",
   "book.detail.liveUnavailable":
     "Live provider movement is not available for this job.",
   "book.detail.refresh": "Refresh",
@@ -251,6 +253,63 @@ export const en = {
   "book.cancelReason.price_too_high": "Price is too high",
   "book.cancelReason.emergency": "Emergency",
   "book.cancelReason.other": "Other",
+
+  "payment.title": "Payment",
+  "payment.loading": "Checking your payment status…",
+  "payment.verifyError": "We could not verify your payment status",
+  "payment.verifyErrorBody":
+    "Nothing is charged twice. Check the status again before trying to pay.",
+  "payment.retry": "Check again",
+  "payment.statusUnknown": "Payment status unavailable",
+  "payment.payOnline": "Pay securely online",
+  "payment.payOnlineBody":
+    "You will finish payment in your browser through Razorpay. ClutchD never sees your card or UPI details.",
+  "payment.resume": "Resume payment",
+  "payment.resumeBody":
+    "Your online payment is still open. Continue in the secure browser.",
+  "payment.active": "Payment in progress",
+  "payment.cashWaiting": "Cash payment arranged",
+  "payment.cashWaitingBody":
+    "Your provider will collect payment and confirm it. This screen updates on its own.",
+  "payment.qrWaiting": "UPI QR awaiting confirmation",
+  "payment.qrWaitingBody":
+    "Scan and pay using the QR shared by the ClutchD team. Payment is confirmed after an administrator verifies it.",
+  "payment.paid": "Payment received",
+  "payment.paidBody": "The server confirmed your payment.",
+  "payment.reconciliation": "Payment needs review",
+  "payment.reconciliationBody":
+    "We are verifying this payment. Do not pay again. Refresh to check the latest status.",
+  "payment.refunded": "Payment refunded",
+  "payment.refundedBody":
+    "This payment was refunded. No further online payment is available for this attempt.",
+  "payment.cancelAttempt": "Cancel payment attempt",
+  "payment.cancelAttemptTitle": "Cancel this payment attempt?",
+  "payment.cancelAttemptBody":
+    "This cancels the unpaid online payment attempt only. Your booking is not cancelled.",
+  "payment.cancelAttemptConfirm": "Cancel attempt",
+  "payment.receipt.title": "Receipt",
+  "payment.receipt.reference": "Booking reference",
+  "payment.receipt.service": "Service",
+  "payment.receipt.provider": "Provider",
+  "payment.receipt.amount": "Amount paid",
+  "payment.receipt.method": "Payment method",
+  "payment.receipt.capturedAt": "Paid on",
+  "payment.receipt.gatewayRef": "Payment reference",
+  "payment.receipt.status": "Status",
+  "payment.method.razorpay": "Razorpay (online)",
+  "payment.method.cash": "Cash",
+  "payment.method.qr": "UPI QR",
+  "payment.return.title": "Checking your payment",
+  "payment.return.body":
+    "We are confirming your payment with ClutchD. Please wait.",
+  "payment.return.retry": "Check again",
+  "payment.return.noneTitle": "Nothing to recover",
+  "payment.return.noneBody":
+    "We could not find a pending payment on this device. Open your bookings to check the latest status.",
+  "payment.return.viewBookings": "View bookings",
+  "payment.return.errorTitle": "We could not check your payment",
+  "payment.return.errorBody":
+    "Your payment status is still being confirmed. Retry the check; do not pay again until the status is known.",
 
   "tabs.home": "Home",  "tabs.bookings": "Bookings",
   "tabs.vehicles": "Vehicles",
@@ -273,6 +332,25 @@ export const en = {
   "errors.forbidden": "You do not have access to this action.",
   "errors.not_found": "We could not find what you were looking for.",
   "errors.invalid_status": "This action is not available right now.",
+  "errors.checkout_session_invalid":
+    "This payment link is no longer valid. Start the payment again.",
+  "errors.checkout_stale":
+    "This payment session expired. Start the payment again.",
+  "errors.checkout_unavailable":
+    "Online payment is not available right now. Please try again shortly.",
+  "errors.gateway_not_configured":
+    "Online payment is not configured for this environment.",
+  "errors.invalid_method": "This payment method is not available.",
+  "errors.already_paid": "This booking is already paid.",
+  "errors.payment_not_active": "This payment attempt is no longer active.",
+  "errors.payment_conflict":
+    "This payment conflicts with another update. Refresh and try again.",
+  "errors.idempotency_closed":
+    "This payment request was already completed. Refresh to see the result.",
+  "errors.idempotency_conflict":
+    "This payment request no longer matches the booking. Refresh and try again.",
+  "errors.invalid_idempotency_key":
+    "The payment request was invalid. Please try again.",
   "errors.booking_window_closed":
     "The acceptance window for this scheduled booking has closed.",
   "errors.malformed": "The server sent an unexpected response.",

@@ -1,5 +1,19 @@
 import type { NextConfig } from "next";
 
+import { validateApiOriginEnv } from "./src/lib/api-origin.ts";
+
+// Build-time gate: `NEXT_PUBLIC_API_URL` is inlined into the browser bundle and
+// supplies the checkout CSP's `connect-src`, so a missing, malformed or
+// plain-HTTP public origin must stop the build rather than ship a bundle whose
+// own policy blocks it.
+validateApiOriginEnv({
+  NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL,
+  NODE_ENV: process.env.NODE_ENV,
+});
+
+const RAZORPAY_SCRIPT = "https://checkout.razorpay.com";
+const RAZORPAY_API = "https://api.razorpay.com";
+
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
@@ -42,6 +56,24 @@ const nextConfig: NextConfig = {
           {
             key: "Permissions-Policy",
             value: "geolocation=(self), camera=(), microphone=()",
+          },
+        ],
+      },
+      // The per-request policy and its cache headers for `/pay` are issued by
+      // `src/proxy.ts` (a nonce cannot be static). This rule keeps the remaining
+      // hardening headers; it is ordered after the global rule so its
+      // Referrer-Policy, X-Robots-Tag and Permissions-Policy replace the site
+      // defaults for these public routes.
+      {
+        source: "/pay/:path*",
+        headers: [
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "X-Robots-Tag", value: "noindex, nofollow" },
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          {
+            key: "Permissions-Policy",
+            value: `geolocation=(), camera=(), microphone=(), payment=(self "${RAZORPAY_API}" "${RAZORPAY_SCRIPT}")`,
           },
         ],
       },
