@@ -14,13 +14,15 @@ acquire_backup_lock
 
 info "repository=$(redact_repo "$RESTIC_REPOSITORY") env=$DEPLOYMENT_ENV"
 
+# Validate the deployment identity before anything else — including the
+# already-initialised no-op below — so re-running init can never bless a
+# repository against a missing/mismatched database identity.
+validate_deployment_identity
+
 if restic_cmd cat config >/dev/null 2>&1; then
     info "repository already initialised; nothing to do"
     exit 0
 fi
-
-# Validate the reachable deployment before creating anything remotely.
-validate_deployment_identity
 
 init_err="$(mktemp "${TMPDIR:-/tmp}/clutchd-restic-init.XXXXXX.err")"
 trap 'rm -f "$init_err"' EXIT

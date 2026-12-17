@@ -15,7 +15,7 @@ max_age_hours="${BACKUP_STATUS_MAX_AGE_HOURS:-26}"
 
 snapshots_json="$(mktemp "${TMPDIR:-/tmp}/clutchd-status.XXXXXX.json")"
 trap 'rm -f "$snapshots_json"' EXIT
-restic_cmd snapshots --json --tag app=clutchd --tag "env=$DEPLOYMENT_ENV" >"$snapshots_json" 2>/dev/null \
+restic_cmd snapshots --json --tag "app=clutchd,env=$DEPLOYMENT_ENV" >"$snapshots_json" 2>/dev/null \
     || die 1 "failed to list snapshots from repository"
 
 python3 - "$snapshots_json" "$max_age_hours" "$DEPLOYMENT_ENV" <<'PY'

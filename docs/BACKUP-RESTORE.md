@@ -188,6 +188,12 @@ scripts/restore-drill.sh --environment staging --cleanup-scratch
 ```
 
 The drill refuses a `--target-db` equal to the application database,
+first validates that the **source server's** database identity matches
+`--environment`, and resolves the snapshot by required tags
+(`app=clutchd`, `env=<environment>`, `kind=postgres`), newest by timestamp —
+never an unfiltered `latest`, which in a shared repository could be a Caddy
+snapshot. An explicit `--snapshot <id>` must carry all three tags or the
+drill refuses before downloading anything. It then
 validates essential tables (`users`, `bookings`, `audit_logs`,
 `alembic_version`, `deployment_identity` by default), the migration
 revision, the restored deployment identity against `--environment`, and the

@@ -21,6 +21,17 @@ die() {
     exit "$code"
 }
 
+# Fail unless $1 exists and has no group/other permission bits. Used for
+# files that hold credentials (backup env file, Restic password file).
+require_owner_only_file() {
+    local file="$1" label="$2" perm
+    [ -f "$file" ] || die 1 "$label does not exist: $file"
+    perm="$(stat -c '%a' "$file" 2>/dev/null || stat -f '%Lp' "$file")"
+    if [ $((8#$perm & 8#077)) -ne 0 ]; then
+        die 1 "$label must have no group/other permissions (chmod 600): $file"
+    fi
+}
+
 load_env_file() {
     local file="$1"
     [ -f "$file" ] || die 1 "env file not found: $file"
@@ -54,6 +65,9 @@ load_backup_config() {
         fi
     fi
     [ -f "$backup_env" ] || die 1 "backup env file not found (set BACKUP_ENV_FILE): $backup_env"
+    # The backup env file holds cloud credentials: refuse to source it
+    # unless it is owner-only, before any of its values take effect.
+    require_owner_only_file "$backup_env" "backup env file"
     load_env_file "$backup_env"
 
     local deploy_env="${CLUTCHD_ENV_FILE:-$BACKUP_ROOT/.env}"
@@ -103,15 +117,11 @@ validate_common_config() {
     [ -n "${RESTIC_REPOSITORY:-}" ] || die 1 "RESTIC_REPOSITORY is not set"
     [ -n "${RESTIC_PASSWORD_FILE:-}" ] || die 1 "RESTIC_PASSWORD_FILE is not set"
 
-    # Password file: must exist, be non-empty, owner-only (no group/other bits).
+    # Password file: must exist, be non-empty and owner-only.
     local pw_file="$RESTIC_PASSWORD_FILE"
     [ -f "$pw_file" ] || die 1 "RESTIC_PASSWORD_FILE does not exist: $pw_file"
     [ -s "$pw_file" ] || die 1 "RESTIC_PASSWORD_FILE is empty: $pw_file"
-    local perm
-    perm="$(stat -c '%a' "$pw_file" 2>/dev/null || stat -f '%Lp' "$pw_file")"
-    if [ $((8#$perm & 8#077)) -ne 0 ]; then
-        die 1 "RESTIC_PASSWORD_FILE must have no group/other permissions (chmod 600): $pw_file"
-    fi
+    require_owner_only_file "$pw_file" "RESTIC_PASSWORD_FILE"
     export RESTIC_PASSWORD_FILE="$pw_file"
 
     # S3 credentials are required only for s3: repositories; never printed.
@@ -249,6 +259,9 @@ validate_deployment_identity() {
 }
 
 # Restic with the optional generic S3 endpoint override.
+# NOTE on filtering: multiple --tag flags are OR-ed by restic; a single
+# comma-separated --tag "a=1,b=2" requires ALL tags. Always filter with the
+# comma form (and tag-scope retention with it) — see restore-drill.sh.
 restic_cmd() {
     if [ -n "${BACKUP_S3_ENDPOINT:-}" ]; then
         "$RESTIC_BIN" -o s3.endpoint="$BACKUP_S3_ENDPOINT" "$@"

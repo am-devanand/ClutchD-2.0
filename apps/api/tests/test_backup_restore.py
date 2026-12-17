@@ -356,6 +356,115 @@ def _caddy_tar_listing(ctx, snapshot_id: str) -> str:
     return listing.stdout
 
 
+def _backup_caddy(ctx) -> str:
+    data_dir = ctx["tmp"] / "caddy-data"
+    config_dir = ctx["tmp"] / "caddy-config"
+    cert = (
+        data_dir
+        / "caddy"
+        / "certificates"
+        / "acme-staging"
+        / "synthetic.example.com"
+        / "cert.pem"
+    )
+    cert.parent.mkdir(parents=True, exist_ok=True)
+    cert.write_text("synthetic-certificate")
+    config_dir.mkdir(parents=True, exist_ok=True)
+    (config_dir / "Caddyfile").write_text("synthetic.example.com { respond ok }\n")
+    ctx["write_envs"](
+        BACKUP_CADDY_DATA_DIR=str(data_dir),
+        BACKUP_CADDY_CONFIG_DIR=str(config_dir),
+        BACKUP_CADDY_MODE="direct",
+    )
+    result = run_script(ctx, "backup-caddy.sh")
+    assert result.returncode == 0, result.stderr
+    line = [ln for ln in result.stdout.splitlines() if ln.startswith("snapshot=")]
+    assert line, result.stdout
+    return line[0].split("=", 1)[1]
+
+
+def _restic_seed_snapshot(ctx, *, env_name: str, kind: str) -> str:
+    result = subprocess.run(
+        [
+            _restic_bin() or "restic",
+            "backup",
+            "--stdin",
+            "--stdin-filename",
+            "seed.txt",
+            "--json",
+            "--tag",
+            "app=clutchd",
+            "--tag",
+            f"env={env_name}",
+            "--tag",
+            f"kind={kind}",
+        ],
+        env={
+            **os.environ,
+            "RESTIC_REPOSITORY": str(ctx["repo"]),
+            "RESTIC_PASSWORD_FILE": str(ctx["pw_file"]),
+        },
+        input=b"seed\n",
+        capture_output=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    for line in result.stdout.decode().splitlines():
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and obj.get("snapshot_id"):
+            return obj["snapshot_id"]
+    raise AssertionError(f"no snapshot id in restic output: {result.stdout!r}")
+
+
+async def _scratch_databases(ctx) -> list[str]:
+    server = ctx["server"]
+    conn = await asyncpg.connect(server.dsn(server.admin_db).replace("+asyncpg", ""))
+    try:
+        rows = await conn.fetch(
+            "SELECT datname FROM pg_database WHERE datname LIKE 'clutchd_restore_%'"
+        )
+        return [r["datname"] for r in rows]
+    finally:
+        await conn.close()
+
+
+def _pg_restore_stub(ctx, mode: str) -> str:
+    pg_bin = _pg_bin_dir()
+    real = str(pg_bin / "pg_restore") if pg_bin else (shutil.which("pg_restore") or "")
+    stub = ctx["tmp"] / f"pg_restore_stub_{mode}"
+    if mode == "compat_only":
+        body = f"""#!/bin/sh
+err="$(mktemp)"
+"{real}" "$@" 2>"$err"
+cat "$err" >&2
+rm -f "$err"
+printf '%s\\n' 'pg_restore: error: unrecognized configuration parameter "transaction_timeout"' >&2
+printf '%s\\n' 'Command was: SET transaction_timeout = 0;' >&2
+printf '%s\\n' 'pg_restore: warning: errors ignored on restore: 1' >&2
+exit 1
+"""
+    elif mode == "mixed":
+        body = """#!/bin/sh
+printf '%s\\n' 'pg_restore: error: unrecognized configuration parameter "transaction_timeout"' >&2
+printf '%s\\n' 'pg_restore: error: ERROR:  relation "nope" does not exist' >&2
+printf '%s\\n' 'pg_restore: warning: errors ignored on restore: 2' >&2
+exit 1
+"""
+    elif mode == "fatal":
+        body = """#!/bin/sh
+printf '%s\\n' 'pg_restore: fatal: could not open dump file: No such file or directory' >&2
+exit 1
+"""
+    else:  # pragma: no cover
+        raise ValueError(mode)
+    stub.write_text(body)
+    stub.chmod(0o755)
+    return str(stub)
+
+
 def _restic_backup_stdin(ctx, when: str):
     return subprocess.run(
         [
@@ -687,3 +796,222 @@ async def test_status_reports_latest_and_staleness(backup_env) -> None:
     # Age > 0h with a zero threshold reads as stale (unless clock-identical).
     assert "postgres:" in result.stdout
     assert result.returncode in (0, 1)
+
+
+# ── Final safety fix: snapshot selection, source identity, pg_restore ─────
+
+
+@pytest.mark.asyncio
+async def test_drill_default_latest_never_selects_caddy(backup_env) -> None:
+    run_init(backup_env)
+    pg_id = backup_postgres(backup_env)
+    _backup_caddy(backup_env)  # newer than the postgres snapshot
+
+    drill = run_script(
+        backup_env,
+        "restore-drill.sh",
+        "--environment",
+        "staging",
+        "--cleanup-scratch",
+    )
+    assert drill.returncode == 0, drill.stderr
+    assert f"snapshot={pg_id}" in drill.stdout
+    assert "validation=passed" in drill.stdout
+
+
+@pytest.mark.asyncio
+async def test_drill_default_latest_selects_newest_postgres(backup_env) -> None:
+    run_init(backup_env)
+    backup_postgres(backup_env)
+    newest = backup_postgres(backup_env)
+
+    drill = run_script(
+        backup_env,
+        "restore-drill.sh",
+        "--environment",
+        "staging",
+        "--cleanup-scratch",
+    )
+    assert drill.returncode == 0, drill.stderr
+    assert f"snapshot={newest}" in drill.stdout
+
+
+@pytest.mark.asyncio
+async def test_drill_explicit_valid_postgres_snapshot(backup_env) -> None:
+    run_init(backup_env)
+    first = backup_postgres(backup_env)
+    backup_postgres(backup_env)
+
+    drill = run_script(
+        backup_env,
+        "restore-drill.sh",
+        "--snapshot",
+        first,
+        "--environment",
+        "staging",
+        "--cleanup-scratch",
+    )
+    assert drill.returncode == 0, drill.stderr
+    assert f"snapshot={first}" in drill.stdout
+
+
+@pytest.mark.asyncio
+async def test_drill_refuses_explicit_caddy_snapshot(backup_env) -> None:
+    run_init(backup_env)
+    backup_postgres(backup_env)
+    caddy_id = _backup_caddy(backup_env)
+
+    drill = run_script(
+        backup_env,
+        "restore-drill.sh",
+        "--snapshot",
+        caddy_id,
+        "--environment",
+        "staging",
+    )
+    assert drill.returncode != 0
+    assert "kind=postgres" in drill.stderr
+    assert await _scratch_databases(backup_env) == []
+    assert list(backup_env["tmp"].rglob("*.dump")) == []
+
+
+@pytest.mark.asyncio
+async def test_drill_refuses_other_environment_snapshot(backup_env) -> None:
+    run_init(backup_env)
+    prod_id = _restic_seed_snapshot(backup_env, env_name="production", kind="postgres")
+
+    drill = run_script(
+        backup_env,
+        "restore-drill.sh",
+        "--snapshot",
+        prod_id,
+        "--environment",
+        "staging",
+    )
+    assert drill.returncode != 0
+    assert "kind=postgres" in drill.stderr
+    assert await _scratch_databases(backup_env) == []
+
+
+@pytest.mark.asyncio
+async def test_drill_missing_postgres_snapshot_fails_without_scratch(
+    backup_env,
+) -> None:
+    run_init(backup_env)
+    drill = run_script(
+        backup_env,
+        "restore-drill.sh",
+        "--environment",
+        "staging",
+    )
+    assert drill.returncode != 0
+    assert "no PostgreSQL snapshot found" in drill.stderr
+    assert await _scratch_databases(backup_env) == []
+    assert list(backup_env["tmp"].rglob("*.dump")) == []
+
+
+@pytest.mark.asyncio
+async def test_drill_source_identity_mismatch_fails_before_scratch(
+    backup_env,
+) -> None:
+    run_init(backup_env)
+    backup_postgres(backup_env)
+    conn = await asyncpg.connect(
+        backup_env["server"].dsn(backup_env["source_db"]).replace("+asyncpg", "")
+    )
+    try:
+        await conn.execute(
+            "UPDATE deployment_identity SET environment='production' WHERE id=1"
+        )
+    finally:
+        await conn.close()
+
+    drill = run_script(
+        backup_env,
+        "restore-drill.sh",
+        "--environment",
+        "staging",
+    )
+    assert drill.returncode != 0
+    assert "mismatch" in drill.stderr
+    assert await _scratch_databases(backup_env) == []
+
+
+@pytest.mark.asyncio
+async def test_pg_restore_compat_only_errors_still_validate(backup_env) -> None:
+    run_init(backup_env)
+    backup_postgres(backup_env)
+    stub = _pg_restore_stub(backup_env, "compat_only")
+
+    drill = run_script(
+        backup_env,
+        "restore-drill.sh",
+        "--environment",
+        "staging",
+        "--cleanup-scratch",
+        env_extra={"PG_RESTORE_BIN": stub},
+    )
+    assert drill.returncode == 0, drill.stderr
+    assert "validation=passed" in drill.stdout
+
+
+@pytest.mark.asyncio
+async def test_pg_restore_mixed_errors_fail_closed(backup_env) -> None:
+    run_init(backup_env)
+    backup_postgres(backup_env)
+    stub = _pg_restore_stub(backup_env, "mixed")
+
+    drill = run_script(
+        backup_env,
+        "restore-drill.sh",
+        "--environment",
+        "staging",
+        env_extra={"PG_RESTORE_BIN": stub},
+    )
+    assert drill.returncode != 0
+    assert "SCRATCH DATABASE RETAINED" in drill.stderr
+
+
+@pytest.mark.asyncio
+async def test_pg_restore_fatal_without_error_word_fails_closed(
+    backup_env,
+) -> None:
+    run_init(backup_env)
+    backup_postgres(backup_env)
+    stub = _pg_restore_stub(backup_env, "fatal")
+
+    drill = run_script(
+        backup_env,
+        "restore-drill.sh",
+        "--environment",
+        "staging",
+        env_extra={"PG_RESTORE_BIN": stub},
+    )
+    assert drill.returncode != 0
+    assert "SCRATCH DATABASE RETAINED" in drill.stderr
+
+
+@pytest.mark.asyncio
+async def test_backup_env_file_permissions_enforced(backup_env) -> None:
+    backup_env["backup_file"].chmod(0o644)
+    result = run_script(backup_env, "backup-snapshots.sh")
+    assert result.returncode != 0
+    assert "chmod 600" in result.stderr
+
+
+@pytest.mark.asyncio
+async def test_init_validates_identity_before_existing_repo_noop(
+    backup_env,
+) -> None:
+    run_init(backup_env)
+    conn = await asyncpg.connect(
+        backup_env["server"].dsn(backup_env["source_db"]).replace("+asyncpg", "")
+    )
+    try:
+        await conn.execute("DELETE FROM deployment_identity WHERE id=1")
+    finally:
+        await conn.close()
+
+    result = run_script(backup_env, "backup-init.sh")
+    assert result.returncode != 0
+    assert "no deployment_identity" in result.stderr

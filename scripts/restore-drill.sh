@@ -4,6 +4,11 @@
 # application database is never overwritten or dropped.
 #
 # Safety rules enforced here:
+#   * the source server's database identity must match --environment before
+#     anything is downloaded or created (fail closed);
+#   * the snapshot is resolved by required tags (app=clutchd,
+#     env=<expected>, kind=postgres), newest by timestamp — never an
+#     unfiltered `latest`, which could be a Caddy snapshot;
 #   * the target name must differ from the application database (a supplied
 #     --target-db equal to it is refused before anything runs);
 #   * destructive commands only ever name the generated scratch database,
@@ -51,6 +56,83 @@ if [ "$expected_env" != "$DEPLOYMENT_ENV" ]; then
     die 1 "drill environment '$expected_env' does not match configured DEPLOYMENT_ENV '$DEPLOYMENT_ENV'; refusing"
 fi
 
+# The database server this drill will write to must itself be the expected
+# deployment (database-side identity, fail closed) — staging data must never
+# land on a production server. Checked before any download or scratch work.
+validate_deployment_identity "$expected_env"
+
+# Resolve the PostgreSQL snapshot explicitly. The repository also holds
+# Caddy snapshots, so an unfiltered `latest` could pick the wrong kind:
+# select by required tags (app=clutchd, env=<expected>, kind=postgres),
+# newest by snapshot timestamp. An explicit --snapshot ID is verified to
+# carry all three tags before anything is downloaded.
+resolve_snapshot_id() {
+    local requested="$1" json
+    if [ "$requested" != "latest" ]; then
+        json="$(restic_cmd snapshots --json "$requested" 2>/dev/null)" || {
+            log "error" "snapshot '$requested' not found in repository"
+            return 1
+        }
+        printf '%s' "$json" | python3 -c '
+import json, sys
+expected_env, requested = sys.argv[1], sys.argv[2]
+required = {"app=clutchd", f"env={expected_env}", "kind=postgres"}
+snaps = json.load(sys.stdin)
+if not snaps:
+    print(f"snapshot {requested!r} not found in repository", file=sys.stderr)
+    sys.exit(1)
+snap = snaps[0]
+tags = set(snap.get("tags") or [])
+missing = required - tags
+if missing:
+    sid = snap.get("id") or requested
+    print(
+        "refusing snapshot " + sid[:12] + ": tags " + str(sorted(tags))
+        + " do not include required " + str(sorted(missing))
+        + " (caddy/other-env/unrelated snapshots are not restorable)",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+print(snap["id"])
+' "$expected_env" "$requested"
+    else
+        json="$(restic_cmd snapshots --json --tag "app=clutchd,env=$expected_env,kind=postgres" 2>/dev/null)" || {
+            log "error" "failed to list snapshots from repository"
+            return 1
+        }
+        printf '%s' "$json" | python3 -c '
+import json, sys
+from datetime import datetime
+
+expected_env = sys.argv[1]
+snaps = [
+    snap for snap in json.load(sys.stdin)
+    if {"app=clutchd", f"env={expected_env}", "kind=postgres"} <= set(snap.get("tags") or [])
+]
+if not snaps:
+    print(
+        f"no PostgreSQL snapshot found for env={expected_env} "
+        f"(tags app=clutchd, env={expected_env}, kind=postgres); refusing to fall back to unfiltered latest",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+def key(snap):
+    raw = snap.get("time") or ""
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return raw
+
+print(max(snaps, key=key)["id"])
+' "$expected_env"
+    fi
+}
+
+snapshot_id="$(resolve_snapshot_id "$snapshot")"
+[ -n "$snapshot_id" ] || die 1 "could not resolve a PostgreSQL snapshot to restore; refusing"
+info "resolved postgres snapshot snapshot=$snapshot_id"
+
 source_db="$POSTGRES_DB"
 if [ -z "$target_db" ]; then
     target_db="clutchd_restore_${expected_env}_$(date -u +%Y%m%d%H%M%S)_${RANDOM}${RANDOM}"
@@ -74,6 +156,12 @@ cleanup_dump() {
     if [ -n "$dump_file" ] && [ -f "$dump_file" ]; then
         rm -f "$dump_file"
     fi
+    if [ -n "${dump_err:-}" ] && [ -f "$dump_err" ]; then
+        rm -f "$dump_err"
+    fi
+    if [ -n "${restore_err:-}" ] && [ -f "$restore_err" ]; then
+        rm -f "$restore_err"
+    fi
 }
 fail_retain() {
     local msg="$1"
@@ -88,15 +176,18 @@ fail_retain() {
 }
 trap cleanup_dump EXIT
 
-info "restore drill start snapshot=$snapshot env=$expected_env target=$target_db source=$source_db"
+info "restore drill start snapshot=$snapshot_id env=$expected_env target=$target_db source=$source_db"
 
 dump_file="$(mktemp "${TMPDIR:-/tmp}/clutchd-restore.XXXXXX.dump")"
 chmod 600 "$dump_file"
 
-if ! restic_cmd dump "$snapshot" postgres.dump >"$dump_file" 2>/dev/null; then
-    fail_retain "failed to download/decrypt dump for snapshot '$snapshot' from repository"
+dump_err="$(mktemp "${TMPDIR:-/tmp}/clutchd-restore-dump.XXXXXX.err")"
+trap cleanup_dump EXIT
+if ! restic_cmd dump "$snapshot_id" postgres.dump >"$dump_file" 2>"$dump_err"; then
+    tail -n 10 "$dump_err" | while IFS= read -r line; do warn "restic dump: $line"; done
+    fail_retain "failed to download/decrypt dump for snapshot '$snapshot_id' from repository"
 fi
-[ -s "$dump_file" ] || fail_retain "downloaded dump is empty for snapshot '$snapshot'"
+[ -s "$dump_file" ] || fail_retain "downloaded dump is empty for snapshot '$snapshot_id'"
 
 # Create the scratch database on the same server (admin connection to the
 # maintenance database). The name was validated above and cannot be the
@@ -118,7 +209,7 @@ restore_cmd() {
 }
 
 restore_err="$(mktemp "${TMPDIR:-/tmp}/clutchd-restore.XXXXXX.err")"
-trap 'cleanup_dump; rm -f "$restore_err"' EXIT
+trap cleanup_dump EXIT
 restore_rc=0
 restore_cmd 2>"$restore_err" || restore_rc=$?
 if [ "$restore_rc" -ne 0 ]; then
@@ -131,7 +222,7 @@ if [ "$restore_rc" -ne 0 ]; then
     # surfacing the tail is safe and is what an operator needs to act on.
     tail -n 10 "$restore_err" | while IFS= read -r line; do warn "pg_restore: $line"; done
     real_errors="$(awk '
-        /error/ && !/unrecognized configuration parameter/ && !/errors ignored on restore/ { n++ }
+        /pg_restore:|ERROR:|FATAL:/ && !/unrecognized configuration parameter/ && !/errors ignored on restore/ { n++ }
         END { print n + 0 }' "$restore_err")"
     if [ "$real_errors" -gt 0 ]; then
         fail_retain "pg_restore into $target_db failed with $real_errors error(s); scratch retained for investigation"
@@ -177,6 +268,7 @@ fi
 user_count="$(query "SELECT count(*) FROM users" || true)"
 info "restored database validated target=$target_db users=$user_count"
 
+printf 'snapshot=%s\n' "$snapshot_id"
 printf 'restore_target=%s\n' "$target_db"
 printf 'migration_revision=%s\n' "$migration_rev"
 printf 'deployment_identity=%s\n' "$restored_identity"

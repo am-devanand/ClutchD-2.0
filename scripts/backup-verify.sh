@@ -21,7 +21,7 @@ fi
 
 # Every latest snapshot of each kind must still be readable.
 for kind in postgres caddy; do
-    latest="$(restic_cmd snapshots --json --tag app=clutchd --tag "env=$DEPLOYMENT_ENV" --tag "kind=$kind" 2>/dev/null \
+    latest="$(restic_cmd snapshots --json --tag "app=clutchd,env=$DEPLOYMENT_ENV,kind=$kind" 2>/dev/null \
         | python3 -c "import json,sys; s=json.load(sys.stdin); print(s[-1]['id'] if s else '')")"
     if [ -n "$latest" ]; then
         restic_cmd cat snapshot "$latest" >/dev/null \

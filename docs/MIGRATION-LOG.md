@@ -2143,6 +2143,23 @@ No bucket/server provisioned, nothing deployed, no credentials committed.
   RPO for PostgreSQL is bounded by the daily cadence (~24h) until the
   schedule is tightened.
 
+#### Final safety fix (same day)
+
+Review found the drill's unfiltered `latest` could select a Caddy snapshot
+in the shared repository, Restic multi-`--tag` filters are OR-ed (retention
+was therefore broader than intended), and the drill never validated the
+source server's identity. Fixed: comma-separated AND tag filters everywhere
+(filtering is also re-checked in Python), tag-verified snapshot resolution
+(newest PostgreSQL snapshot by timestamp, explicit IDs tag-checked, no
+`latest` fallback), source identity validation before scratch creation,
+backup-env-file permission enforcement before sourcing, identity validation
+before `backup-init.sh`'s existing-repository no-op, and pg_restore error
+classification tightened to `pg_restore:`/`ERROR:`/`FATAL:` diagnostics
+(benign only when every diagnostic is the unrecognized-GUC class). Backup
+tests grew 16 → **28 passed** locally, incl. PostgreSQL-after-Caddy
+selection, explicit Caddy/other-env refusal, no-scratch-on-failed-selection,
+source-identity mismatch, and pg_restore compat/mixed/fatal stub cases.
+
 ---
 
 ```

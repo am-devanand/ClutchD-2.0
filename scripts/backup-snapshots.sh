@@ -10,7 +10,7 @@ load_backup_config
 validate_common_config
 acquire_backup_lock
 
-restic_cmd snapshots --json --tag app=clutchd --tag "env=$DEPLOYMENT_ENV" 2>/dev/null \
+restic_cmd snapshots --json --tag "app=clutchd,env=$DEPLOYMENT_ENV" 2>/dev/null \
     | python3 -c "
 import json, sys
 for snap in json.load(sys.stdin):

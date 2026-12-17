@@ -76,7 +76,7 @@ PY
 [ -n "$snapshot_id" ] || die 1 "restic backup reported no snapshot id; treat as failure and investigate"
 
 # Verify the snapshot is actually present and readable before declaring success.
-if ! restic_cmd snapshots --json --tag "env=$DEPLOYMENT_ENV" --tag "kind=postgres" 2>/dev/null \
+if ! restic_cmd snapshots --json --tag "env=$DEPLOYMENT_ENV,kind=postgres" 2>/dev/null \
         | python3 -c "import json,sys; ids={s.get('id') for s in json.load(sys.stdin)}; sys.exit(0 if '$snapshot_id' in ids else 1)"; then
     die 1 "snapshot $snapshot_id not found in repository after backup; investigate before relying on it"
 fi

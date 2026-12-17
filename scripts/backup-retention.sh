@@ -31,7 +31,7 @@ forget_args=(forget
     --keep-daily "$BACKUP_KEEP_DAILY"
     --keep-weekly "$BACKUP_KEEP_WEEKLY"
     --keep-monthly "$BACKUP_KEEP_MONTHLY"
-    --tag app=clutchd --tag "env=$DEPLOYMENT_ENV")
+    --tag "app=clutchd,env=$DEPLOYMENT_ENV")
 
 if [ "$apply" = "1" ]; then
     restic_cmd "${forget_args[@]}" --prune \
