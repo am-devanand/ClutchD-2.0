@@ -19,10 +19,21 @@ strings. Money always integer `*_paise`. Timestamps ISO-8601 UTC.
 - Mobile/API clients: `Authorization: Bearer <access token>`; no CSRF.
 - `POST /auth/refresh` rotates the refresh token. Replaying an already-rotated
   token revokes the whole session family.
+- Each session carries a server-side `mfa_verified` flag set only when its
+  login completed a TOTP challenge. Refresh rotation copies that flag
+  verbatim — it is never re-derived from `users.mfa_enabled` — and the access
+  token's `mfa` claim is honoured only when the session flag agrees.
+- `POST /auth/mfa/enable` enables MFA **and revokes every existing session
+  for the user, including the current one**, in the same transaction. The
+  caller must then log in again with password + TOTP; pre-enrolment access
+  tokens fail with `401 session_revoked` and pre-enrolment refresh tokens are
+  rejected. Clients must treat a successful enable as a logout.
 - `AuthDep` resolves the user from the bearer token or cookie; a missing/invalid
   session is `401` with `{"error": {"code": "unauthenticated"}}`.
-- Admin routes require the `admin` role **and** an `mfa: true` claim when
-  `ADMIN_MFA_REQUIRED=true`.
+- Admin routes require the `admin` role **and** verified MFA when
+  `ADMIN_MFA_REQUIRED=true`: `users.mfa_enabled` must be true *and* the
+  session must be MFA-verified (`auth.mfa` claim on an `mfa_verified`
+  session). The account flag alone never grants admin access.
 
 ### Authorization
 
@@ -108,7 +119,7 @@ returns `409 already_paid`.
 | POST | `/password/forgot` | none | always generic; stores hashed code; 5/min |
 | POST | `/password/reset` | none | code + new password; 204 |
 | POST | `/mfa/setup` | user | returns TOTP secret + `otpauth://` URI once |
-| POST | `/mfa/enable` | user | verifies a TOTP code and enables MFA; 204 |
+| POST | `/mfa/enable` | user | verifies a TOTP code, enables MFA, revokes all sessions for the user (incl. current); 204 — re-login with password + TOTP required |
 
 `TokenOut` returns user, roles, expiry and (for non-web clients) the access and
 refresh tokens. Web clients rely on cookies; tokens are never written to

@@ -111,7 +111,13 @@ async def authenticate(
     email: str,
     password: str,
     totp_code: str | None,
-) -> User:
+) -> tuple[User, bool]:
+    """Verify credentials; return ``(user, mfa_verified)``.
+
+    ``mfa_verified`` is True only when the account had MFA enabled **and** a
+    valid TOTP code was presented in this login. It is the sole input allowed
+    to mark a new session MFA-verified — never the account flag alone.
+    """
     user = await get_user_by_email(session, email)
     if user is None:
         verify_password(password, _DUMMY_HASH)
@@ -121,16 +127,18 @@ async def authenticate(
     if not verify_password(password, user.password_hash):
         raise ApiError("invalid_credentials", "Invalid email or password", status_code=401)
 
+    mfa_verified = False
     if user.mfa_enabled:
         if not totp_code:
             raise ApiError("mfa_required", "A TOTP code is required", status_code=401)
         secret = decrypt_secret(user.mfa_secret_encrypted or "")
         if not pyotp.TOTP(secret).verify(totp_code, valid_window=1):
             raise ApiError("mfa_invalid", "Invalid TOTP code", status_code=401)
+        mfa_verified = True
 
     user.last_login_at = utcnow()
     await session.flush()
-    return user
+    return user, mfa_verified
 
 
 async def issue_session(
@@ -139,16 +147,25 @@ async def issue_session(
     *,
     user_agent: str | None,
     ip_address: str | None,
+    mfa_verified: bool = False,
 ) -> tuple[str, str, str, int]:
-    """Create a login session. Returns (access_token, refresh_plain, csrf, ttl)."""
+    """Create a login session. Returns (access_token, refresh_plain, csrf, ttl).
+
+    ``mfa_verified`` must come from a completed TOTP check in ``authenticate``
+    for this login. It is stored on the session and copied into the access
+    token's ``mfa`` claim; it is never derived from ``user.mfa_enabled``, and
+    an account without MFA enabled can never be marked verified.
+    """
     from app.core.config import get_settings
 
     settings = get_settings()
+    verified = bool(mfa_verified and user.mfa_enabled)
     refresh_plain, refresh_hash = new_refresh_token()
     now = utcnow()
     auth_session = AuthSession(
         user_id=user.id,
         refresh_hash=refresh_hash,
+        mfa_verified=verified,
         user_agent=(user_agent or "")[:255] or None,
         ip_address=ip_address,
         created_at=now,
@@ -162,7 +179,7 @@ async def issue_session(
         user_id=user.id,
         session_id=auth_session.id,
         roles=role_names(user),
-        mfa=user.mfa_enabled,
+        mfa=verified,
         now=now,
     )
     csrf = secrets.token_urlsafe(32)
@@ -224,10 +241,15 @@ async def rotate_refresh(
     new_plain, new_hash = new_refresh_token()
     auth_session.revoked_at = now
     auth_session.revoked_reason = "rotated"
+    # Refresh preserves the session's stored MFA assurance verbatim. Deriving
+    # it from ``user.mfa_enabled`` here would silently upgrade a session that
+    # logged in before MFA enrolment (or before TOTP was completed).
+    verified = bool(auth_session.mfa_verified)
     replacement = AuthSession(
         user_id=user.id,
         family_id=auth_session.family_id,
         refresh_hash=new_hash,
+        mfa_verified=verified,
         user_agent=(user_agent or "")[:255] or None,
         ip_address=ip_address,
         created_at=now,
@@ -242,7 +264,7 @@ async def rotate_refresh(
         user_id=user.id,
         session_id=replacement.id,
         roles=role_names(user),
-        mfa=user.mfa_enabled,
+        mfa=verified,
         now=now,
     )
     csrf = secrets.token_urlsafe(32)
@@ -257,11 +279,13 @@ async def revoke_session(session: AsyncSession, session_id) -> None:
         await session.flush()
 
 
-async def revoke_all_sessions(session: AsyncSession, user_id) -> None:
+async def revoke_all_sessions(
+    session: AsyncSession, user_id, *, reason: str = "password_reset"
+) -> None:
     await session.execute(
         update(AuthSession)
         .where(AuthSession.user_id == user_id, AuthSession.revoked_at.is_(None))
-        .values(revoked_at=utcnow(), revoked_reason="password_reset")
+        .values(revoked_at=utcnow(), revoked_reason=reason)
     )
 
 
@@ -300,6 +324,12 @@ async def confirm_mfa_enrolment(
     if not pyotp.TOTP(secret).verify(code, valid_window=1):
         raise ApiError("mfa_invalid", "Invalid TOTP code", status_code=401)
     user.mfa_enabled = True
+    # Sessions created before enrolment never completed a TOTP challenge, so
+    # none of them may survive -- including the current one. Revoking in this
+    # same transaction makes enable+revoke atomic: the caller commits both or
+    # neither. The user must log in again with password + TOTP, which is the
+    # only path that creates an MFA-verified session.
+    await revoke_all_sessions(session, user.id, reason="mfa_enrolled")
     await session.flush()
 
 

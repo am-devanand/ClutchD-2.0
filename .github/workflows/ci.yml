@@ -282,13 +282,15 @@ jobs:
           tests/test_booking_offers_postgres_concurrency.py
           tests/test_finalize_invoice_postgres_concurrency.py
           tests/test_operations_postgres_concurrency.py
-      - name: Payment, booking, invoice and operations concurrency tests (must not skip)
+          tests/test_mfa_session_postgres.py
+      - name: Payment, booking, invoice, operations and MFA session concurrency tests (must not skip)
         run: >
           pytest -q -ra
           tests/test_payments_postgres_concurrency.py
           tests/test_booking_offers_postgres_concurrency.py
           tests/test_finalize_invoice_postgres_concurrency.py
           tests/test_operations_postgres_concurrency.py
+          tests/test_mfa_session_postgres.py
 
   web:
     name: Web (typecheck + unit + build)

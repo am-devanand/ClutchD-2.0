@@ -2027,6 +2027,61 @@ change beyond O-3's cleanup path; no schema, payment or auth change.
 
 ---
 
+## 2026-12-16 — Admin MFA session assurance
+
+Security fix from the PR #20 second audit. Previously admin assurance trusted
+`users.mfa_enabled` alone: access tokens minted `mfa=user.mfa_enabled` at
+login and at refresh, so a session created before MFA enrolment was silently
+upgraded by rotation, and enrolment left those sessions usable.
+
+### Changed
+
+- New per-session `auth_sessions.mfa_verified` (migration
+  `0009_auth_session_mfa_verified`, backfilled `false`). It is set only when
+  login completes a TOTP challenge (`authenticate()` now returns
+  `(user, mfa_verified)`, threaded into `issue_session(..., mfa_verified=...)`
+  and stored on the session + copied to the token claim).
+- `rotate_refresh()` copies the stored flag verbatim to the replacement
+  session and token; it never derives assurance from `user.mfa_enabled`.
+- `get_auth()` requires the signed `mfa` claim **and** the session flag to
+  agree (`AuthContext.mfa`), so legacy tokens minted from the account flag
+  alone cannot pass after migration.
+- `require_roles("admin")`, when MFA is mandatory, now requires both
+  `user.mfa_enabled` **and** `auth.mfa`. Development behaviour with MFA
+  deliberately disabled is unchanged; production still cannot load with
+  `ADMIN_MFA_REQUIRED=false`.
+- `confirm_mfa_enrolment()` enables MFA and revokes **all** of the user's
+  sessions (`revoked_reason="mfa_enrolled"`) in the same transaction —
+  including the current one. The user must log in again with password + TOTP.
+  Pre-enrolment access tokens get `401 session_revoked`; pre-enrolment refresh
+  tokens are rejected. Documented in `docs/V2-API-PLAN.md`.
+- Downgrade drops the column; re-upgrading backfills `false` again, so trust
+  is never silently restored.
+
+### Verified
+
+| Command | Result |
+| --- | --- |
+| `pytest -q tests/test_mfa_session_assurance.py tests/test_auth_api.py tests/test_admin_bootstrap.py tests/test_mfa_session_postgres.py` | **49 passed, 2 skipped** (PG locally skipped) |
+| `pytest -q` (full API) | **330 passed, 105 skipped** |
+| local `pgserver` enrolment check | uncommitted enrolment invisible to a second connection and rolled back cleanly; committed enrolment revoked the session (`mfa_enrolled`) and the old refresh token was rejected |
+| `alembic heads` + offline upgrade/downgrade SQL for 0009 | head `0009_auth_session_mfa_verified`; renders `ADD COLUMN mfa_verified BOOLEAN DEFAULT false NOT NULL` / `DROP COLUMN` |
+| domain / web tests | **32 pass / 210 pass, 11 skipped** |
+| `make typecheck` + production build | **pass** |
+| `ruff check` / `scripts/scan-secrets.sh` / `git diff --check` | **pass** |
+| PostgreSQL suites (migrations incl. legacy-row default test, MFA session transactions) | **run in CI**; no local PostGIS |
+
+### Open
+
+- Users with live pre-migration sessions are logged out of admin assurance
+  (not of the app): they keep working non-admin routes, but admin routes
+  require a fresh password + TOTP login. This is intentional.
+- The web client currently lets a user continue after `POST /auth/mfa/enable`
+  returns 204; its next authenticated call now returns `401`, which the API
+  client's existing handling surfaces as a re-login. No web change was needed.
+
+---
+
 ```
 ## YYYY-MM-DD — <milestone>
 

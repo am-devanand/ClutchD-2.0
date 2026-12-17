@@ -58,6 +58,11 @@ class AuthSession(UUIDPrimaryKey, Base):
     # All rotations of one login share a family so replay revokes the chain.
     family_id: Mapped[uuid.UUID] = mapped_column(Uuid, index=True, default=uuid.uuid4)
     refresh_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    # Server-side MFA assurance for THIS session, set only when the login
+    # completed a TOTP challenge. Refresh rotation copies it verbatim and
+    # never re-derives it from ``users.mfa_enabled``; legacy rows default to
+    # False so pre-existing sessions are never silently upgraded.
+    mfa_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     user_agent: Mapped[str | None] = mapped_column(String(255))
     ip_address: Mapped[str | None] = mapped_column(String(45))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
