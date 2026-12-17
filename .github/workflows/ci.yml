@@ -332,14 +332,14 @@ jobs:
         working-directory: .
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq shellcheck postgresql-client-16
+          sudo apt-get install -y -qq shellcheck postgresql-client
           mkdir -p "$RUNNER_TEMP/restic-bin"
           curl -fsSL -o "$RUNNER_TEMP/restic.bz2" \
             https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_linux_amd64.bz2
           bunzip2 -kf "$RUNNER_TEMP/restic.bz2"
           install -m 0755 "$RUNNER_TEMP/restic_0.20.0_linux_amd64" "$RUNNER_TEMP/restic-bin/restic"
           echo "RESTIC_BIN=$RUNNER_TEMP/restic-bin/restic" >> "$GITHUB_ENV"
-          echo "PG_BIN_DIR=/usr/lib/postgresql/16/bin" >> "$GITHUB_ENV"
+          echo "PG_BIN_DIR=$(dirname "$(command -v pg_dump)")" >> "$GITHUB_ENV"
           restic version
           pg_dump --version
       - name: ShellCheck backup scripts
