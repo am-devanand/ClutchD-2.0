@@ -340,7 +340,7 @@ jobs:
           install -m 0755 "$RUNNER_TEMP/restic" "$RUNNER_TEMP/restic-bin/restic"
           echo "RESTIC_BIN=$RUNNER_TEMP/restic-bin/restic" >> "$GITHUB_ENV"
           echo "PG_BIN_DIR=$(dirname "$(command -v pg_dump)")" >> "$GITHUB_ENV"
-          restic version
+          "$RUNNER_TEMP/restic-bin/restic" version
           pg_dump --version
       - name: ShellCheck backup scripts
         working-directory: .
