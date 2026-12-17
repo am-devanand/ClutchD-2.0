@@ -117,7 +117,12 @@ restore_cmd() {
     esac
 }
 
-if ! restore_cmd 2>/dev/null; then
+restore_err="$(mktemp "${TMPDIR:-/tmp}/clutchd-restore.XXXXXX.err")"
+trap 'cleanup_dump; rm -f "$restore_err"' EXIT
+if ! restore_cmd 2>"$restore_err"; then
+    # pg_restore errors do not contain credentials (PGPASSFILE is used), so
+    # surfacing the tail is safe and is what an operator needs to act on.
+    tail -n 10 "$restore_err" | while IFS= read -r line; do warn "pg_restore: $line"; done
     fail_retain "pg_restore into $target_db failed; scratch retained for investigation"
 fi
 info "pg_restore complete target=$target_db"
