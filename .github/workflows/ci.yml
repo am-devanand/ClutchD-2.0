@@ -337,7 +337,7 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/restic.bz2" \
             https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_linux_amd64.bz2
           bunzip2 -kf "$RUNNER_TEMP/restic.bz2"
-          install -m 0755 "$RUNNER_TEMP/restic_0.20.0_linux_amd64" "$RUNNER_TEMP/restic-bin/restic"
+          install -m 0755 "$RUNNER_TEMP/restic" "$RUNNER_TEMP/restic-bin/restic"
           echo "RESTIC_BIN=$RUNNER_TEMP/restic-bin/restic" >> "$GITHUB_ENV"
           echo "PG_BIN_DIR=$(dirname "$(command -v pg_dump)")" >> "$GITHUB_ENV"
           restic version
