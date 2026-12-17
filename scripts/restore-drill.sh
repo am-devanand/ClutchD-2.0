@@ -119,11 +119,24 @@ restore_cmd() {
 
 restore_err="$(mktemp "${TMPDIR:-/tmp}/clutchd-restore.XXXXXX.err")"
 trap 'cleanup_dump; rm -f "$restore_err"' EXIT
-if ! restore_cmd 2>"$restore_err"; then
+restore_rc=0
+restore_cmd 2>"$restore_err" || restore_rc=$?
+if [ "$restore_rc" -ne 0 ]; then
+    # A newer client against an older server can emit GUCs the server does
+    # not know (e.g. pg_dump 18 writes `SET transaction_timeout = 0;` for a
+    # PG16 server). Those errors are benign ONLY when they are the sole
+    # errors: the validation below (tables, revision, identity, PostGIS) is
+    # authoritative. Any other pg_restore error fails the drill.
     # pg_restore errors do not contain credentials (PGPASSFILE is used), so
     # surfacing the tail is safe and is what an operator needs to act on.
     tail -n 10 "$restore_err" | while IFS= read -r line; do warn "pg_restore: $line"; done
-    fail_retain "pg_restore into $target_db failed; scratch retained for investigation"
+    real_errors="$(grep -i 'error' "$restore_err" \
+        | grep -v -E 'unrecognized configuration parameter|errors ignored on restore' \
+        | wc -l)"
+    if [ "$real_errors" -gt 0 ]; then
+        fail_retain "pg_restore into $target_db failed with $real_errors error(s); scratch retained for investigation"
+    fi
+    warn "pg_restore reported only unrecognized-configuration-parameter errors (client newer than server); continuing to validation"
 fi
 info "pg_restore complete target=$target_db"
 

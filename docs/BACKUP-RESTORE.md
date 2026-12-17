@@ -191,7 +191,10 @@ The drill refuses a `--target-db` equal to the application database,
 validates essential tables (`users`, `bookings`, `audit_logs`,
 `alembic_version`, `deployment_identity` by default), the migration
 revision, the restored deployment identity against `--environment`, and the
-PostGIS extension. On validation failure the scratch database is **retained
+PostGIS extension. A `pg_restore` that fails *only* with
+unrecognized-configuration-parameter errors (a newer client dumping GUCs an
+older server rejects, e.g. `transaction_timeout`) is tolerated because the
+validation is authoritative; any other restore error fails the drill. On validation failure the scratch database is **retained
 and named** in the output for investigation — never silently deleted.
 `--cleanup-scratch` (explicit, post-validation only) drops only that
 drill-named scratch.
