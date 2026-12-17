@@ -169,7 +169,7 @@ acquire_backup_lock() {
     if ! flock -n 9; then
         die 75 "another backup operation holds the lock ($lock_file); refusing to run concurrently"
     fi
-    BACKUP_LOCK_FILE_HELD="$lock_file"
+    export BACKUP_LOCK_FILE_HELD="$lock_file"
     info "backup lock acquired file=$lock_file"
 }
 
