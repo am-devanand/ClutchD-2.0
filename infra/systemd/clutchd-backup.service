@@ -1,0 +1,31 @@
+[Unit]
+Description=ClutchD encrypted backup (PostgreSQL + Caddy state to Restic)
+Documentation=file:///srv/clutchd/docs/BACKUP-RESTORE.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=clutchd
+Group=clutchd
+WorkingDirectory=/srv/clutchd
+EnvironmentFile=/etc/clutchd/backup.env
+Environment=BACKUP_ENV_FILE=/etc/clutchd/backup.env
+Environment=CLUTCHD_ENV_FILE=/etc/clutchd/clutchd.env
+# One backup at a time on this host; the scripts also flock, this is a
+# second line of defence against overlapping timer ticks.
+ExecStartPre=/usr/bin/flock -n /var/lock/clutchd-backup.lock true
+ExecStart=/srv/clutchd/scripts/backup-postgres.sh
+ExecStart=/srv/clutchd/scripts/backup-caddy.sh
+
+# Hardening: scripts only need the repo, the lock file and the network.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lock/clutchd-backup.lock

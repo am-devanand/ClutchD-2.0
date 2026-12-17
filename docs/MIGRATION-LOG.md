@@ -2082,6 +2082,69 @@ upgraded by rotation, and enrolment left those sessions usable.
 
 ---
 
+## 2026-12-17 — Encrypted backups and restore automation
+
+Production-quality host-side backup tooling: PostgreSQL custom-format dumps
+streamed (never written unencrypted to disk) into client-side-encrypted
+Restic snapshots on a generic S3-compatible backend, Caddy state archiving,
+retention/verification, a safe restore drill, and systemd scheduling assets.
+No bucket/server provisioned, nothing deployed, no credentials committed.
+
+### Changed
+
+- `scripts/backup-lib.sh`: shared config/validation — env files (backup +
+  deployment), password-file permission check (0600, no group/other bits,
+  contents never printed), S3 credential presence checks, repository
+  deployment-guard, `flock` host lock, deployment-identity validation
+  against the database row, compose/direct DB access modes.
+- `scripts/backup-postgres.sh`: `pg_dump -Fc` streamed into
+  `restic backup --stdin` with `app/env/kind/stamp` tags; fails on any
+  dump/upload error and verifies the snapshot landed.
+- `scripts/backup-caddy.sh`: tar stream of Caddy `/data` + `/config` into
+  the same repository.
+- `scripts/backup-init.sh`, `backup-snapshots.sh`, `backup-verify.sh`
+  (`restic check`, optional `--read-data` full mode), `backup-retention.sh`
+  (14 daily / 8 weekly / 12 monthly defaults; **dry-run preview by default**,
+  `--apply` for `forget --prune`, scoped to this deployment's tags),
+  `backup-status.sh` (latest per kind + staleness gate).
+- `scripts/restore-drill.sh`: restores a chosen/`latest` snapshot into a
+  uniquely named scratch database, validates essential tables, migration
+  revision, restored deployment identity and PostGIS, and reports. It
+  refuses the application database as a target, never drops anything except
+  its own pattern-matched scratch after a passed validation with explicit
+  `--cleanup-scratch`, and retains + names failed scratches for inspection.
+- `infra/systemd/clutchd-backup{,-retention,-verify}.{service,timer}`:
+  hardened oneshot units + daily/weekly timers. **Not installed or enabled**
+  by anything in this repo.
+- `.env.backup.example` (placeholders only) and `docs/BACKUP-RESTORE.md`
+  (dependencies, init, generic S3 config, permissions, schedules, retention,
+  restore, interrupted/corrupted recovery, RPO/RTO assumptions). Explicitly
+  does not claim any remote storage is configured.
+- Tests: `apps/api/tests/test_backup_restore.py` (local encrypted repo,
+  identity gating, lock, interrupted backup, corruption detection, retention
+  preview/apply, restore drill incl. retain-on-failure and source-target
+  refusal, Caddy archive) and a `backup-restore` CI job (PostgreSQL 16 +
+  PostGIS service, pinned Restic, ShellCheck, `REQUIRE_BACKUP_TOOLS=1`).
+
+### Verified
+
+| Command | Result |
+| --- | --- |
+| `pytest -q tests/test_backup_restore.py` (local pgserver + local Restic repo, synthetic data) | **16 passed** |
+| ShellCheck on `scripts/*.sh` | **pass** (no findings) |
+| `ruff check` / secret scan / `git diff --check` | **pass** |
+| CI `backup-restore` job (PostGIS restore drill) | **see PR body** |
+
+### Open
+
+- A real S3-compatible bucket, credentials, host installation of Restic, and
+  systemd enablement remain deployment-host tasks; none is provisioned here.
+- Redis state is intentionally not backed up (operational cache only), so
+  RPO for PostgreSQL is bounded by the daily cadence (~24h) until the
+  schedule is tightened.
+
+---
+
 ```
 ## YYYY-MM-DD — <milestone>
 

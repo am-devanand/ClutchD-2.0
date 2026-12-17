@@ -1,0 +1,27 @@
+[Unit]
+Description=ClutchD backup retention and pruning (Restic forget --prune)
+Documentation=file:///srv/clutchd/docs/BACKUP-RESTORE.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=clutchd
+Group=clutchd
+WorkingDirectory=/srv/clutchd
+EnvironmentFile=/etc/clutchd/backup.env
+Environment=BACKUP_ENV_FILE=/etc/clutchd/backup.env
+Environment=CLUTCHD_ENV_FILE=/etc/clutchd/clutchd.env
+ExecStartPre=/usr/bin/flock -n /var/lock/clutchd-backup.lock true
+ExecStart=/srv/clutchd/scripts/backup-retention.sh --apply
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lock/clutchd-backup.lock

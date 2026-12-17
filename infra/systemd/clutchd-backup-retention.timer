@@ -1,0 +1,13 @@
+[Unit]
+Description=Prune ClutchD backup retention weekly
+Requires=clutchd-backup-retention.service
+
+[Timer]
+# Weekly, after the daily backup window; Persistent catches up after downtime.
+OnCalendar=Sun *-*-* 04:15:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=clutchd-backup-retention.service
+
+[Install]
+WantedBy=timers.target

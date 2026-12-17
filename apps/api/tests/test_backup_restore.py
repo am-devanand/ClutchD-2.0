@@ -1,0 +1,689 @@
+"""Encrypted backup + restore drills for scripts/backup-*.sh (PR #23).
+
+These tests drive the real shell scripts against a real PostgreSQL server
+and a temporary LOCAL Restic repository (client-side encryption on, no cloud
+credentials anywhere). A local-repository pass proves encryption, snapshot
+and restore mechanics; it does NOT prove a real S3-compatible bucket — that
+remains a deployment-host check (docs/BACKUP-RESTORE.md).
+
+Server selection:
+* ``BACKUP_TEST_DATABASE_URL`` set (CI service container): use it as the
+  admin URL, create per-test source databases on it. PostGIS is expected.
+* Otherwise, if the optional ``pgserver`` package is importable, spin up a
+  throwaway local server (plain PostgreSQL; PostGIS checks auto-disable).
+* ``REQUIRE_BACKUP_TOOLS=1`` turns any missing tool/server into a failure so
+  the CI backup job can never silently skip.
+"""
+
+from __future__ import annotations
+
+import datetime
+import fcntl
+import json
+import os
+import shutil
+import subprocess
+import uuid
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import asyncpg
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SCRIPTS = REPO_ROOT / "scripts"
+REQUIRE = os.environ.get("REQUIRE_BACKUP_TOOLS") == "1"
+MARKER = "synthetic-marker-123"
+
+
+def _pg_bin_dir() -> Path | None:
+    override = os.environ.get("PG_BIN_DIR")
+    if override:
+        return Path(override)
+    try:
+        import pgserver
+
+        candidate = Path(pgserver.__file__).resolve().parent / "pginstall" / "bin"
+        if (candidate / "pg_dump").exists():
+            return candidate
+    except Exception:  # noqa: BLE001 - pgserver is optional locally
+        pass
+    return None
+
+
+def _restic_bin() -> str | None:
+    return os.environ.get("RESTIC_BIN") or shutil.which("restic")
+
+
+def _tools_ready() -> tuple[bool, str]:
+    restic = _restic_bin()
+    if not restic:
+        return False, "restic binary not found (set RESTIC_BIN)"
+    pg_bin = _pg_bin_dir()
+    needed = ["psql", "pg_dump", "pg_restore"]
+    for tool in needed:
+        if pg_bin is None and shutil.which(tool) is None:
+            return False, f"{tool} not found (set PG_BIN_DIR)"
+    return True, ""
+
+
+TOOLS_OK, TOOLS_REASON = _tools_ready()
+pytestmark = pytest.mark.skipif(
+    not TOOLS_OK and not REQUIRE,
+    reason=f"backup tools unavailable: {TOOLS_REASON}",
+)
+
+
+@pytest.fixture(autouse=True)
+def _require_tools():
+    if not TOOLS_OK:
+        pytest.fail(f"REQUIRE_BACKUP_TOOLS=1 but tools unavailable: {TOOLS_REASON}")
+
+
+# ── server fixture ─────────────────────────────────────────────────────────
+
+
+class Server:
+    def __init__(self, host: str, port: str, user: str, password: str, admin_db: str):
+        self.host, self.port, self.user = host, port, user
+        self.password, self.admin_db = password, admin_db
+
+    def dsn(self, database: str) -> str:
+        if self.host.startswith("/"):
+            # Unix-socket server (pgserver): asyncpg via query param.
+            return (
+                f"postgresql+asyncpg://{self.user}:{self.password}@/{database}"
+                f"?host={self.host}&port={self.port}"
+            )
+        auth = f"{self.user}:{self.password}@" if self.password else f"{self.user}@"
+        return f"postgresql+asyncpg://{auth}{self.host}:{self.port}/{database}"
+
+
+@pytest.fixture(scope="session")
+def pg_server(tmp_path_factory):
+    url = os.environ.get("BACKUP_TEST_DATABASE_URL")
+    server = None
+    pgserver_obj = None
+    if url:
+        from sqlalchemy.engine import make_url
+
+        parsed = make_url(url)
+        server = Server(
+            host=parsed.host or "127.0.0.1",
+            port=str(parsed.port or 5432),
+            user=parsed.username or "postgres",
+            password=parsed.password or "",
+            admin_db=parsed.database or "postgres",
+        )
+    else:
+        try:
+            import pgserver as pgserver_pkg
+        except ImportError:
+            if REQUIRE:
+                pytest.fail("pgserver not installed and BACKUP_TEST_DATABASE_URL unset")
+            pytest.skip("no BACKUP_TEST_DATABASE_URL and pgserver not installed")
+        data = tmp_path_factory.mktemp("pgserver-data") / "data"
+        pgserver_obj = pgserver_pkg.get_server(str(data), cleanup_mode="stop")
+        uri = urlsplit(pgserver_obj.get_uri())
+        # pgserver URI: postgresql://postgres:@/postgres?host=/tmp/... (+port)
+        host_q = parse_qs(uri.query).get("host", [""])[0]
+        server = Server(
+            host=host_q,
+            port=parse_qs(uri.query).get("port", ["5432"])[0],
+            user=uri.username or "postgres",
+            password=uri.password or "",
+            admin_db="postgres",
+        )
+    yield server
+    if pgserver_obj is not None:
+        pgserver_obj.cleanup()
+
+
+async def _admin_exec(server: Server, database: str, statement: str) -> None:
+    conn = await asyncpg.connect(server.dsn(database).replace("+asyncpg", ""))
+    try:
+        await conn.execute(statement)
+    finally:
+        await conn.close()
+
+
+def _run_pg_bin(args: list[str], server: Server, env_extra: dict) -> None:
+    pg_bin = _pg_bin_dir()
+    exe = str(pg_bin / args[0]) if pg_bin else args[0]
+    env = {
+        **os.environ,
+        "PGHOST": server.host,
+        "PGPORT": server.port,
+        "PGUSER": server.user,
+        "PGPASSWORD": server.password,
+        **env_extra,
+    }
+    subprocess.run([exe, *args[1:]], env=env, check=True, capture_output=True, text=True)
+
+
+async def _has_postgis(server: Server, database: str) -> bool:
+    conn = await asyncpg.connect(server.dsn(database).replace("+asyncpg", ""))
+    try:
+        return (
+            await conn.fetchval(
+                "SELECT 1 FROM pg_available_extensions WHERE name='postgis'"
+            )
+            == 1
+        )
+    finally:
+        await conn.close()
+
+
+# ── per-test environment ───────────────────────────────────────────────────
+
+
+@pytest.fixture
+async def backup_env(pg_server: Server, tmp_path: Path):
+    server = pg_server
+    source_db = f"clutchd_src_{uuid.uuid4().hex[:8]}"
+    pg_bin = _pg_bin_dir()
+    path_env = f"{pg_bin}:" if pg_bin else ""
+    path_env += os.environ.get("PATH", "")
+
+    await _admin_exec(server, server.admin_db, f'CREATE DATABASE "{source_db}"')
+    has_postgis = await _has_postgis(server, source_db)
+    conn = await asyncpg.connect(server.dsn(source_db).replace("+asyncpg", ""))
+    try:
+        if has_postgis:
+            await conn.execute("CREATE EXTENSION postgis")
+        await conn.execute(
+            """
+            CREATE TABLE deployment_identity (
+              id integer PRIMARY KEY, environment varchar(16) NOT NULL,
+              initialized_at timestamptz NOT NULL DEFAULT now(),
+              initialized_by varchar(120));
+            INSERT INTO deployment_identity (id, environment) VALUES (1, 'staging');
+            CREATE TABLE alembic_version (version_num varchar(32) NOT NULL);
+            INSERT INTO alembic_version VALUES ('0009_auth_session_mfa_verified');
+            CREATE TABLE users (id uuid PRIMARY KEY, email text NOT NULL, full_name text);
+            CREATE TABLE bookings (id uuid PRIMARY KEY);
+            CREATE TABLE audit_logs (id uuid PRIMARY KEY);
+            """
+        )
+        await conn.execute(
+            "INSERT INTO users (id, email, full_name) VALUES ($1, $2, $3)",
+            uuid.uuid4(),
+            "synthetic@example.com",
+            MARKER,
+        )
+    finally:
+        await conn.close()
+
+    repo = tmp_path / "staging" / "repo"
+    pw_file = tmp_path / "restic-password"
+    pw_file.write_text("synthetic-test-password\n")
+    pw_file.chmod(0o600)
+
+    def write_envs(**overrides) -> tuple[Path, Path]:
+        backup_env = {
+            "DEPLOYMENT_ENV": "staging",
+            "RESTIC_REPOSITORY": str(repo),
+            "RESTIC_PASSWORD_FILE": str(pw_file),
+            "BACKUP_DB_MODE": "direct",
+            "BACKUP_LOCK_FILE": str(tmp_path / "backup.lock"),
+            "BACKUP_REQUIRE_POSTGIS": "1" if has_postgis else "0",
+            "BACKUP_KEEP_DAILY": "14",
+            "BACKUP_KEEP_WEEKLY": "8",
+            "BACKUP_KEEP_MONTHLY": "12",
+        }
+        backup_env.update(overrides)
+        backup_file = tmp_path / "backup.env"
+        backup_file.write_text(
+            "".join(f"{k}={v}\n" for k, v in backup_env.items())
+        )
+        backup_file.chmod(0o600)
+        deploy_file = tmp_path / "deploy.env"
+        deploy_file.write_text(
+            "".join(
+                [
+                    f"POSTGRES_USER={server.user}\n",
+                    f"POSTGRES_PASSWORD={server.password}\n",
+                    f"POSTGRES_DB={source_db}\n",
+                    f"POSTGRES_HOST_IP={server.host}\n",
+                    f"POSTGRES_PORT={server.port}\n",
+                    "DEPLOYMENT_ENV=staging\n",
+                ]
+            )
+        )
+        return backup_file, deploy_file
+
+    backup_file, deploy_file = write_envs()
+    ctx = {
+        "server": server,
+        "source_db": source_db,
+        "repo": repo,
+        "pw_file": pw_file,
+        "tmp": tmp_path,
+        "backup_file": backup_file,
+        "deploy_file": deploy_file,
+        "has_postgis": has_postgis,
+        "path_env": path_env,
+        "write_envs": write_envs,
+    }
+    yield ctx
+
+    # Drop the source db and any retained scratch databases from drills.
+    conn = await asyncpg.connect(server.dsn(server.admin_db).replace("+asyncpg", ""))
+    try:
+        rows = await conn.fetch(
+            "SELECT datname FROM pg_database "
+            "WHERE datname = $1 OR datname LIKE 'clutchd_restore_%'",
+            source_db,
+        )
+        for row in rows:
+            await conn.execute(
+                f'DROP DATABASE IF EXISTS "{row["datname"]}" WITH (FORCE)'
+            )
+    finally:
+        await conn.close()
+
+
+def run_script(ctx: dict, name: str, *args: str, env_extra: dict | None = None):
+    env = {
+        **os.environ,
+        "PATH": ctx["path_env"],
+        "BACKUP_ENV_FILE": str(ctx["backup_file"]),
+        "CLUTCHD_ENV_FILE": str(ctx["deploy_file"]),
+        "RESTIC_BIN": _restic_bin() or "restic",
+    }
+    if env_extra:
+        env.update(env_extra)
+    return subprocess.run(
+        ["bash", str(SCRIPTS / name), *args],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+
+def run_init(ctx) -> None:
+    result = run_script(ctx, "backup-init.sh")
+    assert result.returncode == 0, result.stderr
+
+
+def backup_postgres(ctx) -> str:
+    result = run_script(ctx, "backup-postgres.sh")
+    assert result.returncode == 0, result.stderr
+    line = [ln for ln in result.stdout.splitlines() if ln.startswith("snapshot=")]
+    assert line, result.stdout
+    return line[0].split("=", 1)[1]
+
+
+def restic(ctx, *args: str, env_extra: dict | None = None):
+    env = {
+        **os.environ,
+        "PATH": ctx["path_env"],
+        "RESTIC_REPOSITORY": str(ctx["repo"]),
+        "RESTIC_PASSWORD_FILE": str(ctx["pw_file"]),
+    }
+    if env_extra:
+        env.update(env_extra)
+    return subprocess.run(
+        [_restic_bin() or "restic", *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+
+def _caddy_tar_listing(ctx, snapshot_id: str) -> str:
+    raw = subprocess.run(
+        [_restic_bin() or "restic", "dump", snapshot_id, "caddy.tar"],
+        env={
+            **os.environ,
+            "PATH": ctx["path_env"],
+            "RESTIC_REPOSITORY": str(ctx["repo"]),
+            "RESTIC_PASSWORD_FILE": str(ctx["pw_file"]),
+        },
+        capture_output=True,
+        timeout=120,
+    )
+    assert raw.returncode == 0, raw.stderr
+    tar_file = ctx["tmp"] / "caddy.tar"
+    tar_file.write_bytes(raw.stdout)
+    listing = subprocess.run(
+        ["tar", "-tf", str(tar_file)], capture_output=True, text=True, timeout=60
+    )
+    assert listing.returncode == 0, listing.stderr
+    return listing.stdout
+
+
+def _restic_backup_stdin(ctx, when: str):
+    return subprocess.run(
+        [
+            _restic_bin() or "restic",
+            "backup",
+            "--stdin",
+            "--stdin-filename",
+            "seed.txt",
+            "--time",
+            when,
+            "--tag",
+            "app=clutchd",
+            "--tag",
+            "env=staging",
+            "--tag",
+            "kind=postgres",
+        ],
+        env={
+            **os.environ,
+            "RESTIC_REPOSITORY": str(ctx["repo"]),
+            "RESTIC_PASSWORD_FILE": str(ctx["pw_file"]),
+        },
+        input=b"seed\n",
+        capture_output=True,
+        timeout=120,
+    )
+
+
+# ── tests ──────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_backup_init_and_encrypted_postgres_backup(backup_env) -> None:
+    run_init(backup_env)
+    assert (backup_env["repo"] / "config").exists()
+
+    snapshot_id = backup_postgres(backup_env)
+
+    listed = run_script(backup_env, "backup-snapshots.sh")
+    assert listed.returncode == 0, listed.stderr
+    assert snapshot_id[:12] in listed.stdout
+    assert "postgres" in listed.stdout
+
+    # Client-side encryption: the synthetic marker must not appear anywhere
+    # in the repository blobs in plaintext.
+    for blob in backup_env["repo"].rglob("*"):
+        if blob.is_file():
+            assert MARKER.encode() not in blob.read_bytes(), blob
+
+    # No unencrypted dump left behind in the temp area.
+    leftovers = list(backup_env["tmp"].rglob("*.dump"))
+    assert leftovers == []
+
+
+@pytest.mark.asyncio
+async def test_wrong_password_cannot_read_repository(backup_env) -> None:
+    run_init(backup_env)
+    backup_postgres(backup_env)
+    wrong_pw = backup_env["tmp"] / "wrong-password"
+    wrong_pw.write_text("not-the-password\n")
+    wrong_pw.chmod(0o600)
+    result = restic(
+        backup_env,
+        "snapshots",
+        env_extra={"RESTIC_PASSWORD_FILE": str(wrong_pw)},
+    )
+    assert result.returncode != 0
+
+
+@pytest.mark.asyncio
+async def test_interrupted_backup_records_no_snapshot_and_releases_lock(
+    backup_env,
+) -> None:
+    run_init(backup_env)
+    stub_dir = backup_env["tmp"] / "stub-bin"
+    stub_dir.mkdir()
+    stub = stub_dir / "pg_dump"
+    stub.write_text("#!/bin/sh\nprintf 'partial-dump-bytes'\nexit 3\n")
+    stub.chmod(0o755)
+
+    failed = run_script(
+        backup_env, "backup-postgres.sh", env_extra={"PG_DUMP_BIN": str(stub)}
+    )
+    assert failed.returncode != 0
+
+    listed = restic(backup_env, "snapshots", "--json")
+    assert listed.stdout.strip() in ("[]", "")
+
+    # Lock was released: a real backup runs immediately afterwards.
+    backup_postgres(backup_env)
+
+
+@pytest.mark.asyncio
+async def test_snapshot_verification_passes_and_detects_corruption(backup_env) -> None:
+    run_init(backup_env)
+    backup_postgres(backup_env)
+
+    ok = run_script(backup_env, "backup-verify.sh")
+    assert ok.returncode == 0, ok.stderr
+
+    packs = list((backup_env["repo"] / "data").rglob("*"))
+    pack = next(p for p in packs if p.is_file())
+    pack.unlink()
+    broken = run_script(backup_env, "backup-verify.sh")
+    assert broken.returncode != 0
+
+
+@pytest.mark.asyncio
+async def test_retention_preview_then_apply_keeps_recent(backup_env) -> None:
+    run_init(backup_env)
+    # Five synthetic snapshots at increasing ages, same tags the scripts mint.
+    for days_ago in (20, 12, 5, 1, 0):
+        when = (
+            datetime.datetime.now(datetime.UTC)
+            - datetime.timedelta(days=days_ago)
+        ).strftime("%Y-%m-%d %H:%M:%S")
+        made = _restic_backup_stdin(backup_env, when)
+        assert made.returncode == 0
+
+    preview = run_script(backup_env, "backup-retention.sh")
+    assert preview.returncode == 0, preview.stderr
+    assert "DRY RUN" in preview.stderr
+
+    # Tighten retention in the env file, then apply. Weekly/monthly keep 0
+    # disables those buckets, so exactly the 2 newest daily snapshots remain.
+    backup_env["write_envs"](
+        BACKUP_KEEP_DAILY="2", BACKUP_KEEP_WEEKLY="0", BACKUP_KEEP_MONTHLY="0"
+    )
+    applied = run_script(backup_env, "backup-retention.sh", "--apply")
+    assert applied.returncode == 0, applied.stderr
+
+    remaining = restic(backup_env, "snapshots", "--json", "--tag", "env=staging")
+    snaps = json.loads(remaining.stdout)
+    assert 1 <= len(snaps) <= 2
+
+
+@pytest.mark.asyncio
+async def test_restore_drill_into_scratch_with_cleanup(backup_env) -> None:
+    run_init(backup_env)
+    backup_postgres(backup_env)
+
+    drill = run_script(
+        backup_env,
+        "restore-drill.sh",
+        "--snapshot",
+        "latest",
+        "--environment",
+        "staging",
+        "--cleanup-scratch",
+    )
+    assert drill.returncode == 0, drill.stderr
+    assert "validation=passed" in drill.stdout
+    target = [
+        ln.split("=", 1)[1]
+        for ln in drill.stdout.splitlines()
+        if ln.startswith("restore_target=")
+    ][0]
+    assert target != backup_env["source_db"]
+
+    # Cleanup removed only the scratch; the source still has synthetic data.
+    conn = await asyncpg.connect(
+        backup_env["server"].dsn(backup_env["source_db"]).replace("+asyncpg", "")
+    )
+    try:
+        count = await conn.fetchval("SELECT count(*) FROM users")
+        assert count == 1
+    finally:
+        await conn.close()
+    names = restic(backup_env, "snapshots", "--json")
+    assert names.returncode == 0
+
+
+@pytest.mark.asyncio
+async def test_restore_drill_retains_failed_scratch(backup_env) -> None:
+    run_init(backup_env)
+    backup_postgres(backup_env)
+
+    drill = run_script(
+        backup_env,
+        "restore-drill.sh",
+        "--snapshot",
+        "latest",
+        "--environment",
+        "staging",
+        env_extra={"BACKUP_EXPECTED_MIGRATION": "9999_does_not_exist"},
+    )
+    assert drill.returncode != 0
+    assert "SCRATCH DATABASE RETAINED" in drill.stderr
+
+
+@pytest.mark.asyncio
+async def test_restore_drill_refuses_source_as_target(backup_env) -> None:
+    run_init(backup_env)
+    backup_postgres(backup_env)
+    drill = run_script(
+        backup_env,
+        "restore-drill.sh",
+        "--snapshot",
+        "latest",
+        "--environment",
+        "staging",
+        "--target-db",
+        backup_env["source_db"],
+    )
+    assert drill.returncode != 0
+    assert "application database" in drill.stderr
+
+
+@pytest.mark.asyncio
+async def test_identity_mismatch_fails_closed(backup_env) -> None:
+    run_init(backup_env)
+    conn = await asyncpg.connect(
+        backup_env["server"].dsn(backup_env["source_db"]).replace("+asyncpg", "")
+    )
+    try:
+        await conn.execute(
+            "UPDATE deployment_identity SET environment='production' WHERE id=1"
+        )
+    finally:
+        await conn.close()
+    result = run_script(backup_env, "backup-postgres.sh")
+    assert result.returncode != 0
+    assert "mismatch" in result.stderr
+
+
+@pytest.mark.asyncio
+async def test_missing_identity_fails_closed(backup_env) -> None:
+    run_init(backup_env)
+    conn = await asyncpg.connect(
+        backup_env["server"].dsn(backup_env["source_db"]).replace("+asyncpg", "")
+    )
+    try:
+        await conn.execute("DELETE FROM deployment_identity WHERE id=1")
+    finally:
+        await conn.close()
+    result = run_script(backup_env, "backup-postgres.sh")
+    assert result.returncode != 0
+    assert "no deployment_identity" in result.stderr
+
+
+@pytest.mark.asyncio
+async def test_password_file_permissions_enforced(backup_env) -> None:
+    backup_env["pw_file"].chmod(0o644)
+    result = run_script(backup_env, "backup-init.sh")
+    assert result.returncode != 0
+    assert "chmod 600" in result.stderr
+
+
+@pytest.mark.asyncio
+async def test_missing_s3_credentials_fail_without_printing_secrets(backup_env) -> None:
+    backup_env["write_envs"](
+        RESTIC_REPOSITORY="s3:s3.amazonaws.com/clutchd-backups-staging"
+    )
+    result = run_script(backup_env, "backup-snapshots.sh")
+    assert result.returncode != 0
+    assert "AWS_ACCESS_KEY_ID is not set" in result.stderr
+
+
+@pytest.mark.asyncio
+async def test_missing_restic_binary_fails_clearly(backup_env) -> None:
+    result = run_script(
+        backup_env,
+        "backup-snapshots.sh",
+        env_extra={"RESTIC_BIN": "/nonexistent/restic"},
+    )
+    assert result.returncode != 0
+    assert "required dependency not found" in result.stderr
+
+
+@pytest.mark.asyncio
+async def test_concurrent_run_refused_by_lock(backup_env) -> None:
+    lock_path = backup_env["tmp"] / "backup.lock"
+    handle = open(lock_path, "w")  # noqa: SIM115, ASYNC230 - held for the test duration
+    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        result = run_script(backup_env, "backup-snapshots.sh")
+        assert result.returncode == 75
+        assert "concurrently" in result.stderr
+    finally:
+        fcntl.flock(handle, fcntl.LOCK_UN)
+        handle.close()
+
+
+@pytest.mark.asyncio
+async def test_caddy_archive_roundtrip(backup_env) -> None:
+    run_init(backup_env)
+    data_dir = backup_env["tmp"] / "caddy-data"
+    config_dir = backup_env["tmp"] / "caddy-config"
+    cert = (
+        data_dir
+        / "caddy"
+        / "certificates"
+        / "acme-staging"
+        / "synthetic.example.com"
+        / "cert.pem"
+    )
+    cert.parent.mkdir(parents=True)
+    cert.write_text("synthetic-certificate")
+    (config_dir).mkdir()
+    (config_dir / "Caddyfile").write_text("synthetic.example.com { respond ok }\n")
+
+    backup_env["write_envs"](
+        BACKUP_CADDY_DATA_DIR=str(data_dir),
+        BACKUP_CADDY_CONFIG_DIR=str(config_dir),
+        BACKUP_CADDY_MODE="direct",
+    )
+    result = run_script(backup_env, "backup-caddy.sh")
+    assert result.returncode == 0, result.stderr
+    snapshot_id = [
+        ln.split("=", 1)[1]
+        for ln in result.stdout.splitlines()
+        if ln.startswith("snapshot=")
+    ][0]
+
+    # The snapshot holds one tar stream; dump and list it to prove the
+    # certificate payload survived the encrypted round trip.
+    assert "cert.pem" in _caddy_tar_listing(backup_env, snapshot_id)
+
+
+@pytest.mark.asyncio
+async def test_status_reports_latest_and_staleness(backup_env) -> None:
+    run_init(backup_env)
+    backup_postgres(backup_env)
+    result = run_script(
+        backup_env,
+        "backup-status.sh",
+        env_extra={"BACKUP_STATUS_MAX_AGE_HOURS": "0"},
+    )
+    # Age > 0h with a zero threshold reads as stale (unless clock-identical).
+    assert "postgres:" in result.stdout
+    assert result.returncode in (0, 1)

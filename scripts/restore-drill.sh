@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# Restore drill: restore a Restic PostgreSQL snapshot into a uniquely named
+# scratch database on the SAME server, validate it, and report. The
+# application database is never overwritten or dropped.
+#
+# Safety rules enforced here:
+#   * the target name must differ from the application database (a supplied
+#     --target-db equal to it is refused before anything runs);
+#   * destructive commands only ever name the generated scratch database,
+#     and only a scratch that matches this drill's naming pattern;
+#   * a scratch left by a failed validation is NEVER deleted silently — its
+#     name is reported for investigation (the decrypted dump file itself is
+#     always removed on exit; only the scratch DATABASE is retained);
+#   * cleanup happens only with an explicit --cleanup-scratch after a
+#     successful validation.
+set -euo pipefail
+# shellcheck disable=SC1091
+. "$(dirname "${BASH_SOURCE[0]}")/backup-lib.sh"
+
+snapshot="latest"
+expected_env=""
+target_db=""
+cleanup_scratch=0
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --snapshot) snapshot="${2:?--snapshot needs a value}"; shift 2 ;;
+        --environment) expected_env="${2:?--environment needs a value}"; shift 2 ;;
+        --target-db) target_db="${2:?--target-db needs a value}"; shift 2 ;;
+        --cleanup-scratch) cleanup_scratch=1; shift ;;
+        -h|--help)
+            printf 'usage: %s [--snapshot ID|latest] --environment staging|production [--target-db NAME] [--cleanup-scratch]\n' "$0"
+            exit 0 ;;
+        *) die 1 "unknown argument: $1" ;;
+    esac
+done
+
+load_backup_config
+validate_common_config
+acquire_backup_lock
+
+# The drill validates the RESTORED identity against --environment, so the
+# expected env is explicit rather than inherited from the source process.
+case "$expected_env" in
+    staging|production) ;;
+    *) die 1 "--environment staging|production is required and must match the snapshot identity" ;;
+esac
+# DEPLOYMENT_ENV in the loaded config must agree with the requested drill:
+# restoring a production snapshot on a staging-configured host is refused.
+if [ "$expected_env" != "$DEPLOYMENT_ENV" ]; then
+    die 1 "drill environment '$expected_env' does not match configured DEPLOYMENT_ENV '$DEPLOYMENT_ENV'; refusing"
+fi
+
+source_db="$POSTGRES_DB"
+if [ -z "$target_db" ]; then
+    target_db="clutchd_restore_${expected_env}_$(date -u +%Y%m%d%H%M%S)_${RANDOM}${RANDOM}"
+fi
+
+# Refuse identical source/target before touching anything (acceptance req).
+# Compared case-insensitively: PostgreSQL folds unquoted identifiers, and a
+# differently-cased spelling must not slip past the guard.
+target_lower="$(printf '%s' "$target_db" | tr '[:upper:]' '[:lower:]')"
+source_lower="$(printf '%s' "$source_db" | tr '[:upper:]' '[:lower:]')"
+if [ "$target_lower" = "$source_lower" ]; then
+    die 1 "restore target '$target_db' is the application database; refusing"
+fi
+case "$target_db" in
+    *[!a-z0-9_]*|"") die 1 "restore target name is not a safe identifier: '$target_db'" ;;
+esac
+
+scratch_created=0
+dump_file=""
+cleanup_dump() {
+    if [ -n "$dump_file" ] && [ -f "$dump_file" ]; then
+        rm -f "$dump_file"
+    fi
+}
+fail_retain() {
+    local msg="$1"
+    log "error" "$msg"
+    if [ "$scratch_created" = "1" ]; then
+        warn "SCRATCH DATABASE RETAINED for investigation: $target_db (source database untouched: $source_db)"
+    fi
+    # The decrypted dump file is removed by the EXIT trap even on failure:
+    # plaintext backups never linger on disk. Only the scratch database is
+    # retained, per the drill contract.
+    exit 1
+}
+trap cleanup_dump EXIT
+
+info "restore drill start snapshot=$snapshot env=$expected_env target=$target_db source=$source_db"
+
+dump_file="$(mktemp "${TMPDIR:-/tmp}/clutchd-restore.XXXXXX.dump")"
+chmod 600 "$dump_file"
+
+if ! restic_cmd dump "$snapshot" postgres.dump >"$dump_file" 2>/dev/null; then
+    fail_retain "failed to download/decrypt dump for snapshot '$snapshot' from repository"
+fi
+[ -s "$dump_file" ] || fail_retain "downloaded dump is empty for snapshot '$snapshot'"
+
+# Create the scratch database on the same server (admin connection to the
+# maintenance database). The name was validated above and cannot be the
+# application database.
+db_psql postgres "CREATE DATABASE \"$target_db\"" >/dev/null \
+    || fail_retain "failed to create scratch database $target_db"
+scratch_created=1
+info "scratch database created target=$target_db"
+
+restore_cmd() {
+    case "$BACKUP_DB_MODE" in
+        compose)
+            run_compose exec -T db pg_restore -U "$POSTGRES_USER" -d "$target_db" --no-owner < "$dump_file"
+            ;;
+        direct)
+            run_direct_pg "$PG_RESTORE_BIN" --no-owner -d "$target_db" < "$dump_file"
+            ;;
+    esac
+}
+
+if ! restore_cmd 2>/dev/null; then
+    fail_retain "pg_restore into $target_db failed; scratch retained for investigation"
+fi
+info "pg_restore complete target=$target_db"
+
+query() { db_psql "$target_db" "$1"; }
+
+# Essential tables present.
+for table in $BACKUP_ESSENTIAL_TABLES; do
+    case "$table" in
+        *[!a-z0-9_]*|"") die 1 "BACKUP_ESSENTIAL_TABLES contains an unsafe identifier: '$table'" ;;
+    esac
+    present="$(query "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name='$table'")"
+    [ "$present" = "1" ] || fail_retain "essential table '$table' missing in restored database $target_db"
+done
+info "essential tables present tables=$BACKUP_ESSENTIAL_TABLES"
+
+# Migration revision present and reported.
+migration_rev="$(query "SELECT version_num FROM alembic_version LIMIT 1" || true)"
+[ -n "$migration_rev" ] || fail_retain "alembic_version is empty in restored database $target_db"
+if [ -n "${BACKUP_EXPECTED_MIGRATION:-}" ] && [ "$migration_rev" != "$BACKUP_EXPECTED_MIGRATION" ]; then
+    fail_retain "migration revision mismatch: expected $BACKUP_EXPECTED_MIGRATION, restored $migration_rev"
+fi
+info "migration revision ok revision=$migration_rev"
+
+# Restored deployment identity must be the expected environment.
+restored_identity="$(query "SELECT environment FROM deployment_identity WHERE id = 1" || true)"
+if [ "$restored_identity" != "$expected_env" ]; then
+    fail_retain "restored deployment identity '$restored_identity' does not match expected '$expected_env'"
+fi
+info "deployment identity ok env=$restored_identity"
+
+# PostGIS extension (unless explicitly disabled for non-PostGIS test servers).
+if [ "$BACKUP_REQUIRE_POSTGIS" = "1" ]; then
+    postgis="$(query "SELECT count(*) FROM pg_extension WHERE extname='postgis'")"
+    [ "$postgis" = "1" ] || fail_retain "PostGIS extension missing in restored database $target_db"
+    info "postgis extension present"
+fi
+
+user_count="$(query "SELECT count(*) FROM users" || true)"
+info "restored database validated target=$target_db users=$user_count"
+
+printf 'restore_target=%s\n' "$target_db"
+printf 'migration_revision=%s\n' "$migration_rev"
+printf 'deployment_identity=%s\n' "$restored_identity"
+printf 'validation=passed\n'
+
+if [ "$cleanup_scratch" = "1" ]; then
+    # Only ever drop a database matching this drill's own pattern, and never
+    # the application database (re-checked immediately before the DROP).
+    case "$target_db" in
+        clutchd_restore_*) ;;
+        *) fail_retain "refusing cleanup: target '$target_db' does not match the drill scratch pattern" ;;
+    esac
+    if [ "$target_lower" = "$source_lower" ]; then
+        fail_retain "refusing cleanup: target equals the application database"
+    fi
+    db_psql postgres "DROP DATABASE \"$target_db\"" >/dev/null \
+        || fail_retain "validation passed but dropping scratch $target_db failed; drop it manually"
+    scratch_created=0
+    info "scratch database dropped target=$target_db"
+else
+    info "scratch database retained for inspection target=$target_db (drop with: DROP DATABASE \"$target_db\")"
+fi
+
+cleanup_dump
+trap - EXIT
