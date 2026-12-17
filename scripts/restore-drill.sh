@@ -130,9 +130,9 @@ if [ "$restore_rc" -ne 0 ]; then
     # pg_restore errors do not contain credentials (PGPASSFILE is used), so
     # surfacing the tail is safe and is what an operator needs to act on.
     tail -n 10 "$restore_err" | while IFS= read -r line; do warn "pg_restore: $line"; done
-    real_errors="$(grep -i 'error' "$restore_err" \
-        | grep -v -E 'unrecognized configuration parameter|errors ignored on restore' \
-        | wc -l)"
+    real_errors="$(awk '
+        /error/ && !/unrecognized configuration parameter/ && !/errors ignored on restore/ { n++ }
+        END { print n + 0 }' "$restore_err")"
     if [ "$real_errors" -gt 0 ]; then
         fail_retain "pg_restore into $target_db failed with $real_errors error(s); scratch retained for investigation"
     fi
