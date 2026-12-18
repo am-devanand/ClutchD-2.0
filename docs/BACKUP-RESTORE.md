@@ -43,6 +43,30 @@ openssl rand -base64 32 > /etc/clutchd/restic-password   # example generation
 chmod 600 /etc/clutchd/restic-password
 ```
 
+### Credential file ownership (systemd runs as `clutchd`)
+
+All backup services execute as `User=clutchd` / `Group=clutchd`, so the
+three credential files must be **readable by that user**. Mode `600` on a
+root-owned file is *not* sufficient — `clutchd` cannot read it, systemd
+cannot load the `EnvironmentFile`, and the scripts refuse. Install them
+owned by `clutchd:clutchd` at `0600`, in a directory `clutchd` can traverse
+(`0750`, group `clutchd`):
+
+```bash
+sudo install -d -o clutchd -g clutchd -m 0750 /etc/clutchd
+sudo install -o clutchd -g clutchd -m 0600 .env.backup.example /etc/clutchd/backup.env   # then fill in values on the host
+sudo install -o clutchd -g clutchd -m 0600 /path/to/app.env /etc/clutchd/clutchd.env     # existing application env
+sudo install -o clutchd -g clutchd -m 0600 /dev/null /etc/clutchd/restic-password        # then write the password in
+# Verify (never print file contents):
+sudo -u clutchd test -r /etc/clutchd/backup.env && echo backup.env readable
+sudo -u clutchd test -r /etc/clutchd/clutchd.env && echo clutchd.env readable
+sudo -u clutchd test -r /etc/clutchd/restic-password && echo restic-password readable
+```
+
+The scripts also enforce this themselves: the backup env file and the
+Restic password file must have no group/other permission bits or every run
+refuses.
+
 The scripts refuse to run unless the password file exists, is non-empty and
 has **no group/other permission bits**. In `direct` DB mode the scripts
 also avoid `PGPASSWORD` in the process environment: credentials reach
@@ -111,7 +135,8 @@ install -o clutchd -g clutchd -m 0644 /dev/null /var/lock/clutchd-backup.lock
 ## Manual backup
 
 ```bash
-BACKUP_ENV_FILE=/etc/clutchd/backup.env scripts/backup-postgres.sh
+BACKUP_ENV_FILE=/etc/clutchd/backup.env scripts/backup.sh          # pair: PG + Caddy under one lock
+BACKUP_ENV_FILE=/etc/clutchd/backup.env scripts/backup-postgres.sh # or individually (each locks itself)
 BACKUP_ENV_FILE=/etc/clutchd/backup.env scripts/backup-caddy.sh
 ```
 
@@ -146,12 +171,33 @@ outside systemd use Restic's default cache location unless
 
 Locking guarantee: the **scripts** hold the shared flock
 (`/var/lock/clutchd-backup.lock`, via an open fd for each script's whole
-lifetime; contenders exit 75). The units deliberately have **no**
-`ExecStartPre` flock: `flock -n <file> true` would release its lock as
-soon as `true` exits, i.e. it never held the lock for the service
-lifetime — claiming otherwise would be a false guarantee, and nesting it
-around the scripts' own flock would risk double-lock confusion. One
-holder, one lock: the scripts.
+lifetime; contenders exit 75). There is **no fallback lock path**: if the
+configured lock file cannot be opened the run fails closed — a `/tmp`
+fallback would be a different lock per systemd service under
+`PrivateTmp=true` and would silently break mutual exclusion. The units
+deliberately have **no** `ExecStartPre` flock: `flock -n <file> true`
+would release its lock as soon as `true` exits, i.e. it never held the
+lock for the service lifetime — claiming otherwise would be a false
+guarantee, and nesting it around the scripts' own flock would risk
+double-lock confusion. One holder, one lock: the scripts.
+
+The scheduled backup runs the pair wrapper (`scripts/backup.sh`), which
+acquires the lock **once** and holds it across both the PostgreSQL and
+Caddy operations (children inherit it via `BACKUP_LOCK_INHERITED=1`, so
+there is no nested flock and no deadlock). Running the two scripts
+manually one after another still serializes each operation individually,
+but the pair is not atomic then — use the wrapper when both must complete
+under one lock window.
+
+#### Cancelling a manual run
+
+Child processes (`pg_dump`, `restic`, `tar`) **inherit the lock fd**, so
+sending `SIGTERM` to only the parent shell leaves children holding the
+lock until they finish or are killed. Cancel the whole process group:
+in a terminal, `Ctrl-C` already signals the foreground group; from
+another shell use `kill -- -<pgid>` (or `pkill -g <pgid>`). Under systemd
+this is not a concern: the default `KillMode=control-group` terminates
+the entire cgroup, children included, and the lock releases with them.
 
 Inspect:
 

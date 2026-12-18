@@ -221,11 +221,26 @@ if [ "$restore_rc" -ne 0 ]; then
     # pg_restore errors do not contain credentials (PGPASSFILE is used), so
     # surfacing the tail is safe and is what an operator needs to act on.
     tail -n 10 "$restore_err" | while IFS= read -r line; do warn "pg_restore: $line"; done
-    real_errors="$(awk '
-        /pg_restore:|ERROR:|FATAL:/ && !/unrecognized configuration parameter/ && !/errors ignored on restore/ { n++ }
-        END { print n + 0 }' "$restore_err")"
-    if [ "$real_errors" -gt 0 ]; then
-        fail_retain "pg_restore into $target_db failed with $real_errors error(s); scratch retained for investigation"
+    # Tolerated ONLY when the failure is provably just the newer-client GUC
+    # class: at least one explicit `unrecognized configuration parameter`
+    # diagnostic, and EVERY pg_restore/ERROR/FATAL diagnostic line belongs
+    # to that class (its `Command was:` continuation and the
+    # `errors ignored on restore` summary are part of the known form).
+    # Empty stderr, `Killed`/`Terminated`, fatal diagnostics without the
+    # word "error", and any unrelated diagnostic all fail closed — missing
+    # matches are never treated as success, and validation below remains
+    # authoritative for the tolerated case.
+    counts="$(awk '
+        /pg_restore:|ERROR:|FATAL:|fatal:/ {
+            if (/unrecognized configuration parameter/) benign++;
+            else if (/errors ignored on restore/) benign++;
+            else real++;
+        }
+        END { print (real + 0), (benign + 0) }' "$restore_err")"
+    real_errors="${counts%% *}"
+    benign_errors="${counts##* }"
+    if [ "$real_errors" -gt 0 ] || [ "$benign_errors" -eq 0 ]; then
+        fail_retain "pg_restore into $target_db failed (real_errors=$real_errors unrecognized_guc_errors=$benign_errors); scratch retained for investigation"
     fi
     warn "pg_restore reported only unrecognized-configuration-parameter errors (client newer than server); continuing to validation"
 fi

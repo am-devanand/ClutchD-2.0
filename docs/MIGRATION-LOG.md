@@ -2170,6 +2170,22 @@ created 0750 by systemd, env visible, Restic init+backup succeeded under
 `ProtectSystem=strict`); the test harness now runs Restic with a configured
 `RESTIC_CACHE_DIR` and asserts it is populated.
 
+Final safety remediation (same day, F-1…F-5): the shared lock no longer
+falls back to `/tmp` (per-service under `PrivateTmp`) — the configured lock
+file is opened directly and the run fails closed if it cannot be, proven by
+readonly-parent/missing-parent tests and a live two-unit `PrivateTmp=true`
+probe where the same-lock contender failed and a different-lock contender
+succeeded. Snapshot selection is tag-verified with source-identity gating;
+`pg_restore` failures are tolerated only when every diagnostic is the
+unrecognized-GUC class (empty/`Killed`/`Terminated`/fatal/mixed all fail
+closed with the scratch retained). Credential files must be
+`clutchd:clutchd` 0600 under a traversable `/etc/clutchd` (documented with
+exact install commands; root-owned 600 is insufficient). The backup service
+now runs `scripts/backup.sh`, one lock across the PostgreSQL + Caddy pair
+(children inherit via `BACKUP_LOCK_INHERITED`, no nested flock). Manual
+cancellation must target the process group (children inherit the lock fd);
+systemd's cgroup kill is safe by default. Backup tests: **35 passed**.
+
 ---
 
 ```

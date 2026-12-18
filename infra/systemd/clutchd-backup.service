@@ -13,12 +13,11 @@ EnvironmentFile=/etc/clutchd/backup.env
 Environment=BACKUP_ENV_FILE=/etc/clutchd/backup.env
 Environment=CLUTCHD_ENV_FILE=/etc/clutchd/clutchd.env
 # Mutual exclusion is the backup scripts' flock (/var/lock/clutchd-backup.lock,
-# held via fd for each script's whole lifetime; contenders exit 75). A
-# systemd-level flock check here would only hold the lock while its `true`
-# process runs, not for the service lifetime, so there is deliberately no
-# ExecStartPre lock: the scripts are the single lock holder (no double-lock).
-ExecStart=/srv/clutchd/scripts/backup-postgres.sh
-ExecStart=/srv/clutchd/scripts/backup-caddy.sh
+# held via fd for the wrapper's whole lifetime; contenders exit 75). The
+# wrapper (scripts/backup.sh) acquires it once for BOTH the PostgreSQL and
+# Caddy operations — no ExecStartPre lock (that would only hold while `true`
+# runs) and no nested flock in the child scripts (BACKUP_LOCK_INHERITED).
+ExecStart=/srv/clutchd/scripts/backup.sh
 
 # Restic cache: systemd creates /var/cache/clutchd-restic owned by the
 # service user (mode below) and it stays writable under ProtectSystem=strict.

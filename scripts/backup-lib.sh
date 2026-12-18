@@ -167,15 +167,24 @@ validate_common_config() {
 # Hold an exclusive host lock for the lifetime of the calling script.
 # Backups, retention and verification share it: overlapping operations are
 # refused with exit 75 instead of racing the repository index.
+#
+# The configured lock file is opened directly — there is deliberately NO
+# fallback path. A fallback to /tmp would be per-service under
+# PrivateTmp=true, letting two systemd services hold different locks at
+# once. If the configured file cannot be opened, fail closed.
 acquire_backup_lock() {
     local lock_file="${BACKUP_LOCK_FILE:-/var/lock/clutchd-backup.lock}"
-    if [ ! -w "$(dirname "$lock_file")" ] 2>/dev/null; then
-        # Deterministic shared fallback (never a per-run unique name, which
-        # would silently defeat mutual exclusion between processes).
-        lock_file="${TMPDIR:-/tmp}/clutchd-backup.lock"
+    if [ "${BACKUP_LOCK_INHERITED:-0}" = "1" ]; then
+        # Set only by scripts/backup.sh after it acquired the lock itself;
+        # child scripts share the parent's fd-held lock (no nested flock).
+        info "backup lock inherited from wrapper file=$lock_file"
+        export BACKUP_LOCK_FILE_HELD="$lock_file"
+        return 0
     fi
     # fd 9 stays open (and locked) until the script exits, however it exits.
-    exec 9>"$lock_file"
+    # Children inherit fd 9 while they run, so the lock also covers them;
+    # see "Cancelling a manual run" in docs/BACKUP-RESTORE.md (F-5).
+    exec 9>"$lock_file" || die 1 "cannot open lock file $lock_file (create it owned by the service user, see docs/BACKUP-RESTORE.md); refusing to run without a lock"
     if ! flock -n 9; then
         die 75 "another backup operation holds the lock ($lock_file); refusing to run concurrently"
     fi

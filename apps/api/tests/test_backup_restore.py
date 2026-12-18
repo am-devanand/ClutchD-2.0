@@ -23,6 +23,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 import uuid
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -283,7 +284,7 @@ async def backup_env(pg_server: Server, tmp_path: Path):
         await conn.close()
 
 
-def run_script(ctx: dict, name: str, *args: str, env_extra: dict | None = None):
+def _script_env(ctx: dict, env_extra: dict | None = None) -> dict:
     env = {
         **os.environ,
         "PATH": ctx["path_env"],
@@ -296,6 +297,11 @@ def run_script(ctx: dict, name: str, *args: str, env_extra: dict | None = None):
     }
     if env_extra:
         env.update(env_extra)
+    return env
+
+
+def run_script(ctx: dict, name: str, *args: str, env_extra: dict | None = None):
+    env = _script_env(ctx, env_extra)
     return subprocess.run(
         ["bash", str(SCRIPTS / name), *args],
         cwd=str(REPO_ROOT),
@@ -457,6 +463,12 @@ printf '%s\\n' 'pg_restore: error: ERROR:  relation "nope" does not exist' >&2
 printf '%s\\n' 'pg_restore: warning: errors ignored on restore: 2' >&2
 exit 1
 """
+    elif mode == "empty":
+        body = "#!/bin/sh\nexit 1\n"
+    elif mode == "killed":
+        body = "#!/bin/sh\nprintf '%s\\n' 'Killed' >&2\nexit 137\n"
+    elif mode == "terminated":
+        body = "#!/bin/sh\nprintf '%s\\n' 'Terminated' >&2\nexit 143\n"
     elif mode == "fatal":
         body = """#!/bin/sh
 printf '%s\\n' 'pg_restore: fatal: could not open dump file: No such file or directory' >&2
@@ -1025,3 +1037,153 @@ async def test_init_validates_identity_before_existing_repo_noop(
     result = run_script(backup_env, "backup-init.sh")
     assert result.returncode != 0
     assert "no deployment_identity" in result.stderr
+
+
+# ── F-1: shared lock isolation (no /tmp fallback) ──────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_lock_uses_configured_file_when_parent_readonly(backup_env) -> None:
+    """Parent dir unwritable but the file itself writable: the configured
+    file must be used (a /tmp fallback would miss the holder and proceed)."""
+    run_init(backup_env)
+    lock_dir = backup_env["tmp"] / "lockdir"
+    lock_dir.mkdir()
+    lock_file = lock_dir / "clutchd-backup.lock"
+    lock_file.write_text("")
+    lock_file.chmod(0o644)
+    lock_dir.chmod(0o555)
+    backup_env["write_envs"](BACKUP_LOCK_FILE=str(lock_file))
+    handle = open(lock_file, "w")  # noqa: SIM115, ASYNC230 - held for the test
+    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        result = run_script(backup_env, "backup-snapshots.sh")
+        assert result.returncode == 75, result.stderr
+        assert str(lock_file) in result.stderr
+    finally:
+        fcntl.flock(handle, fcntl.LOCK_UN)
+        handle.close()
+        lock_dir.chmod(0o755)
+    # Lock released after the holder exits: the script runs again.
+    result = run_script(backup_env, "backup-snapshots.sh")
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.asyncio
+async def test_lock_missing_parent_fails_closed(backup_env) -> None:
+    missing = backup_env["tmp"] / "no-such-dir" / "clutchd-backup.lock"
+    backup_env["write_envs"](BACKUP_LOCK_FILE=str(missing))
+    result = run_script(backup_env, "backup-snapshots.sh")
+    assert result.returncode == 1
+    assert "cannot open lock file" in result.stderr
+    assert str(missing) in result.stderr
+
+
+# ── F-4: backup pair holds one lock across PG + Caddy ──────────────────────
+
+
+def _run_pair_during_lock(ctx, stub_path: str) -> tuple[int, int, str]:
+    """Run backup.sh with a slowed pg_dump; probe the lock mid-run."""
+    proc = subprocess.Popen(
+        ["bash", str(SCRIPTS / "backup.sh")],
+        cwd=str(REPO_ROOT),
+        env=_script_env(ctx, {"PG_DUMP_BIN": stub_path}),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        time.sleep(1.5)  # wrapper is inside the slow pg_dump, holding the lock
+        during = run_script(ctx, "backup-snapshots.sh")
+        during_rc = during.returncode
+    finally:
+        _out, err = proc.communicate(timeout=300)
+    return during_rc, proc.returncode, err
+
+
+@pytest.mark.asyncio
+async def test_backup_pair_holds_single_lock(backup_env) -> None:
+    run_init(backup_env)
+    _backup_caddy(backup_env)  # sets up caddy dirs + env for the pair
+    pg_bin = _pg_bin_dir()
+    real_dump = str(pg_bin / "pg_dump") if pg_bin else shutil.which("pg_dump")
+    stub = backup_env["tmp"] / "pg_dump_slow"
+    stub.write_text(f'#!/bin/sh\nsleep 3\nexec "{real_dump}" "$@"\n')
+    stub.chmod(0o755)
+
+    during_rc, wrapper_rc, err = _run_pair_during_lock(backup_env, stub)
+    assert during_rc == 75
+    assert wrapper_rc == 0, err
+    assert "backup pair complete" in err
+
+    after = run_script(backup_env, "backup-snapshots.sh")
+    assert after.returncode == 0, after.stderr
+    assert "kind=postgres" in after.stdout
+    assert "kind=caddy" in after.stdout
+
+
+@pytest.mark.asyncio
+async def test_backup_pair_failure_releases_lock(backup_env) -> None:
+    run_init(backup_env)
+    # Caddy direct-mode dirs default to /data + /config, which do not exist
+    # here: the PG half succeeds, the pair then fails at Caddy.
+    backup_env["write_envs"](BACKUP_CADDY_MODE="direct")
+    result = run_script(backup_env, "backup.sh")
+    assert result.returncode != 0
+    # Lock released despite the failure: a follow-up run acquires it.
+    follow = run_script(backup_env, "backup-snapshots.sh")
+    assert follow.returncode == 0, follow.stderr
+
+
+# ── F-2: pg_restore fail-closed classification ─────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_pg_restore_empty_stderr_fails_closed(backup_env) -> None:
+    run_init(backup_env)
+    backup_postgres(backup_env)
+    stub = _pg_restore_stub(backup_env, "empty")
+    drill = run_script(
+        backup_env,
+        "restore-drill.sh",
+        "--environment",
+        "staging",
+        env_extra={"PG_RESTORE_BIN": stub},
+    )
+    assert drill.returncode != 0
+    assert "validation=passed" not in drill.stdout
+    assert "SCRATCH DATABASE RETAINED" in drill.stderr
+
+
+@pytest.mark.asyncio
+async def test_pg_restore_killed_fails_closed(backup_env) -> None:
+    run_init(backup_env)
+    backup_postgres(backup_env)
+    stub = _pg_restore_stub(backup_env, "killed")
+    drill = run_script(
+        backup_env,
+        "restore-drill.sh",
+        "--environment",
+        "staging",
+        env_extra={"PG_RESTORE_BIN": stub},
+    )
+    assert drill.returncode != 0
+    assert "validation=passed" not in drill.stdout
+    assert "SCRATCH DATABASE RETAINED" in drill.stderr
+
+
+@pytest.mark.asyncio
+async def test_pg_restore_terminated_fails_closed(backup_env) -> None:
+    run_init(backup_env)
+    backup_postgres(backup_env)
+    stub = _pg_restore_stub(backup_env, "terminated")
+    drill = run_script(
+        backup_env,
+        "restore-drill.sh",
+        "--environment",
+        "staging",
+        env_extra={"PG_RESTORE_BIN": stub},
+    )
+    assert drill.returncode != 0
+    assert "validation=passed" not in drill.stdout
+    assert "SCRATCH DATABASE RETAINED" in drill.stderr
