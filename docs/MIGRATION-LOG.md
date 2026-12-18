@@ -2160,6 +2160,16 @@ tests grew 16 → **28 passed** locally, incl. PostgreSQL-after-Caddy
 selection, explicit Caddy/other-env refusal, no-scratch-on-failed-selection,
 source-identity mismatch, and pg_restore compat/mixed/fatal stub cases.
 
+Follow-up (same day): systemd units now set `CacheDirectory=clutchd-restic`
+(mode `0750`) + `RESTIC_CACHE_DIR=/var/cache/clutchd-restic` so Restic can
+cache under `ProtectSystem=strict`; the misleading `ExecStartPre` flock
+check was removed — it only held the lock while `true` ran, and the scripts'
+own fd-held flock is the single, accurately documented lock holder. Verified
+with `systemd-analyze verify` and a live user-manager sandbox probe (cache
+created 0750 by systemd, env visible, Restic init+backup succeeded under
+`ProtectSystem=strict`); the test harness now runs Restic with a configured
+`RESTIC_CACHE_DIR` and asserts it is populated.
+
 ---
 
 ```

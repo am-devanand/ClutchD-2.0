@@ -290,6 +290,9 @@ def run_script(ctx: dict, name: str, *args: str, env_extra: dict | None = None):
         "BACKUP_ENV_FILE": str(ctx["backup_file"]),
         "CLUTCHD_ENV_FILE": str(ctx["deploy_file"]),
         "RESTIC_BIN": _restic_bin() or "restic",
+        # Mirror the systemd units: Restic cache at a configured location
+        # outside the repository, writable mode 0750-style private dir.
+        "RESTIC_CACHE_DIR": str(ctx["tmp"] / "restic-cache"),
     }
     if env_extra:
         env.update(env_extra)
@@ -322,6 +325,7 @@ def restic(ctx, *args: str, env_extra: dict | None = None):
         "PATH": ctx["path_env"],
         "RESTIC_REPOSITORY": str(ctx["repo"]),
         "RESTIC_PASSWORD_FILE": str(ctx["pw_file"]),
+        "RESTIC_CACHE_DIR": str(ctx["tmp"] / "restic-cache"),
     }
     if env_extra:
         env.update(env_extra)
@@ -513,6 +517,12 @@ async def test_backup_init_and_encrypted_postgres_backup(backup_env) -> None:
     for blob in backup_env["repo"].rglob("*"):
         if blob.is_file():
             assert MARKER.encode() not in blob.read_bytes(), blob
+
+    # Restic used the configured cache dir (as the systemd units set via
+    # RESTIC_CACHE_DIR) and populated it.
+    cache_dir = backup_env["tmp"] / "restic-cache"
+    assert cache_dir.is_dir()
+    assert any(p.is_file() for p in cache_dir.rglob("*"))
 
     # No unencrypted dump left behind in the temp area.
     leftovers = list(backup_env["tmp"].rglob("*.dump"))

@@ -135,8 +135,23 @@ sudo systemctl enable --now clutchd-backup.timer clutchd-backup-retention.timer 
 
 Schedule: backup daily 03:15 (randomised 15m), retention weekly Sun 04:15,
 full verification weekly Sun 05:15 — all `Persistent=true`. Units are
-hardened (`ProtectSystem=strict`, `NoNewPrivileges`, private `/tmp`) and
-take the same flock as a second defence.
+hardened (`ProtectSystem=strict`, `NoNewPrivileges`, private `/tmp`).
+Each unit sets `CacheDirectory=clutchd-restic` (mode `0750`) and
+`RESTIC_CACHE_DIR=/var/cache/clutchd-restic`, so systemd creates that
+cache directory owned by the `clutchd` user and Restic can write its
+cache inside the sandbox (without it, `ProtectSystem=strict` leaves
+`/var/cache` read-only and Restic cannot cache). Manual script runs
+outside systemd use Restic's default cache location unless
+`RESTIC_CACHE_DIR` is set.
+
+Locking guarantee: the **scripts** hold the shared flock
+(`/var/lock/clutchd-backup.lock`, via an open fd for each script's whole
+lifetime; contenders exit 75). The units deliberately have **no**
+`ExecStartPre` flock: `flock -n <file> true` would release its lock as
+soon as `true` exits, i.e. it never held the lock for the service
+lifetime — claiming otherwise would be a false guarantee, and nesting it
+around the scripts' own flock would risk double-lock confusion. One
+holder, one lock: the scripts.
 
 Inspect:
 
