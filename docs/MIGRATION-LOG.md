@@ -2082,6 +2082,112 @@ upgraded by rotation, and enrolment left those sessions usable.
 
 ---
 
+## 2026-12-17 — Encrypted backups and restore automation
+
+Production-quality host-side backup tooling: PostgreSQL custom-format dumps
+streamed (never written unencrypted to disk) into client-side-encrypted
+Restic snapshots on a generic S3-compatible backend, Caddy state archiving,
+retention/verification, a safe restore drill, and systemd scheduling assets.
+No bucket/server provisioned, nothing deployed, no credentials committed.
+
+### Changed
+
+- `scripts/backup-lib.sh`: shared config/validation — env files (backup +
+  deployment), password-file permission check (0600, no group/other bits,
+  contents never printed), S3 credential presence checks, repository
+  deployment-guard, `flock` host lock, deployment-identity validation
+  against the database row, compose/direct DB access modes.
+- `scripts/backup-postgres.sh`: `pg_dump -Fc` streamed into
+  `restic backup --stdin` with `app/env/kind/stamp` tags; fails on any
+  dump/upload error and verifies the snapshot landed.
+- `scripts/backup-caddy.sh`: tar stream of Caddy `/data` + `/config` into
+  the same repository.
+- `scripts/backup-init.sh`, `backup-snapshots.sh`, `backup-verify.sh`
+  (`restic check`, optional `--read-data` full mode), `backup-retention.sh`
+  (14 daily / 8 weekly / 12 monthly defaults; **dry-run preview by default**,
+  `--apply` for `forget --prune`, scoped to this deployment's tags),
+  `backup-status.sh` (latest per kind + staleness gate).
+- `scripts/restore-drill.sh`: restores a chosen/`latest` snapshot into a
+  uniquely named scratch database, validates essential tables, migration
+  revision, restored deployment identity and PostGIS, and reports. It
+  refuses the application database as a target, never drops anything except
+  its own pattern-matched scratch after a passed validation with explicit
+  `--cleanup-scratch`, and retains + names failed scratches for inspection.
+- `infra/systemd/clutchd-backup{,-retention,-verify}.{service,timer}`:
+  hardened oneshot units + daily/weekly timers. **Not installed or enabled**
+  by anything in this repo.
+- `.env.backup.example` (placeholders only) and `docs/BACKUP-RESTORE.md`
+  (dependencies, init, generic S3 config, permissions, schedules, retention,
+  restore, interrupted/corrupted recovery, RPO/RTO assumptions). Explicitly
+  does not claim any remote storage is configured.
+- Tests: `apps/api/tests/test_backup_restore.py` (local encrypted repo,
+  identity gating, lock, interrupted backup, corruption detection, retention
+  preview/apply, restore drill incl. retain-on-failure and source-target
+  refusal, Caddy archive) and a `backup-restore` CI job (PostgreSQL 16 +
+  PostGIS service, pinned Restic, ShellCheck, `REQUIRE_BACKUP_TOOLS=1`).
+
+### Verified
+
+| Command | Result |
+| --- | --- |
+| `pytest -q tests/test_backup_restore.py` (local pgserver + local Restic repo, synthetic data) | **16 passed** |
+| ShellCheck on `scripts/*.sh` | **pass** (no findings) |
+| `ruff check` / secret scan / `git diff --check` | **pass** |
+| CI `backup-restore` job (PostGIS restore drill) | **see PR body** |
+
+### Open
+
+- A real S3-compatible bucket, credentials, host installation of Restic, and
+  systemd enablement remain deployment-host tasks; none is provisioned here.
+- Redis state is intentionally not backed up (operational cache only), so
+  RPO for PostgreSQL is bounded by the daily cadence (~24h) until the
+  schedule is tightened.
+
+#### Final safety fix (same day)
+
+Review found the drill's unfiltered `latest` could select a Caddy snapshot
+in the shared repository, Restic multi-`--tag` filters are OR-ed (retention
+was therefore broader than intended), and the drill never validated the
+source server's identity. Fixed: comma-separated AND tag filters everywhere
+(filtering is also re-checked in Python), tag-verified snapshot resolution
+(newest PostgreSQL snapshot by timestamp, explicit IDs tag-checked, no
+`latest` fallback), source identity validation before scratch creation,
+backup-env-file permission enforcement before sourcing, identity validation
+before `backup-init.sh`'s existing-repository no-op, and pg_restore error
+classification tightened to `pg_restore:`/`ERROR:`/`FATAL:` diagnostics
+(benign only when every diagnostic is the unrecognized-GUC class). Backup
+tests grew 16 → **28 passed** locally, incl. PostgreSQL-after-Caddy
+selection, explicit Caddy/other-env refusal, no-scratch-on-failed-selection,
+source-identity mismatch, and pg_restore compat/mixed/fatal stub cases.
+
+Follow-up (same day): systemd units now set `CacheDirectory=clutchd-restic`
+(mode `0750`) + `RESTIC_CACHE_DIR=/var/cache/clutchd-restic` so Restic can
+cache under `ProtectSystem=strict`; the misleading `ExecStartPre` flock
+check was removed — it only held the lock while `true` ran, and the scripts'
+own fd-held flock is the single, accurately documented lock holder. Verified
+with `systemd-analyze verify` and a live user-manager sandbox probe (cache
+created 0750 by systemd, env visible, Restic init+backup succeeded under
+`ProtectSystem=strict`); the test harness now runs Restic with a configured
+`RESTIC_CACHE_DIR` and asserts it is populated.
+
+Final safety remediation (same day, F-1…F-5): the shared lock no longer
+falls back to `/tmp` (per-service under `PrivateTmp`) — the configured lock
+file is opened directly and the run fails closed if it cannot be, proven by
+readonly-parent/missing-parent tests and a live two-unit `PrivateTmp=true`
+probe where the same-lock contender failed and a different-lock contender
+succeeded. Snapshot selection is tag-verified with source-identity gating;
+`pg_restore` failures are tolerated only when every diagnostic is the
+unrecognized-GUC class (empty/`Killed`/`Terminated`/fatal/mixed all fail
+closed with the scratch retained). Credential files must be
+`clutchd:clutchd` 0600 under a traversable `/etc/clutchd` (documented with
+exact install commands; root-owned 600 is insufficient). The backup service
+now runs `scripts/backup.sh`, one lock across the PostgreSQL + Caddy pair
+(children inherit via `BACKUP_LOCK_INHERITED`, no nested flock). Manual
+cancellation must target the process group (children inherit the lock fd);
+systemd's cgroup kill is safe by default. Backup tests: **35 passed**.
+
+---
+
 ```
 ## YYYY-MM-DD — <milestone>
 

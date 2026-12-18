@@ -1,0 +1,34 @@
+[Unit]
+Description=ClutchD backup retention and pruning (Restic forget --prune)
+Documentation=file:///srv/clutchd/docs/BACKUP-RESTORE.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=clutchd
+Group=clutchd
+WorkingDirectory=/srv/clutchd
+EnvironmentFile=/etc/clutchd/backup.env
+Environment=BACKUP_ENV_FILE=/etc/clutchd/backup.env
+Environment=CLUTCHD_ENV_FILE=/etc/clutchd/clutchd.env
+# Locking: backup-retention.sh takes the shared flock for its lifetime
+# (contenders exit 75). No ExecStartPre lock: a `flock ... true` check would
+# release immediately and cannot hold the lock for the service lifetime.
+ExecStart=/srv/clutchd/scripts/backup-retention.sh --apply
+
+# Restic cache under the sandbox (see clutchd-backup.service).
+CacheDirectory=clutchd-restic
+CacheDirectoryMode=0750
+Environment=RESTIC_CACHE_DIR=/var/cache/clutchd-restic
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lock/clutchd-backup.lock

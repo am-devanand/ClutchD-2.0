@@ -1,0 +1,14 @@
+[Unit]
+Description=Verify ClutchD backup repository weekly (full data check)
+Requires=clutchd-backup-verify.service
+
+[Timer]
+# Weekly full `restic check --read-data`; expensive on large repositories,
+# hence weekly and off-peak. Persistent catches up after downtime.
+OnCalendar=Sun *-*-* 05:15:00
+RandomizedDelaySec=30m
+Persistent=true
+Unit=clutchd-backup-verify.service
+
+[Install]
+WantedBy=timers.target

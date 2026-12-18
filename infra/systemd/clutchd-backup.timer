@@ -1,0 +1,13 @@
+[Unit]
+Description=Run the ClutchD encrypted backup daily
+Requires=clutchd-backup.service
+
+[Timer]
+# Daily at 03:15 host time; Persistent catches up after downtime.
+OnCalendar=*-*-* 03:15:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=clutchd-backup.service
+
+[Install]
+WantedBy=timers.target
