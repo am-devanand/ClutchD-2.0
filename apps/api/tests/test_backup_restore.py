@@ -456,10 +456,12 @@ def _pg_restore_stub(ctx, mode: str) -> str:
 err="$(mktemp)"
 "{real}" "$@" 2>"$err"
 cat "$err" >&2
+if ! grep -q 'unrecognized configuration parameter' "$err"; then
+  printf '%s\\n' 'pg_restore: error: unrecognized configuration parameter "transaction_timeout"' >&2
+  printf '%s\\n' 'Command was: SET transaction_timeout = 0;' >&2
+  printf '%s\\n' 'pg_restore: warning: errors ignored on restore: 1' >&2
+fi
 rm -f "$err"
-printf '%s\\n' 'pg_restore: error: unrecognized configuration parameter "transaction_timeout"' >&2
-printf '%s\\n' 'Command was: SET transaction_timeout = 0;' >&2
-printf '%s\\n' 'pg_restore: warning: errors ignored on restore: 1' >&2
 exit 1
 """
     elif mode in ("compat_killed", "compat_terminated", "compat_arbitrary", "compat_fatal"):
