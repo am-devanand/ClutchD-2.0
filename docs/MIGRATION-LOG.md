@@ -2181,6 +2181,15 @@ continuation, or the `errors ignored on restore: N` summary with N matching
 the diagnostic count — compat+Killed/Terminated/arbitrary/fatal all fail
 closed with the scratch retained. Backup tests: **41 passed**.
 
+Edge-case correction (same day): inherited-lock acceptance now validates
+fd 9 directly with `flock -n 9` (same-OFD relock succeeds, contended fd
+fails closed, unlocked fd with no holder acquires) instead of a
+separate-open probe that another process's lock could defeat; and the
+`pg_restore` compatibility tolerance is anchored exact-match with count
+enforcement (diagnostics = Command-was continuations = summary count,
+exactly one summary), so suffixes, missing/duplicate continuations, and
+bad counts all fail closed. Backup tests: **47 passed** locally.
+
 Final safety remediation (same day, F-1…F-5): the shared lock no longer
 falls back to `/tmp` (per-service under `PrivateTmp`) — the configured lock
 file is opened directly and the run fails closed if it cannot be, proven by

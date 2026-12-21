@@ -182,11 +182,15 @@ acquire_backup_lock() {
         #   1. fd 9 is open in this process;
         #   2. fd 9 refers to the same underlying file (device+inode) as the
         #      configured lock file;
-        #   3. the lock is actually held: a fresh flock attempt on a separate
-        #      open must FAIL (if it succeeds, nobody holds it and the claim
-        #      is false — and we remove that probe lock immediately).
+        #   3. the lock is validated directly on fd 9 with `flock -n 9`
+        #      (util-linux fd form): if the wrapper genuinely holds it via
+        #      this open file description, re-locking fd 9 succeeds; if fd 9
+        #      is open but unlocked while another process holds the lock, it
+        #      fails and we fail closed; if fd 9 is open and unlocked and
+        #      nobody holds it, `flock -n 9` safely acquires it for us. A
+        #      separate-open probe could not distinguish these cases.
         # Genuine wrapper children inherit fd 9 (same open file description
-        # as the wrapper's lock), so all three hold there; anything else
+        # as the wrapper's lock), so this holds there; anything else
         # fails closed instead of silently skipping mutual exclusion.
         local fd_target="" file_id="" fd_id=""
         if [ -e "/proc/self/fd/9" ]; then
@@ -199,8 +203,8 @@ acquire_backup_lock() {
         if [ -z "$fd_target" ] || [ -z "$file_id" ] || [ "$file_id" != "$fd_id" ]; then
             die 1 "invalid inherited lock: fd 9 does not refer to $lock_file; refusing to bypass locking (BACKUP_LOCK_INHERITED is only valid from scripts/backup.sh)"
         fi
-        if flock -n "$lock_file" true 2>/dev/null; then
-            die 1 "invalid inherited lock: $lock_file is not actually locked (fd 9 claim unverified); refusing to bypass locking"
+        if ! flock -n 9 2>/dev/null; then
+            die 1 "invalid inherited lock: fd 9 does not hold $lock_file (another process holds it); refusing to bypass locking"
         fi
         info "backup lock inherited from wrapper file=$lock_file"
         export BACKUP_LOCK_FILE_HELD="$lock_file"

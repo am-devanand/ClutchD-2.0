@@ -445,25 +445,49 @@ def _pg_restore_stub(ctx, mode: str) -> str:
     pg_bin = _pg_bin_dir()
     real = str(pg_bin / "pg_restore") if pg_bin else (shutil.which("pg_restore") or "")
     stub = ctx["tmp"] / f"pg_restore_stub_{mode}"
-    COMPAT_LINES = (
-        'printf \'%s\\\\n\' \'pg_restore: error: unrecognized configuration '
-        'parameter "transaction_timeout"\' >&2\n'
-        "printf '%s\\\\n' 'Command was: SET transaction_timeout = 0;' >&2\n"
-        "printf '%s\\\\n' 'pg_restore: warning: errors ignored on restore: 1' >&2\n"
+    # Exact real-world diagnostic lines (pg_restore 18 against a PG16 server).
+    err_line = (
+        "printf '%s%s\\n' 'pg_restore: error: could not execute query: ERROR:  ' "
+        "'unrecognized configuration parameter \"transaction_timeout\"' >&2\n"
     )
+    cmd_line = "printf '%s\\n' 'Command was: SET transaction_timeout = 0;' >&2\n"
+
+    def summary(count: int) -> str:
+        return (
+            "printf '%s\\n' 'pg_restore: warning: errors ignored on restore: "
+            f"{count}' >&2\n"
+        )
+
+    def static_body(*lines: str) -> str:
+        return "#!/bin/sh\n" + "".join(lines) + "exit 1\n"
+
     if mode == "compat_only":
         body = f"""#!/bin/sh
 err="$(mktemp)"
 "{real}" "$@" 2>"$err"
 cat "$err" >&2
 if ! grep -q 'unrecognized configuration parameter' "$err"; then
-  printf '%s\\n' 'pg_restore: error: unrecognized configuration parameter "transaction_timeout"' >&2
-  printf '%s\\n' 'Command was: SET transaction_timeout = 0;' >&2
-  printf '%s\\n' 'pg_restore: warning: errors ignored on restore: 1' >&2
-fi
+{err_line}{cmd_line}{summary(1)}fi
 rm -f "$err"
 exit 1
 """
+    elif mode == "mixed":
+        body = static_body(
+            err_line,
+            "printf '%s\\n' 'pg_restore: error: ERROR:  relation \"nope\" does not exist' >&2\n",
+            summary(2),
+        )
+    elif mode == "compat_suffix":
+        suffix_err = err_line.replace("' >&2\n", " (unexpected suffix)' >&2\n")
+        body = static_body(suffix_err, cmd_line, summary(1))
+    elif mode == "compat_no_command":
+        body = static_body(err_line, summary(1))
+    elif mode == "compat_dup_command":
+        body = static_body(err_line, cmd_line, cmd_line, summary(1))
+    elif mode == "compat_dup_summary":
+        body = static_body(err_line, cmd_line, summary(1), summary(1))
+    elif mode == "compat_bad_count":
+        body = static_body(err_line, cmd_line, summary(2))
     elif mode in ("compat_killed", "compat_terminated", "compat_arbitrary", "compat_fatal"):
         extra = {
             "compat_killed": "Killed",
@@ -471,19 +495,12 @@ exit 1
             "compat_arbitrary": "some unexpected diagnostic output",
             "compat_fatal": "pg_restore: fatal: could not open dump file: No such file",
         }[mode]
-        body = (
-            "#!/bin/sh\n"
-            + COMPAT_LINES
-            + f"printf '%s\\n' '{extra}' >&2\n"
-            + "exit 1\n"
+        body = static_body(
+            err_line,
+            cmd_line,
+            summary(1),
+            f"printf '%s\\n' '{extra}' >&2\n",
         )
-    elif mode == "mixed":
-        body = """#!/bin/sh
-printf '%s\\n' 'pg_restore: error: unrecognized configuration parameter "transaction_timeout"' >&2
-printf '%s\\n' 'pg_restore: error: ERROR:  relation "nope" does not exist' >&2
-printf '%s\\n' 'pg_restore: warning: errors ignored on restore: 2' >&2
-exit 1
-"""
     elif mode == "empty":
         body = "#!/bin/sh\nexit 1\n"
     elif mode == "killed":
@@ -491,10 +508,11 @@ exit 1
     elif mode == "terminated":
         body = "#!/bin/sh\nprintf '%s\\n' 'Terminated' >&2\nexit 143\n"
     elif mode == "fatal":
-        body = """#!/bin/sh
-printf '%s\\n' 'pg_restore: fatal: could not open dump file: No such file or directory' >&2
-exit 1
-"""
+        body = (
+            "#!/bin/sh\n"
+            "printf '%s\\n' 'pg_restore: fatal: could not open dump file: "
+            "No such file or directory' >&2\nexit 1\n"
+        )
     else:  # pragma: no cover
         raise ValueError(mode)
     stub.write_text(body)
@@ -1305,3 +1323,71 @@ async def test_pg_restore_compat_plus_fatal_fails_closed(backup_env) -> None:
     assert drill.returncode != 0
     assert "validation=passed" not in drill.stdout
     assert "SCRATCH DATABASE RETAINED" in drill.stderr
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "compat_suffix",
+        "compat_no_command",
+        "compat_dup_command",
+        "compat_dup_summary",
+        "compat_bad_count",
+    ],
+)
+async def test_pg_restore_inexact_compat_output_fails_closed(
+    backup_env, mode
+) -> None:
+    run_init(backup_env)
+    backup_postgres(backup_env)
+    stub = _pg_restore_stub(backup_env, mode)
+    drill = run_script(
+        backup_env,
+        "restore-drill.sh",
+        "--environment",
+        "staging",
+        env_extra={"PG_RESTORE_BIN": stub},
+    )
+    assert drill.returncode != 0, mode
+    assert "validation=passed" not in drill.stdout
+    assert "SCRATCH DATABASE RETAINED" in drill.stderr
+
+
+def _run_unlocked_fd_child(ctx, launcher, lock_file):
+    return subprocess.run(
+        ["bash", str(launcher), str(lock_file), str(SCRIPTS / "backup-snapshots.sh")],
+        cwd=str(REPO_ROOT),
+        env=_script_env(ctx),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+@pytest.mark.asyncio
+async def test_inherited_fd_unlocked_while_other_holds_fails_closed(
+    backup_env,
+) -> None:
+    """fd 9 open on the right file but NOT locked by us, while another
+    process holds the lock: the claim must be refused (a separate-open
+    probe would also fail here, but for the wrong reason — see
+    test_inherited_lock_env_without_fd_fails_closed for the no-fd case)."""
+    lock_file = backup_env["tmp"] / "shared.lock"
+    lock_file.write_text("")
+    backup_env["write_envs"](BACKUP_LOCK_FILE=str(lock_file))
+    holder = open(lock_file, "w")  # noqa: SIM115, ASYNC230 - held for the test
+    fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    launcher = backup_env["tmp"] / "launch_unlocked_fd.sh"
+    launcher.write_text(
+        '#!/bin/bash\nexec 9>"$1"\nexport BACKUP_LOCK_INHERITED=1\nexec bash "$2"\n'
+    )
+    launcher.chmod(0o755)
+    try:
+        result = _run_unlocked_fd_child(backup_env, launcher, lock_file)
+        assert result.returncode == 1, result.stderr
+        assert "invalid inherited lock" in result.stderr
+        assert "does not hold" in result.stderr
+    finally:
+        fcntl.flock(holder, fcntl.LOCK_UN)
+        holder.close()
