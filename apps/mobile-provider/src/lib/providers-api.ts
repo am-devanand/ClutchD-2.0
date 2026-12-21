@@ -16,6 +16,20 @@ export interface CreateProviderInput {
   phone?: string | null;
   description?: string | null;
   addressLine?: string | null;
+  /** Canonical expertise ids implied by the selected services. */
+  expertise: readonly string[];
+  /** Canonical service ids the provider offers. */
+  services: readonly string[];
+}
+
+/**
+ * Sorted, de-duplicated ids for the wire.
+ *
+ * Ordering is deliberate: the API persists both lists sorted, so a caller that
+ * compares request and response does not see a spurious difference.
+ */
+function canonicalIds(values: readonly string[]): string[] {
+  return [...new Set(values)].sort();
 }
 
 export interface KycRecord {
@@ -49,7 +63,34 @@ export function createProvider(
       phone: input.phone?.trim() || null,
       description: input.description?.trim() || null,
       address_line: input.addressLine?.trim() || null,
+      expertise: canonicalIds(input.expertise),
+      services: canonicalIds(input.services),
     },
+  });
+}
+
+/**
+ * Replace one provider's capabilities.
+ *
+ * Uses the existing owner-only `PATCH /providers/{id}` route. The API validates
+ * every id against the canonical taxonomy and re-derives the expertise union,
+ * so a client cannot widen its own dispatch eligibility with an unknown id.
+ */
+export function updateCapabilities(
+  api: ApiClient,
+  providerId: string,
+  input: { services: readonly string[]; expertise?: readonly string[] },
+  signal?: AbortSignal,
+): Promise<Provider> {
+  const body: Record<string, unknown> = {
+    services: canonicalIds(input.services),
+  };
+  if (input.expertise !== undefined) {
+    body.expertise = canonicalIds(input.expertise);
+  }
+  return api.patch<Provider>(`/api/v1/providers/${providerId}`, {
+    signal,
+    body,
   });
 }
 

@@ -164,22 +164,39 @@ without a session.
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| GET | `/search?lat&lon&issue_tag&kind&limit` | proximity + expertise/kind filter, deterministic rank |
-| POST | `` | 201; create mechanic / virtual_garage / physical_garage; grants provider role |
+| GET | `/search?lat&lon&issue_tag&service_id&kind&limit` | proximity + expertise/kind filter, deterministic rank |
+| POST | `` | 201; create mechanic / virtual_garage / physical_garage; grants provider role; `expertise` and `services` are canonical ids |
 | GET | `/me` | all providers owned/membered by caller |
 | GET | `/{provider_id}` | provider detail |
-| PATCH | `/{provider_id}` | owner/manager only; availability, location, profile |
+| PATCH | `/{provider_id}` | owner/manager only; availability, location, profile, `expertise`, `services` (a supplied list replaces the saved rows; a services-only write unions with the saved expertise) |
 | POST | `/{provider_id}/kyc` | 201; masked identifier + file key |
 | GET | `/{provider_id}/kyc` | owner/manager/admin; status list |
 
 `search` requires authentication in the current build (it is marketplace data,
 not public). `kind` must be one of the three provider kinds; `limit` 1–30.
+`service_id` uses the same resolution as dispatch (see below), so search and
+offer creation can never disagree about which providers are eligible.
+
+**Provider capabilities.** `POST /providers` and `PATCH /providers/{id}` accept
+`expertise: list[str]` and `services: list[str]`. Every id is validated against
+`packages/domain/taxonomy.json`: an unknown expertise id raises
+`422 unknown_expertise` and an unknown service id raises `422 unknown_service`,
+both with `details.unknown` / `details.service_id`. The persisted expertise is
+the union of the submitted expertise and the expertise implied by the submitted
+services (`app/services/providers.py::_validate_tags`). A capabilities `PATCH`
+replaces a supplied list, so no stale `ProviderExpertise` or `ProviderService`
+row is left behind; when only `services` is sent, the saved expertise is kept and
+unioned with the expertise of the new services. The route re-checks ownership
+through the existing `owned_provider` dependency. A provider may still declare an
+expertise that its services do not imply. That is the existing V1 business rule
+(expertise, not service, is the dispatch signal) and this milestone does not
+change it.
 
 ### 2.7 Bookings and offers — `/api/v1`
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
-| POST | `/bookings` | customer | 201; validates vehicle ownership, taxonomy, service area and a tz-aware future `scheduled_at`, dispatches offers; optional `client_request_id` makes a retry idempotent |
+| POST | `/bookings` | customer | 201; validates vehicle ownership, taxonomy (including a dispatchable service), service area and a tz-aware future `scheduled_at`, dispatches service-aware offers; optional `client_request_id` makes a retry idempotent |
 | POST | `/bookings/estimate` | customer | pre-booking price band (`kind: "estimate"`); integer paise; never a confirmed quote |
 | GET | `/bookings?as_role=customer\|provider&limit` | user | customer's or assigned-provider's list; admin sees all; includes public provider identity once assigned |
 | GET | `/bookings/{id}` | party | customer, assigned provider, provider member or admin; includes public provider identity. A dispatched-but-unaccepted provider gets `404` |
@@ -229,6 +246,28 @@ the cancellation notice are derived from it. A scheduled instant that cannot
 fit a complete acceptance window (`scheduled_at < now + 2 × TTL`) is rejected
 with `422 scheduled_too_soon` and `details` carrying `scheduled_at`,
 `minimum_lead_minutes` and `offer_ttl_minutes`.
+
+#### Service-aware provider matching
+
+Dispatch (`POST /bookings`, `POST /bookings/{id}/redispatch`), estimate and
+`GET /providers/search` share one rule, in
+`app/domain/taxonomy.py::dispatch_expertise`. The taxonomy is the only source of
+the ``service → expertise`` mapping; no service name or id pair is duplicated in
+the dispatch service.
+
+| Booking inputs | Implemented behaviour |
+| --- | --- |
+| `issue_tag` only | Unchanged: the issue tag maps to its expertise (`issue_tag_to_expertise`) and only providers whose expertise set contains it are candidates. A tag without an expertise (`other`) and an unknown tag still add no filter, exactly as before. |
+| `service_id` only, `issue_tag` null | The canonical service resolves to its expertise and only providers with that expertise are candidates. Availability, verification, penalisation, radius and ranking are unchanged. An unrelated provider is never offered the job. |
+| Both present | The issue tag wins when it carries an expertise, so the candidate pool never widens; `service_id` is used only when the tag maps to no expertise (for example `other`). No combined AND filter and no new intersection rule was introduced, because `taxonomy.json` defines no such constraint. |
+| Unknown `service_id` | Fails closed: `422 unknown_service` on create and estimate, `422 unknown_service` on search. Dispatch never receives it because create validates first. |
+| Service with no expertise (`towing`) | Fails closed: `422 service_not_dispatchable` with `details.service_id` on create and estimate, `422 service_not_dispatchable` on search. No fallback expertise is invented, so the job is never broadcast to every available provider. |
+
+Because a booking cannot be created without a resolvable expertise, the
+"broadcast to everyone" fallback is gone for both service and tag inputs.
+`towing` is therefore not bookable yet; mapping it needs a product decision
+(dedicated dispatch rule or a taxonomy expertise) and is recorded as a
+limitation rather than silently widened.
 
 #### Pending-offer privacy boundary
 

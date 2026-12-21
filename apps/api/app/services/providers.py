@@ -14,7 +14,13 @@ from app.domain.matching import (
     Candidate,
     rank_candidates,
 )
-from app.domain.taxonomy import assert_known_service, expertise_ids
+from app.domain.taxonomy import (
+    ServiceExpertiseMissingError,
+    UnknownServiceError,
+    assert_known_service,
+    dispatch_expertise,
+    expertise_ids,
+)
 from app.models import (
     PhysicalGarageDetails,
     Provider,
@@ -74,11 +80,12 @@ def _validate_tags(expertise: list[str], services: list[str]) -> list[str]:
     for service_id in services:
         try:
             resolved.add(assert_known_service(service_id).expertise or "")
-        except Exception as exc:  # TaxonomyError
+        except UnknownServiceError as exc:
             raise ApiError(
                 "unknown_service",
                 f"Unknown service id: {service_id}",
                 status_code=422,
+                details={"service_id": service_id},
             ) from exc
     resolved.discard("")
     return sorted(resolved)
@@ -178,10 +185,15 @@ async def update_provider(
         ]
         resolved = _validate_tags(new_expertise, new_services)
 
+        # Flush the deletes before inserting the replacements. One flush would
+        # insert first and break the (provider_id, id) unique constraints for
+        # any capability that is kept.
         provider.expertise.clear()
+        provider.services.clear()
+        await db.flush()
+
         for item in resolved:
             provider.expertise.append(ProviderExpertise(expertise_id=item))
-        provider.services.clear()
         for item in sorted(set(new_services)):
             provider.services.append(ProviderService(service_id=item))
 
@@ -200,6 +212,26 @@ async def set_verification(
     return provider
 
 
+def _assert_dispatchable(issue_tag: str | None, service_id: str | None) -> None:
+    """Fail closed when the inputs cannot be resolved to a matching expertise."""
+    try:
+        dispatch_expertise(issue_tag, service_id)
+    except UnknownServiceError as exc:
+        raise ApiError(
+            "unknown_service",
+            f"Unknown service id: {service_id}",
+            status_code=422,
+            details={"service_id": service_id},
+        ) from exc
+    except ServiceExpertiseMissingError as exc:
+        raise ApiError(
+            "service_not_dispatchable",
+            "This service has no provider expertise mapping yet",
+            status_code=422,
+            details={"service_id": service_id},
+        ) from exc
+
+
 def _bonus(kind: str) -> float:
     return (
         MECHANIC_AVAILABILITY_BONUS
@@ -214,11 +246,19 @@ async def search_providers(
     lat: float,
     lon: float,
     issue_tag: str | None,
+    service_id: str | None = None,
     kind: str | None = None,
     limit: int | None = None,
 ) -> list[ProviderMatchOut]:
+    """Search providers with the same matching rule dispatch uses.
+
+    ``service_id`` participates in the expertise filter through
+    ``taxonomy.dispatch_expertise``; an unknown or unmapped service raises a
+    422 instead of silently returning every available provider.
+    """
     settings = get_settings()
     limit = limit or settings.offers_per_booking
+    _assert_dispatchable(issue_tag, service_id)
 
     query = select(Provider).where(
         Provider.verified.is_(True),
@@ -254,6 +294,7 @@ async def search_providers(
         radius_m=settings.search_radius_km * 1_000,
         limit=limit,
         issue_tag=issue_tag,
+        service_id=service_id,
     )
     matches: list[ProviderMatchOut] = []
     for item in ranked:

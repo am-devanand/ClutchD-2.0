@@ -704,6 +704,8 @@ export const en = {
     "You already have a provider profile of this type.",
   "error.unknown_expertise":
     "One of the selected expertise options is not available.",
+  "error.service_not_dispatchable":
+    "This service cannot be sent to providers yet. Choose another service.",
   "error.use_cancel": "Use the cancel booking action instead.",
   "error.self_lockout": "You cannot remove your own admin access.",
   "error.mfa_required": "Enter your authentication code to continue.",

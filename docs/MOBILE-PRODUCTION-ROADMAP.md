@@ -17,9 +17,9 @@ This document replaces the Capacitor plan. Platform decisions are recorded in
 | Apps | `apps/mobile-customer`, `apps/mobile-provider` (Expo SDK 58, RN 0.88, New Architecture) |
 | Shared core | `packages/mobile-core`: typed API client, secure session, i18n, theme, hooks, UI primitives, push orchestration, format helpers |
 | Customer | Welcome, login, register, session restore, tab shell, home, bookings, vehicles (list + add with plate validation), account, language toggle, push opt-in |
-| Provider | Welcome/login/register, capability selection (Virtual Garage first), dashboard with availability + KYC summary, offers accept/decline, job detail with lifecycle actions and server-owned invoice finalization, account, KYC identifier submission with local camera/document demonstration |
+| Provider | Welcome/login/register, capability selection (Virtual Garage first) with canonical service selection and derived expertise, capability editing through the owner-only provider PATCH, saved capabilities on the account screen, dashboard with availability + KYC summary, offers accept/decline, job detail with lifecycle actions and server-owned invoice finalization, account, KYC identifier submission with local camera/document demonstration |
 | Build config | `app.config.ts`, `eas.json` (development/preview/production), CNG, deep-link schemes, Android `targetSdk 36`, iOS 16.4 |
-| Tests | 91 Node tests across core and both apps; `expo-doctor` 20/20 in both apps |
+| Tests | 174 Node tests across core and both apps (52 core, 51 customer, 71 provider); `expo-doctor` 20/20 in both apps |
 | Docs | ADR-0001…0006, this roadmap, README and V2 architecture/roadmap updates |
 
 **Not in this PR:** native maps, payment checkout UI, push delivery worker,

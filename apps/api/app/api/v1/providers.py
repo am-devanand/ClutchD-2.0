@@ -27,11 +27,18 @@ async def search(
     lat: float = Query(ge=-90, le=90),
     lon: float = Query(ge=-180, le=180),
     issue_tag: str | None = None,
+    service_id: str | None = None,
     kind: str | None = Query(default=None, pattern="^(mechanic|virtual_garage|physical_garage)$"),
     limit: int = Query(default=10, ge=1, le=30),
 ) -> list[ProviderMatchOut]:
     return await provider_service.search_providers(
-        db, lat=lat, lon=lon, issue_tag=issue_tag, kind=kind, limit=limit
+        db,
+        lat=lat,
+        lon=lon,
+        issue_tag=issue_tag,
+        service_id=service_id,
+        kind=kind,
+        limit=limit,
     )
 
 

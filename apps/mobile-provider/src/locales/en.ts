@@ -119,6 +119,25 @@ export const en = {
   "capability.error": "We could not create your service profile.",
   "capability.required": "A business name and location are required.",
   "capability.alreadyHave": "Already have a profile?",
+  "capability.servicesTitle": "Services you offer",
+  "capability.servicesHint":
+    "Choose every service you can complete. ClutchD sends you jobs for these services only.",
+  "capability.servicesRequired": "Choose at least one service.",
+  "capability.servicesUnknown":
+    "One of the chosen services is no longer available. Choose again.",
+  "capability.expertiseUnknown":
+    "One of the derived expertise values is not valid. Choose again.",
+  "capability.expertiseTitle": "Your expertise",
+  "capability.expertiseHint":
+    "ClutchD derives your expertise from the services you choose.",
+  "capability.expertiseEmpty": "Choose a service to see your expertise.",
+  "capability.editTitle": "Update your services",
+  "capability.editSubtitle":
+    "Change the services you offer. Your other profile details stay the same.",
+  "capability.save": "Save services",
+  "capability.saving": "Saving…",
+  "capability.loadingProfile": "Loading your services…",
+  "capability.notFound": "This service profile could not be found.",
 
   "offers.title": "Offers",
   "offers.empty": "No new offers",
@@ -233,6 +252,10 @@ export const en = {
     "Account deletion is scheduled for the production-readiness milestone. Contact support to remove your data now.",
   "account.version": "Version {version}",
   "account.switchProfile": "Switch profile",
+  "account.services": "Services you offer",
+  "account.servicesEmpty": "No services chosen yet.",
+  "account.expertise": "Expertise",
+  "account.editServices": "Edit services",
 
   "errors.network": "Check your internet connection and try again.",
   "errors.timeout": "The request took too long. Please try again.",
@@ -250,6 +273,13 @@ export const en = {
   "errors.not_found": "We could not find what you were looking for.",
   "errors.invalid_status": "This action is not available right now.",
   "errors.malformed": "The server sent an unexpected response.",
+  "errors.unknown_service": "One of the services is not valid. Choose again.",
+  "errors.unknown_expertise":
+    "One of the expertise values is not valid. Choose again.",
+  "errors.service_not_dispatchable":
+    "This service is not open for bookings yet.",
+  "errors.provider_exists":
+    "You already have this type of service profile.",
   "errors.storage": "Secure storage is unavailable on this device.",
   "errors.missing_api_url": "The app is missing its API configuration.",
   "errors.generic": "Something went wrong. Please try again.",
