@@ -138,7 +138,8 @@ jobs:
           DECLARE
             expected text[] := ARRAY[
               'audit_logs', 'auth_sessions', 'booking_events', 'booking_offers',
-              'bookings', 'device_tokens', 'notifications', 'outbox_events',
+              'bookings', 'deployment_identity', 'device_tokens',
+              'notifications', 'outbox_events',
               'password_reset_tokens', 'payments', 'payment_checkout_sessions',
               'payment_webhook_events',
               'physical_garage_details',
@@ -280,12 +281,16 @@ jobs:
           tests/test_payments_postgres_concurrency.py
           tests/test_booking_offers_postgres_concurrency.py
           tests/test_finalize_invoice_postgres_concurrency.py
-      - name: Payment, booking and invoice concurrency tests (must not skip)
+          tests/test_operations_postgres_concurrency.py
+          tests/test_mfa_session_postgres.py
+      - name: Payment, booking, invoice, operations and MFA session concurrency tests (must not skip)
         run: >
           pytest -q -ra
           tests/test_payments_postgres_concurrency.py
           tests/test_booking_offers_postgres_concurrency.py
           tests/test_finalize_invoice_postgres_concurrency.py
+          tests/test_operations_postgres_concurrency.py
+          tests/test_mfa_session_postgres.py
 
   web:
     name: Web (typecheck + unit + build)

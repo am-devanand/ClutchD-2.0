@@ -1,1 +1,1 @@
-"""Short-lived operational jobs run by systemd timers or compose one-shots."""
+"""Operational jobs: one-shot sweeps, recurring workers and admin bootstrap."""

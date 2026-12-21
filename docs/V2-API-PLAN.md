@@ -19,10 +19,21 @@ strings. Money always integer `*_paise`. Timestamps ISO-8601 UTC.
 - Mobile/API clients: `Authorization: Bearer <access token>`; no CSRF.
 - `POST /auth/refresh` rotates the refresh token. Replaying an already-rotated
   token revokes the whole session family.
+- Each session carries a server-side `mfa_verified` flag set only when its
+  login completed a TOTP challenge. Refresh rotation copies that flag
+  verbatim — it is never re-derived from `users.mfa_enabled` — and the access
+  token's `mfa` claim is honoured only when the session flag agrees.
+- `POST /auth/mfa/enable` enables MFA **and revokes every existing session
+  for the user, including the current one**, in the same transaction. The
+  caller must then log in again with password + TOTP; pre-enrolment access
+  tokens fail with `401 session_revoked` and pre-enrolment refresh tokens are
+  rejected. Clients must treat a successful enable as a logout.
 - `AuthDep` resolves the user from the bearer token or cookie; a missing/invalid
   session is `401` with `{"error": {"code": "unauthenticated"}}`.
-- Admin routes require the `admin` role **and** an `mfa: true` claim when
-  `ADMIN_MFA_REQUIRED=true`.
+- Admin routes require the `admin` role **and** verified MFA when
+  `ADMIN_MFA_REQUIRED=true`: `users.mfa_enabled` must be true *and* the
+  session must be MFA-verified (`auth.mfa` claim on an `mfa_verified`
+  session). The account flag alone never grants admin access.
 
 ### Authorization
 
@@ -108,7 +119,7 @@ returns `409 already_paid`.
 | POST | `/password/forgot` | none | always generic; stores hashed code; 5/min |
 | POST | `/password/reset` | none | code + new password; 204 |
 | POST | `/mfa/setup` | user | returns TOTP secret + `otpauth://` URI once |
-| POST | `/mfa/enable` | user | verifies a TOTP code and enables MFA; 204 |
+| POST | `/mfa/enable` | user | verifies a TOTP code, enables MFA, revokes all sessions for the user (incl. current); 204 — re-login with password + TOTP required |
 
 `TokenOut` returns user, roles, expiry and (for non-web clients) the access and
 refresh tokens. Web clients rely on cookies; tokens are never written to
@@ -315,8 +326,17 @@ sweep then persists the change:
 
 - `python -m app.jobs.expire_offers` opens its own session, expires lapsed
   pending offers, moves searching bookings with no remaining live offer to
-  `expired` (one `system` event each) and exits. It is idempotent, so repeated
-  or overlapping ticks are safe.
+  `expired` (one `system` event each) and exits. `python -m
+  app.jobs.expire_offers_worker` runs the same sweep every
+  `OFFER_EXPIRY_INTERVAL_SECONDS` (default 60) until `SIGTERM`/`SIGINT`; a
+  failed sweep is logged and retried with a capped backoff. Both paths take a
+  PostgreSQL session-scoped advisory lease on a dedicated connection and run
+  the entire sweep on that same connection, committing and then unlocking it,
+  so a second worker, an overlapping systemd tick or a manual run cannot sweep
+  concurrently and the lock is provably held for the whole transaction. The
+  sweep is also idempotent, so repeated or overlapping ticks are safe even
+  without the lease. One sweep processes at most 500 bookings (about 500/min at
+  the default interval); a larger backlog drains across ticks.
 - A scheduled booking is only closed once `scheduled_at − TTL <= now`, even if
   its offer rows are missing or were written with the shorter immediate TTL by
   an older build. The sweep cannot end a scheduled acceptance window early.
@@ -351,11 +371,15 @@ sweep then persists the change:
   `Persistent=` to `OnCalendar=` timers; for this `OnBootSec` /
   `OnUnitActiveSec` pair a missed tick is not replayed, which is acceptable only
   because the sweep is idempotent and the next minute's tick catches up.
-- Locally `infra/docker-compose.yml` has an `expire-offers` oneshot service that
-  runs after `migrate`. This is deliberately not an in-process timer, so scaling
-  API workers cannot multiply it.
+- Locally `infra/docker-compose.yml` runs a long-lived `expire-offers` worker
+  after `migrate`, restarting it if it exits. This is deliberately not an
+  in-process timer, so scaling API workers cannot multiply it, and the advisory
+  lease keeps it safe alongside the systemd timer. Operational checks (logs,
+  lease skips, backlog SQL) are in `docs/STAGING-OPERATIONS.md`.
 - `POST /admin/offers/sweep` is the audited manual trigger for operations and
-  tests and calls the same `expire_stale_offers()` function.
+  tests and calls the same `expire_stale_offers()` function. It deliberately
+  runs inside the request transaction without the advisory lease; the booking
+  row locks and conditional updates keep it safe alongside a worker.
 
 The sweep locks each candidate booking before touching its offers, the same
 order as accept and cancel, so an accept holding a booking row cannot deadlock
@@ -503,8 +527,8 @@ CSRF-exempt because it is token-authenticated and carries no cookie.
 
 ### 2.9 Admin — `/api/v1/admin`
 
-All routes require `admin` + MFA claim (when enabled) and write audit entries
-for mutations.
+All routes require `admin` + MFA. `ADMIN_MFA_REQUIRED` is on by default and
+`APP_ENV=production` refuses to boot with it off. Mutations write audit entries.
 
 | Method | Path | Notes |
 | --- | --- | --- |
@@ -526,6 +550,31 @@ for mutations.
 unrelated topics, resolves payment/booking links from validated identifiers, and
 marks exhausted unknown orders as terminal while duplicate manual references
 remain `manual_review`. It performs no capture, refund or automatic resolution.
+
+#### First-administrator bootstrap (CLI, no route)
+
+A fresh deployment has no administrator, so the role API cannot be used. The
+only exception is an out-of-band CLI:
+
+```bash
+python -m app.cli.bootstrap_admin --email first-admin@example.com
+```
+
+It requires **both** `DEPLOYMENT_ENV=staging` from the loaded configuration and
+a `deployment_identity` row whose `environment` is `staging`. The database
+identity is recorded once by `python -m app.cli.init_deployment_identity
+--environment staging` on a newly provisioned database and cannot be relabelled.
+The process marker alone is never sufficient, so an inline
+`DEPLOYMENT_ENV=staging` cannot unlock a production database. Missing, unknown
+or mismatched identities fail closed.
+
+The target must be an exact, existing, active account with `mfa_enabled=true`;
+the bootstrap has no parameter that relaxes MFA. It refuses if any administrator
+already exists, serialises concurrent attempts with a transaction-scoped
+advisory lock, and writes the `role_assignments` row and the `admin.bootstrap`
+audit row in one transaction. Before writing, the CLI prints the non-secret
+database identifier and identity and asks the operator to type the database name.
+Exit codes are `0` granted, `1` refused and `2` wrong process environment.
 
 ### 2.10 WebSocket
 

@@ -71,7 +71,10 @@ async def get_auth(request: Request, db: SessionDep) -> AuthContext:
         user_id=user.id,
         session_id=auth_session.id,
         roles=tuple(role_names(user)),
-        mfa=bool(payload.get("mfa")),
+        # MFA assurance requires BOTH the signed claim and the server-side
+        # session flag to agree. Legacy tokens minted from ``mfa_enabled``
+        # alone cannot pass: their sessions were migrated as unverified.
+        mfa=bool(payload.get("mfa")) and bool(auth_session.mfa_verified),
         user=user,
     )
 
@@ -80,15 +83,25 @@ AuthDep = Annotated[AuthContext, Depends(get_auth)]
 
 
 def require_roles(*required: str) -> Callable[..., AuthContext]:
-    """Dependency factory. Admin access additionally requires MFA in production
-    (and by default everywhere, per ``ADMIN_MFA_REQUIRED``)."""
+    """Dependency factory. Admin access always requires MFA in production and
+    by default everywhere, per ``ADMIN_MFA_REQUIRED``. Production cannot disable
+    the setting at all: ``Settings`` refuses to load it.
+
+    When mandatory, BOTH the account flag (``user.mfa_enabled``) and the
+    session's verified MFA assurance (``auth.mfa``: signed claim on an
+    MFA-verified session, see ``get_auth``) must be true. The database flag
+    alone never grants MFA assurance.
+    """
 
     async def _dependency(auth: AuthDep) -> AuthContext:
         if not set(required) & set(auth.roles):
             raise ApiError("forbidden", "You do not have access to this resource", status_code=403)
         if "admin" in required:
             settings = get_settings()
-            if settings.admin_mfa_required and not getattr(auth.user, "mfa_enabled", False):
+            mfa_mandatory = settings.admin_mfa_required or settings.app_env == "production"
+            if mfa_mandatory and not (
+                getattr(auth.user, "mfa_enabled", False) and auth.mfa
+            ):
                 raise ApiError(
                     "mfa_required",
                     "Admin accounts must enable MFA before using admin endpoints",

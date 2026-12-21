@@ -3,6 +3,7 @@
 from app.models.booking import Booking, BookingEvent, BookingOffer
 from app.models.misc import (
     AuditLog,
+    DeploymentIdentity,
     DeviceToken,
     Notification,
     OutboxEvent,
@@ -29,6 +30,7 @@ __all__ = [
     "Booking",
     "BookingEvent",
     "BookingOffer",
+    "DeploymentIdentity",
     "DeviceToken",
     "Notification",
     "OutboxEvent",

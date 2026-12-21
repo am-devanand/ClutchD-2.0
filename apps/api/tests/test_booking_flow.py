@@ -21,8 +21,10 @@ async def make_admin(db) -> str:
     user.roles.append(RoleAssignment(role="admin"))
     db.add(user)
     await db.flush()
+    # Fixture shortcut for an admin who completed MFA login: the session and
+    # its access-token claim must both carry verified assurance.
     access, _refresh, _csrf, _ttl = await issue_session(
-        db, user, user_agent="test", ip_address="127.0.0.1"
+        db, user, user_agent="test", ip_address="127.0.0.1", mfa_verified=True
     )
     await db.commit()
     return access

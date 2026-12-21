@@ -60,14 +60,18 @@ real provider can accept, serve and get paid; an admin can verify and audit.
       Re-dispatch is locked on the booking row and rejected after the cutoff with
       `409 booking_window_closed`; no automatic repeated-dispatch rounds yet.
       Runnable via the systemd timer (a repository asset, not confirmed
-      deployed), the Compose `expire-offers` oneshot and the audited
-      `POST /admin/offers/sweep`.
+      deployed), the Compose `expire-offers` recurring worker and the audited
+      `POST /admin/offers/sweep`. The worker and one-shot share a PostgreSQL
+      advisory lease on the same connection that runs the sweep, process at
+      most 500 bookings per sweep, retry failures with capped backoff and stop
+      gracefully.
 - [x] Service-aware matching: a booking with `service_id` and no `issue_tag`
       resolves the canonical service expertise and offers the job only to
       providers with that expertise. An issue tag still wins when it carries an
-      expertise. Unknown services and services with no expertise mapping fail
-      closed (`422 unknown_service`, `422 service_not_dispatchable`) instead of
-      matching every available provider.
+      expertise. Unknown services fail closed (`422 unknown_service`) even with
+      a valid issue tag, and services with no expertise mapping fail closed
+      (`422 service_not_dispatchable`) when they are the only matching input,
+      instead of matching every available provider.
 - [ ] Product decision needed: services without an expertise (`towing`) cannot be
       dispatched yet; they are rejected instead of broadcast.
 - [ ] Customer notification when an offer/booking expires (the worker does not
