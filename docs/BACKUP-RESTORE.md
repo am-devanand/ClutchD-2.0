@@ -183,7 +183,10 @@ double-lock confusion. One holder, one lock: the scripts.
 
 The scheduled backup runs the pair wrapper (`scripts/backup.sh`), which
 acquires the lock **once** and holds it across both the PostgreSQL and
-Caddy operations (children inherit it via `BACKUP_LOCK_INHERITED=1`, so
+Caddy operations (children inherit it via `BACKUP_LOCK_INHERITED=1` — and
+the child verifies fd 9 really is that locked file, same device+inode with
+the flock actually held, so the variable alone, e.g. injected via the env
+file, can never bypass locking), so
 there is no nested flock and no deadlock). Running the two scripts
 manually one after another still serializes each operation individually,
 but the pair is not atomic then — use the wrapper when both must complete
@@ -258,10 +261,14 @@ drill refuses before downloading anything. It then
 validates essential tables (`users`, `bookings`, `audit_logs`,
 `alembic_version`, `deployment_identity` by default), the migration
 revision, the restored deployment identity against `--environment`, and the
-PostGIS extension. A `pg_restore` that fails *only* with
-unrecognized-configuration-parameter errors (a newer client dumping GUCs an
-older server rejects, e.g. `transaction_timeout`) is tolerated because the
-validation is authoritative; any other restore error fails the drill. On validation failure the scratch database is **retained
+PostGIS extension. A `pg_restore` that fails *only* with the exact known
+compatibility diagnostics — unrecognized `transaction_timeout`, its
+`Command was:` continuation, and the matching `errors ignored on restore: N`
+summary (a newer client dumping GUCs an older server rejects) — is tolerated
+because the validation is authoritative; **every** non-empty stderr line
+must match one of those forms, so empty stderr, `Killed`, `Terminated`,
+unknown warnings, fatal messages, or mixed genuine errors all fail the drill
+with the scratch retained. On validation failure the scratch database is **retained
 and named** in the output for investigation — never silently deleted.
 `--cleanup-scratch` (explicit, post-validation only) drops only that
 drill-named scratch.

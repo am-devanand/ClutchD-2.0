@@ -175,8 +175,33 @@ validate_common_config() {
 acquire_backup_lock() {
     local lock_file="${BACKUP_LOCK_FILE:-/var/lock/clutchd-backup.lock}"
     if [ "${BACKUP_LOCK_INHERITED:-0}" = "1" ]; then
-        # Set only by scripts/backup.sh after it acquired the lock itself;
-        # child scripts share the parent's fd-held lock (no nested flock).
+        # Claimed inherited lock (set by scripts/backup.sh after it acquired
+        # the lock itself). An environment variable alone must NEVER bypass
+        # locking — it can be injected via backup.env or a systemd
+        # EnvironmentFile — so verify the descriptor before trusting it:
+        #   1. fd 9 is open in this process;
+        #   2. fd 9 refers to the same underlying file (device+inode) as the
+        #      configured lock file;
+        #   3. the lock is actually held: a fresh flock attempt on a separate
+        #      open must FAIL (if it succeeds, nobody holds it and the claim
+        #      is false — and we remove that probe lock immediately).
+        # Genuine wrapper children inherit fd 9 (same open file description
+        # as the wrapper's lock), so all three hold there; anything else
+        # fails closed instead of silently skipping mutual exclusion.
+        local fd_target="" file_id="" fd_id=""
+        if [ -e "/proc/self/fd/9" ]; then
+            fd_target="$(readlink "/proc/self/fd/9" 2>/dev/null || true)"
+        fi
+        if [ -n "$fd_target" ] && [ -f "$lock_file" ]; then
+            file_id="$(stat -c '%d:%i' "$lock_file" 2>/dev/null || stat -f '%d:%i' "$lock_file" 2>/dev/null || true)"
+            fd_id="$(stat -c '%d:%i' "$fd_target" 2>/dev/null || stat -f '%d:%i' "$fd_target" 2>/dev/null || true)"
+        fi
+        if [ -z "$fd_target" ] || [ -z "$file_id" ] || [ "$file_id" != "$fd_id" ]; then
+            die 1 "invalid inherited lock: fd 9 does not refer to $lock_file; refusing to bypass locking (BACKUP_LOCK_INHERITED is only valid from scripts/backup.sh)"
+        fi
+        if flock -n "$lock_file" true 2>/dev/null; then
+            die 1 "invalid inherited lock: $lock_file is not actually locked (fd 9 claim unverified); refusing to bypass locking"
+        fi
         info "backup lock inherited from wrapper file=$lock_file"
         export BACKUP_LOCK_FILE_HELD="$lock_file"
         return 0

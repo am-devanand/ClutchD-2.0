@@ -445,6 +445,12 @@ def _pg_restore_stub(ctx, mode: str) -> str:
     pg_bin = _pg_bin_dir()
     real = str(pg_bin / "pg_restore") if pg_bin else (shutil.which("pg_restore") or "")
     stub = ctx["tmp"] / f"pg_restore_stub_{mode}"
+    COMPAT_LINES = (
+        'printf \'%s\\\\n\' \'pg_restore: error: unrecognized configuration '
+        'parameter "transaction_timeout"\' >&2\n'
+        "printf '%s\\\\n' 'Command was: SET transaction_timeout = 0;' >&2\n"
+        "printf '%s\\\\n' 'pg_restore: warning: errors ignored on restore: 1' >&2\n"
+    )
     if mode == "compat_only":
         body = f"""#!/bin/sh
 err="$(mktemp)"
@@ -456,6 +462,19 @@ printf '%s\\n' 'Command was: SET transaction_timeout = 0;' >&2
 printf '%s\\n' 'pg_restore: warning: errors ignored on restore: 1' >&2
 exit 1
 """
+    elif mode in ("compat_killed", "compat_terminated", "compat_arbitrary", "compat_fatal"):
+        extra = {
+            "compat_killed": "Killed",
+            "compat_terminated": "Terminated",
+            "compat_arbitrary": "some unexpected diagnostic output",
+            "compat_fatal": "pg_restore: fatal: could not open dump file: No such file",
+        }[mode]
+        body = (
+            "#!/bin/sh\n"
+            + COMPAT_LINES
+            + f"printf '%s\\n' '{extra}' >&2\n"
+            + "exit 1\n"
+        )
     elif mode == "mixed":
         body = """#!/bin/sh
 printf '%s\\n' 'pg_restore: error: unrecognized configuration parameter "transaction_timeout"' >&2
@@ -1177,6 +1196,103 @@ async def test_pg_restore_terminated_fails_closed(backup_env) -> None:
     run_init(backup_env)
     backup_postgres(backup_env)
     stub = _pg_restore_stub(backup_env, "terminated")
+    drill = run_script(
+        backup_env,
+        "restore-drill.sh",
+        "--environment",
+        "staging",
+        env_extra={"PG_RESTORE_BIN": stub},
+    )
+    assert drill.returncode != 0
+    assert "validation=passed" not in drill.stdout
+    assert "SCRATCH DATABASE RETAINED" in drill.stderr
+
+
+# ── Inherited-lock verification (env var alone must never bypass) ──────────
+
+
+@pytest.mark.asyncio
+async def test_inherited_lock_env_without_fd_fails_closed(backup_env) -> None:
+    result = run_script(
+        backup_env,
+        "backup-snapshots.sh",
+        env_extra={"BACKUP_LOCK_INHERITED": "1"},
+    )
+    assert result.returncode == 1
+    assert "invalid inherited lock" in result.stderr
+
+
+@pytest.mark.asyncio
+async def test_inherited_lock_from_backup_env_fails_closed(backup_env) -> None:
+    backup_env["write_envs"](BACKUP_LOCK_INHERITED="1")
+    result = run_script(backup_env, "backup-snapshots.sh")
+    assert result.returncode == 1
+    assert "invalid inherited lock" in result.stderr
+
+
+# ── Strict pg_restore classification: compat + anything else fails ─────────
+
+
+@pytest.mark.asyncio
+async def test_pg_restore_compat_plus_killed_fails_closed(backup_env) -> None:
+    run_init(backup_env)
+    backup_postgres(backup_env)
+    stub = _pg_restore_stub(backup_env, "compat_killed")
+    drill = run_script(
+        backup_env,
+        "restore-drill.sh",
+        "--environment",
+        "staging",
+        env_extra={"PG_RESTORE_BIN": stub},
+    )
+    assert drill.returncode != 0
+    assert "validation=passed" not in drill.stdout
+    assert "SCRATCH DATABASE RETAINED" in drill.stderr
+
+
+@pytest.mark.asyncio
+async def test_pg_restore_compat_plus_terminated_fails_closed(
+    backup_env,
+) -> None:
+    run_init(backup_env)
+    backup_postgres(backup_env)
+    stub = _pg_restore_stub(backup_env, "compat_terminated")
+    drill = run_script(
+        backup_env,
+        "restore-drill.sh",
+        "--environment",
+        "staging",
+        env_extra={"PG_RESTORE_BIN": stub},
+    )
+    assert drill.returncode != 0
+    assert "validation=passed" not in drill.stdout
+    assert "SCRATCH DATABASE RETAINED" in drill.stderr
+
+
+@pytest.mark.asyncio
+async def test_pg_restore_compat_plus_arbitrary_output_fails_closed(
+    backup_env,
+) -> None:
+    run_init(backup_env)
+    backup_postgres(backup_env)
+    stub = _pg_restore_stub(backup_env, "compat_arbitrary")
+    drill = run_script(
+        backup_env,
+        "restore-drill.sh",
+        "--environment",
+        "staging",
+        env_extra={"PG_RESTORE_BIN": stub},
+    )
+    assert drill.returncode != 0
+    assert "validation=passed" not in drill.stdout
+    assert "SCRATCH DATABASE RETAINED" in drill.stderr
+
+
+@pytest.mark.asyncio
+async def test_pg_restore_compat_plus_fatal_fails_closed(backup_env) -> None:
+    run_init(backup_env)
+    backup_postgres(backup_env)
+    stub = _pg_restore_stub(backup_env, "compat_fatal")
     drill = run_script(
         backup_env,
         "restore-drill.sh",

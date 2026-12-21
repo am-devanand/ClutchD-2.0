@@ -221,28 +221,33 @@ if [ "$restore_rc" -ne 0 ]; then
     # pg_restore errors do not contain credentials (PGPASSFILE is used), so
     # surfacing the tail is safe and is what an operator needs to act on.
     tail -n 10 "$restore_err" | while IFS= read -r line; do warn "pg_restore: $line"; done
-    # Tolerated ONLY when the failure is provably just the newer-client GUC
-    # class: at least one explicit `unrecognized configuration parameter`
-    # diagnostic, and EVERY pg_restore/ERROR/FATAL diagnostic line belongs
-    # to that class (its `Command was:` continuation and the
-    # `errors ignored on restore` summary are part of the known form).
-    # Empty stderr, `Killed`/`Terminated`, fatal diagnostics without the
-    # word "error", and any unrelated diagnostic all fail closed — missing
-    # matches are never treated as success, and validation below remains
-    # authoritative for the tolerated case.
+    # Strict classification: EVERY non-empty stderr line must match one of
+    # the three known compatibility forms, exactly:
+    #   1. an unrecognized-GUC error for "transaction_timeout";
+    #   2. its `Command was: SET transaction_timeout = 0;` continuation;
+    #   3. the `errors ignored on restore: N` summary, with N equal to the
+    #      number of form-1 lines.
+    # Anything else — unprefixed output (`Killed`, `Terminated`, arbitrary
+    # text), unknown warnings, fatal messages, unrelated errors, or empty
+    # stderr — fails closed. Validation below remains authoritative for the
+    # one tolerated case.
     counts="$(awk '
-        /pg_restore:|ERROR:|FATAL:|fatal:/ {
-            if (/unrecognized configuration parameter/) benign++;
-            else if (/errors ignored on restore/) benign++;
-            else real++;
+        NF == 0 { next }
+        /^pg_restore: error:/ && /unrecognized configuration parameter "transaction_timeout"/ { benign++; next }
+        /^Command was: SET transaction_timeout = 0;$/ { next }
+        /^pg_restore: warning: errors ignored on restore: [0-9]+$/ {
+            summary++;
+            match($0, /[0-9]+$/); reported = substr($0, RSTART);
+            next
         }
-        END { print (real + 0), (benign + 0) }' "$restore_err")"
-    real_errors="${counts%% *}"
-    benign_errors="${counts##* }"
-    if [ "$real_errors" -gt 0 ] || [ "$benign_errors" -eq 0 ]; then
-        fail_retain "pg_restore into $target_db failed (real_errors=$real_errors unrecognized_guc_errors=$benign_errors); scratch retained for investigation"
+        { bad++ }
+        END { print (bad + 0), (benign + 0), (reported + 0), (summary + 0) }' "$restore_err")"
+    read -r bad_lines benign_errors reported_errors summary_lines <<<"$counts"
+    if [ "$bad_lines" -gt 0 ] || [ "$benign_errors" -eq 0 ] \
+        || [ "$summary_lines" -ne 1 ] || [ "$reported_errors" -ne "$benign_errors" ]; then
+        fail_retain "pg_restore into $target_db failed outside the known compatibility class (unexpected_lines=$bad_lines unrecognized_guc_errors=$benign_errors summary_lines=$summary_lines reported=$reported_errors); scratch retained for investigation"
     fi
-    warn "pg_restore reported only unrecognized-configuration-parameter errors (client newer than server); continuing to validation"
+    warn "pg_restore reported only the known transaction_timeout compatibility errors; continuing to validation"
 fi
 info "pg_restore complete target=$target_db"
 

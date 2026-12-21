@@ -2170,6 +2170,17 @@ created 0750 by systemd, env visible, Restic init+backup succeeded under
 `ProtectSystem=strict`); the test harness now runs Restic with a configured
 `RESTIC_CACHE_DIR` and asserts it is populated.
 
+Last correctness pass (same day): `BACKUP_LOCK_INHERITED=1` alone no longer
+bypasses locking — the inherited path verifies fd 9 is open, refers to the
+same device+inode as the configured lock file, and that the lock is
+actually held (a probe flock must fail), else it fails closed; values
+injected via backup.env/systemd EnvironmentFile are therefore inert.
+`pg_restore` stderr classification is now line-strict: every non-empty line
+must be the exact `transaction_timeout` diagnostic, its `Command was:`
+continuation, or the `errors ignored on restore: N` summary with N matching
+the diagnostic count — compat+Killed/Terminated/arbitrary/fatal all fail
+closed with the scratch retained. Backup tests: **41 passed**.
+
 Final safety remediation (same day, F-1…F-5): the shared lock no longer
 falls back to `/tmp` (per-service under `PrivateTmp`) — the configured lock
 file is opened directly and the run fails closed if it cannot be, proven by
