@@ -89,7 +89,7 @@ load_backup_config() {
     export BACKUP_DB_MODE="${BACKUP_DB_MODE:-compose}"
     export DEPLOYMENT_ENV="${DEPLOYMENT_ENV:-}"
     export POSTGRES_USER="${POSTGRES_USER:-clutchd}"
-    export POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-}"
+    POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-}"
     export POSTGRES_DB="${POSTGRES_DB:-clutchd}"
     export POSTGRES_HOST_IP="${POSTGRES_HOST_IP:-127.0.0.1}"
     export POSTGRES_PORT="${POSTGRES_PORT:-5432}"
@@ -104,6 +104,11 @@ load_backup_config() {
     export PG_DUMP_BIN="${PG_DUMP_BIN:-pg_dump}"
     export PG_RESTORE_BIN="${PG_RESTORE_BIN:-pg_restore}"
     export PSQL_BIN="${PSQL_BIN:-psql}"
+    # The DB password stays a shell variable only: sourcing the env files
+    # (set -a) exports it, so explicitly drop the export attribute. Child
+    # processes must never inherit it; direct-mode auth goes through the
+    # short-lived PGPASSFILE built by run_direct_pg from this variable.
+    export -n POSTGRES_PASSWORD
 }
 
 validate_common_config() {

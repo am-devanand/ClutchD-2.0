@@ -30,8 +30,8 @@ Two env files are involved. Both are shell-safe `KEY=value` files:
 
 | File | Holds | Mode |
 |---|---|---|
-| Application `.env` (existing, e.g. `/etc/clutchd/clutchd.env`) | `POSTGRES_*`, `DEPLOYMENT_ENV`, ports | `600`, never committed |
-| Backup env (`/etc/clutchd/backup.env`, template: `.env.backup.example`) | `RESTIC_REPOSITORY`, `RESTIC_PASSWORD_FILE`, `AWS_*`, retention, `BACKUP_DB_MODE` | `600`, never committed |
+| Application `.env` (existing, e.g. `/etc/clutchd/clutchd.env`) | `POSTGRES_*`, `DEPLOYMENT_ENV`, ports | `clutchd:clutchd 600`, never committed |
+| Backup env (`/etc/clutchd/backup.env`, template: `.env.backup.example`) | `RESTIC_REPOSITORY`, `RESTIC_PASSWORD_FILE`, `AWS_*`, retention, `BACKUP_DB_MODE` | `clutchd:clutchd 600`, never committed |
 
 Never print the password file or cloud keys; the scripts only ever log
 whether they are set/unset, and redact repository URLs.
@@ -39,8 +39,8 @@ whether they are set/unset, and redact repository URLs.
 Restic password file:
 
 ```bash
-openssl rand -base64 32 > /etc/clutchd/restic-password   # example generation
-chmod 600 /etc/clutchd/restic-password
+sudo install -o clutchd -g clutchd -m 0600 /dev/null /etc/clutchd/restic-password
+sudo -u clutchd sh -c 'openssl rand -base64 32 > /etc/clutchd/restic-password'   # generate as clutchd so the file stays clutchd-owned
 ```
 
 ### Credential file ownership (systemd runs as `clutchd`)
@@ -120,7 +120,7 @@ repository lock handling surfaces as an error to investigate, not a success.
 After the deployment identity exists and the bucket exists:
 
 ```bash
-cp .env.backup.example /etc/clutchd/backup.env   # fill in; chmod 600
+sudo install -o clutchd -g clutchd -m 0600 .env.backup.example /etc/clutchd/backup.env   # then fill in values on the host
 BACKUP_ENV_FILE=/etc/clutchd/backup.env scripts/backup-init.sh
 ```
 

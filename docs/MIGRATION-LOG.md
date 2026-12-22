@@ -2190,6 +2190,14 @@ enforcement (diagnostics = Command-was continuations = summary count,
 exactly one summary), so suffixes, missing/duplicate continuations, and
 bad counts all fail closed. Backup tests: **47 passed** locally.
 
+Final observations (same day): runbook credential examples now uniformly
+create files `clutchd:clutchd` 0600 under `/etc/clutchd` 0750 (no
+root-owned creation examples remain), and `POSTGRES_PASSWORD` is kept as an
+unexported shell variable — direct-mode auth uses the temporary `0600`
+PGPASSFILE only, compose mode reads its explicit `--env-file` as before;
+a guard-stub `psql` regression test proves children no longer inherit it.
+Backup tests: **48 passed**.
+
 Final safety remediation (same day, F-1…F-5): the shared lock no longer
 falls back to `/tmp` (per-service under `PrivateTmp`) — the configured lock
 file is opened directly and the run fails closed if it cannot be, proven by
