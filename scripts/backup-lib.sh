@@ -108,7 +108,11 @@ load_backup_config() {
     # (set -a) exports it, so explicitly drop the export attribute. Child
     # processes must never inherit it; direct-mode auth goes through the
     # short-lived PGPASSFILE built by run_direct_pg from this variable.
+    # Likewise remove any inherited PGPASSWORD (even an empty one): libpq
+    # would otherwise prefer it over PGPASSFILE, and an empty-but-present
+    # variable is still inherited environment we do not control.
     export -n POSTGRES_PASSWORD
+    unset PGPASSWORD
 }
 
 validate_common_config() {
@@ -242,7 +246,7 @@ run_direct_pg() {
     esc_user="$(printf '%s' "${POSTGRES_USER}" | sed 's/\\/\\\\/g; s/:/\\:/g')"
     esc_pass="$(printf '%s' "${POSTGRES_PASSWORD}" | sed 's/\\/\\\\/g; s/:/\\:/g')"
     printf '%s:%s:*:%s:%s\n' "$esc_host" "${POSTGRES_PORT}" "$esc_user" "$esc_pass" > "$pf"
-    PGHOST="${POSTGRES_HOST_IP}" PGPORT="${POSTGRES_PORT}" \
+    env -u PGPASSWORD PGHOST="${POSTGRES_HOST_IP}" PGPORT="${POSTGRES_PORT}" \
     PGUSER="${POSTGRES_USER}" PGPASSFILE="$pf" "$@" || rc=$?
     rm -f "$pf"
     return "$rc"

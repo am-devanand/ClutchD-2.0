@@ -1394,29 +1394,42 @@ async def test_inherited_fd_unlocked_while_other_holds_fails_closed(
 
 
 @pytest.mark.asyncio
-async def test_postgres_password_not_inherited_by_children(backup_env) -> None:
-    """POSTGRES_PASSWORD stays a shell variable in the scripts: child
-    processes (psql/pg_dump/restic) must not inherit it, while direct-mode
-    auth still succeeds via the temporary PGPASSFILE."""
+@pytest.mark.parametrize(
+    "pgpassword",
+    [None, "", "injected-wrong-password"],
+    ids=["absent", "empty", "nonempty"],
+)
+async def test_postgres_password_not_inherited_by_children(
+    backup_env, pgpassword
+) -> None:
+    """POSTGRES_PASSWORD/PGPASSWORD must not reach child processes, in any
+    form (absent, empty-but-present, or non-empty); direct auth succeeds
+    exclusively via the temporary 0600 PGPASSFILE."""
     run_init(backup_env)
     pg_bin = _pg_bin_dir()
     real_psql = str(pg_bin / "psql") if pg_bin else shutil.which("psql")
     stub = backup_env["tmp"] / "psql_guard"
     stub.write_text(
         "#!/bin/sh\n"
-        'if [ -n "${POSTGRES_PASSWORD+set}" ]; then\n'
-        '  echo "POSTGRES_PASSWORD leaked to child process" >&2; exit 9;\n'
+        'if [ "${POSTGRES_PASSWORD+x}" = "x" ]; then\n'
+        '  echo "POSTGRES_PASSWORD present in child environment" >&2; exit 9;\n'
         "fi\n"
-        'if [ -n "${PGPASSWORD:-}" ]; then\n'
-        '  echo "PGPASSWORD leaked to child process" >&2; exit 9;\n'
+        'if [ "${PGPASSWORD+x}" = "x" ]; then\n'
+        '  echo "PGPASSWORD present in child environment" >&2; exit 9;\n'
+        "fi\n"
+        'if [ -z "${PGPASSFILE:-}" ]; then\n'
+        '  echo "PGPASSFILE missing in child environment" >&2; exit 8;\n'
         "fi\n"
         f'exec "{real_psql}" "$@"\n'
     )
     stub.chmod(0o755)
 
+    env_extra: dict[str, str] = {"PSQL_BIN": str(stub)}
+    if pgpassword is not None:
+        env_extra["PGPASSWORD"] = pgpassword
     result = run_script(
         backup_env,
         "backup-snapshots.sh",
-        env_extra={"PSQL_BIN": str(stub)},
+        env_extra=env_extra,
     )
     assert result.returncode == 0, result.stderr
