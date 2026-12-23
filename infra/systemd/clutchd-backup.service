@@ -1,0 +1,38 @@
+[Unit]
+Description=ClutchD encrypted backup (PostgreSQL + Caddy state to Restic)
+Documentation=file:///srv/clutchd/docs/BACKUP-RESTORE.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=clutchd
+Group=clutchd
+WorkingDirectory=/srv/clutchd
+EnvironmentFile=/etc/clutchd/backup.env
+Environment=BACKUP_ENV_FILE=/etc/clutchd/backup.env
+Environment=CLUTCHD_ENV_FILE=/etc/clutchd/clutchd.env
+# Mutual exclusion is the backup scripts' flock (/var/lock/clutchd-backup.lock,
+# held via fd for the wrapper's whole lifetime; contenders exit 75). The
+# wrapper (scripts/backup.sh) acquires it once for BOTH the PostgreSQL and
+# Caddy operations — no ExecStartPre lock (that would only hold while `true`
+# runs) and no nested flock in the child scripts (BACKUP_LOCK_INHERITED).
+ExecStart=/srv/clutchd/scripts/backup.sh
+
+# Restic cache: systemd creates /var/cache/clutchd-restic owned by the
+# service user (mode below) and it stays writable under ProtectSystem=strict.
+CacheDirectory=clutchd-restic
+CacheDirectoryMode=0750
+Environment=RESTIC_CACHE_DIR=/var/cache/clutchd-restic
+
+# Hardening: scripts only need the repo, the lock file and the network.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lock/clutchd-backup.lock
