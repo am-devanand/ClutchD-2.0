@@ -2194,8 +2194,7 @@ Final observations (same day): runbook credential examples now uniformly
 create files `clutchd:clutchd` 0600 under `/etc/clutchd` 0750 (no
 root-owned creation examples remain), and `POSTGRES_PASSWORD` is kept as an
 unexported shell variable — direct-mode auth uses the temporary `0600`
-PGPASSFILE only, compose mode reads its explicit `--env-file` as before;
-a guard-stub `psql` regression test proves children no longer inherit it.
+PGPASSFILE only, compose mode reads its explicit `--env-file` as before.
 Follow-up: inherited `PGPASSWORD` (even empty-but-present, which a
 non-empty-string check misses) is now explicitly unset after config load
 and stripped via `env -u` in `run_direct_pg`, so direct auth uses the
@@ -2211,8 +2210,6 @@ its first action (pure-Bash root resolution, parameter-expansion sourcing
 in every entry script) so even `dirname`/`stat` helpers spawned during
 initialization cannot inherit either password variable — proven with PATH
 shims. Backup tests: **52 passed**.
-a guard-stub `psql` regression test proves children no longer inherit it.
-Backup tests: **48 passed**.
 
 Final safety remediation (same day, F-1…F-5): the shared lock no longer
 falls back to `/tmp` (per-service under `PrivateTmp`) — the configured lock

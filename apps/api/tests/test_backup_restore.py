@@ -1519,4 +1519,5 @@ async def test_early_helper_processes_receive_no_password_vars(backup_env) -> No
     assert result.returncode == 0, result.stderr
     log = marker.read_text()
     assert "ran stat" in log  # instrumentation really engaged
+    assert "ran dirname" in log
     assert "LEAK" not in log
