@@ -13,7 +13,7 @@ import {
 import * as Location from "expo-location";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useRef, useState } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, Switch, View } from "react-native";
 
 import { ScreenHeader } from "../../src/components/screen-header.tsx";
 import {
@@ -21,13 +21,15 @@ import {
   capabilityOptions,
   expertiseForServices,
   expertiseForUpdate,
+  parseVehicleCapacity,
   unknownExpertiseIds,
   unknownServiceIds,
+  vgFormValues,
 } from "../../src/lib/capabilities.ts";
 import { messageKeyFor } from "../../src/lib/errors.ts";
 import {
   createProvider,
-  updateCapabilities,
+  updateProviderProfile,
 } from "../../src/lib/providers-api.ts";
 import { useI18n } from "../../src/providers/i18n-provider.tsx";
 import { useProviders } from "../../src/providers/provider-provider.tsx";
@@ -65,6 +67,10 @@ export default function CapabilityScreen() {
   const [coords, setCoords] = useState<{ lat: number; lon: number } | null>(
     null,
   );
+  const [locationChanged, setLocationChanged] = useState(false);
+  const [vgCapacity, setVgCapacity] = useState("0");
+  const [accessHours, setAccessHours] = useState("");
+  const [pickupAvailable, setPickupAvailable] = useState(false);
   const [locating, setLocating] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -77,12 +83,24 @@ export default function CapabilityScreen() {
     seeded.current = true;
     setKind(existing.kind);
     setServices([...existing.services]);
+    setDisplayName(existing.display_name);
+    setCity(existing.city);
+    setPhone(existing.phone ?? "");
+    setDescription(existing.description ?? "");
+    setAddress(existing.address_line ?? "");
+    setCoords({ lat: existing.base_lat, lon: existing.base_lon });
+    const vg = vgFormValues(existing);
+    setVgCapacity(vg.capacityText);
+    setAccessHours(vg.accessHours);
+    setPickupAvailable(vg.pickupAvailable);
   }, [editing, existing]);
 
   const derivedExpertise = expertiseForServices(services);
+  const isVirtualGarage = (editing ? existing?.kind : kind) === "virtual_garage";
 
   const create = useAsyncAction(async (signal) => {
     const location = coords ?? COIMBATORE_CENTRE;
+    const capacity = parseVehicleCapacity(vgCapacity);
     await createProvider(
       api,
       {
@@ -96,6 +114,10 @@ export default function CapabilityScreen() {
         addressLine: address || null,
         expertise: derivedExpertise,
         services,
+        storageCapacity:
+          kind === "virtual_garage" && capacity.ok ? capacity.value : undefined,
+        accessHours: kind === "virtual_garage" ? accessHours.trim() || null : undefined,
+        pickupAvailable: kind === "virtual_garage" ? pickupAvailable : undefined,
       },
       signal,
     );
@@ -105,14 +127,34 @@ export default function CapabilityScreen() {
 
   const update = useAsyncAction(async (signal) => {
     if (!providerId) return;
+    const capacity = parseVehicleCapacity(vgCapacity);
     // Keep expertise the provider already declared; only add what the newly
     // selected services imply. The server unions the two lists as well.
-    await updateCapabilities(
+    // Business fields were seeded from the saved profile, so sending the
+    // current form values preserves anything the user did not change.
+    // Coordinates are sent only when the user explicitly re-picked a
+    // location, so an ordinary edit can never reset them.
+    await updateProviderProfile(
       api,
       providerId,
       {
+        displayName,
+        city,
+        addressLine: address,
+        phone,
+        description,
+        ...(locationChanged && coords
+          ? { lat: coords.lat, lon: coords.lon }
+          : {}),
         services,
         expertise: expertiseForUpdate(existing?.expertise ?? [], services),
+        ...(isVirtualGarage && capacity.ok
+          ? {
+              storageCapacity: capacity.value,
+              accessHours: accessHours.trim() || null,
+              pickupAvailable,
+            }
+          : {}),
       },
       signal,
     );
@@ -136,6 +178,7 @@ export default function CapabilityScreen() {
         lat: position.coords.latitude,
         lon: position.coords.longitude,
       });
+      setLocationChanged(true);
     } catch {
       setLocationError(t("capability.locationDenied"));
     } finally {
@@ -162,6 +205,14 @@ export default function CapabilityScreen() {
     }
     if (!editing && (!displayName.trim() || (!coords && !city.trim()))) {
       return t("capability.required");
+    }
+    if (isVirtualGarage) {
+      if (!parseVehicleCapacity(vgCapacity).ok) {
+        return t("capability.capacityInvalid");
+      }
+      if (accessHours.trim().length > 80) {
+        return t("capability.accessHoursTooLong");
+      }
     }
     return null;
   }
@@ -323,7 +374,7 @@ export default function CapabilityScreen() {
         )}
       </Card>
 
-      {!editing ? (
+      {(
         <Card style={styles.form}>
           <TextField
             label={t("capability.displayName")}
@@ -384,7 +435,10 @@ export default function CapabilityScreen() {
                 label={t("capability.useCoimbatore")}
                 variant="ghost"
                 fullWidth={false}
-                onPress={() => setCoords({ ...COIMBATORE_CENTRE })}
+                onPress={() => {
+                  setCoords({ ...COIMBATORE_CENTRE });
+                  setLocationChanged(true);
+                }}
               />
             </View>
             {locationError ? (
@@ -392,6 +446,40 @@ export default function CapabilityScreen() {
                 {locationError}
               </AppText>
             ) : null}
+          </View>
+        </Card>
+      )}
+
+      {isVirtualGarage ? (
+        <Card style={styles.form}>
+          <AppText variant="heading">{t("capability.virtualGarageTitle")}</AppText>
+          <TextField
+            label={t("capability.storageCapacity")}
+            value={vgCapacity}
+            onChangeText={setVgCapacity}
+            keyboardType="number-pad"
+            placeholder="0"
+            testID="vg-storage-capacity"
+          />
+          <AppText variant="caption" tone="inkSoft">
+            {t("capability.storageCapacityHint")}
+          </AppText>
+          <TextField
+            label={t("capability.accessHours")}
+            value={accessHours}
+            onChangeText={setAccessHours}
+            autoCapitalize="none"
+            placeholder={t("capability.accessHoursHint")}
+            testID="vg-access-hours"
+          />
+          <View style={styles.pickupRow}>
+            <AppText variant="label">{t("capability.pickupAvailable")}</AppText>
+            <Switch
+              value={pickupAvailable}
+              onValueChange={setPickupAvailable}
+              accessibilityLabel={t("capability.pickupAvailable")}
+              testID="vg-pickup-available"
+            />
           </View>
         </Card>
       ) : null}
@@ -490,6 +578,12 @@ const styles = StyleSheet.create({
     textAlignVertical: "top",
   },
   location: {
+    gap: spacing.sm,
+  },
+  pickupRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
     gap: spacing.sm,
   },
   locationActions: {

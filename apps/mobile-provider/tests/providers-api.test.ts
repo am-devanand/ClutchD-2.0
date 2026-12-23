@@ -18,6 +18,7 @@ import {
   updateAvailability,
   updateCapabilities,
   updateJobStatus,
+  updateProviderProfile,
 } from "../src/lib/providers-api.ts";
 
 interface Call {
@@ -77,6 +78,9 @@ describe("provider API client", () => {
       address_line: "Gandhipuram",
       expertise: ["engine", "tires"],
       services: ["flat_tyre_help", "general_service"],
+      storage_capacity: 0,
+      access_hours: null,
+      pickup_available: false,
     });
   });
 
@@ -117,6 +121,69 @@ describe("provider API client", () => {
     await updateCapabilities(client, "p1", { services: ["brake_repair"] });
 
     assert.deepEqual(calls[0]!.options.body, { services: ["brake_repair"] });
+  });
+
+  it("includes Virtual Garage fields when creating a virtual garage", async () => {
+    const { client, calls } = fakeClient({ id: "p1" });
+    await createProvider(client, {
+      kind: "virtual_garage",
+      displayName: "SafePark",
+      lat: 11.0168,
+      lon: 76.9558,
+      city: "Coimbatore",
+      expertise: [],
+      services: ["general_service"],
+      storageCapacity: 14,
+      accessHours: " 06:00-22:00 ",
+      pickupAvailable: true,
+    });
+    const body = calls[0]!.options.body as Record<string, unknown>;
+    assert.equal(body.storage_capacity, 14);
+    assert.equal(body.access_hours, "06:00-22:00");
+    assert.equal(body.pickup_available, true);
+  });
+
+  it("never sends Virtual Garage fields for other kinds on create", async () => {
+    const { client, calls } = fakeClient({ id: "p1" });
+    await createProvider(client, {
+      kind: "mechanic",
+      displayName: "Kumar",
+      lat: 11.0168,
+      lon: 76.9558,
+      city: "Coimbatore",
+      expertise: [],
+      services: ["brake_repair"],
+      storageCapacity: 9,
+      accessHours: "always",
+      pickupAvailable: true,
+    });
+    const body = calls[0]!.options.body as Record<string, unknown>;
+    assert.equal("storage_capacity" in body, false);
+    assert.equal("access_hours" in body, false);
+    assert.equal("pickup_available" in body, false);
+  });
+
+  it("patches a partial profile with only the intended fields", async () => {
+    const { client, calls } = fakeClient({ id: "p1" });
+    await updateProviderProfile(client, "p1", {
+      displayName: " SafePark 24x7 ",
+      accessHours: "05:00-23:00",
+      pickupAvailable: false,
+    });
+    assert.equal(calls[0]!.method, "PATCH");
+    assert.equal(calls[0]!.path, "/api/v1/providers/p1");
+    // No lat/lon, services or capacity: untouched server-side.
+    assert.deepEqual(calls[0]!.options.body, {
+      display_name: "SafePark 24x7",
+      access_hours: "05:00-23:00",
+      pickup_available: false,
+    });
+  });
+
+  it("sends coordinates only when the caller changed them", async () => {
+    const { client, calls } = fakeClient({ id: "p1" });
+    await updateProviderProfile(client, "p1", { lat: 9.9252, lon: 78.1198 });
+    assert.deepEqual(calls[0]!.options.body, { lat: 9.9252, lon: 78.1198 });
   });
 
   it("patches availability for one provider", async () => {

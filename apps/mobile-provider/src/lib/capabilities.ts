@@ -1,4 +1,4 @@
-import type { ProviderKind } from "@clutchd/contracts";
+import type { Provider, ProviderKind } from "@clutchd/contracts";
 import { expertiseOptions, getService } from "@clutchd/domain";
 
 export interface CapabilityOption {
@@ -90,4 +90,48 @@ export function unknownServiceIds(serviceIds: readonly string[]): string[] {
 
 export function unknownExpertiseIds(expertiseIds: readonly string[]): string[] {
   return expertiseIds.filter((expertiseId) => !isKnownExpertise(expertiseId));
+}
+
+export type CapacityParse = { ok: true; value: number } | { ok: false };
+
+/**
+ * Parse the storage-capacity text field. Empty means "not set" (0 on
+ * create, unchanged by omission on edit); anything that is not a
+ * non-negative whole number is invalid and must block submission.
+ */
+export function parseVehicleCapacity(value: string): CapacityParse {
+  const trimmed = value.trim();
+  if (trimmed === "") return { ok: true, value: 0 };
+  if (!/^\d+$/.test(trimmed)) return { ok: false };
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) ? { ok: true, value: parsed } : { ok: false };
+}
+
+export interface VirtualGarageFormValues {
+  capacityText: string;
+  accessHours: string;
+  pickupAvailable: boolean;
+}
+
+/**
+ * Form values for editing a Virtual Garage profile, read defensively from
+ * the server payload: missing or malformed details fall back to empty
+ * defaults instead of crashing the edit screen.
+ */
+export function vgFormValues(
+  provider: Pick<Provider, "virtual_garage_details"> | null | undefined,
+): VirtualGarageFormValues {
+  const details = provider?.virtual_garage_details;
+  if (!details || typeof details !== "object") {
+    return { capacityText: "0", accessHours: "", pickupAvailable: false };
+  }
+  const capacity = details.storage_capacity;
+  return {
+    capacityText:
+      typeof capacity === "number" && Number.isInteger(capacity) && capacity >= 0
+        ? String(capacity)
+        : "0",
+    accessHours: typeof details.access_hours === "string" ? details.access_hours : "",
+    pickupAvailable: details.pickup_available === true,
+  };
 }

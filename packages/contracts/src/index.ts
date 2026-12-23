@@ -53,6 +53,12 @@ export interface Vehicle {
   created_at: string;
 }
 
+export interface VirtualGarageDetails {
+  storage_capacity: number;
+  access_hours: string | null;
+  pickup_available: boolean;
+}
+
 export interface Provider {
   id: string;
   owner_user_id: string;
@@ -73,6 +79,8 @@ export interface Provider {
   description: string | null;
   expertise: string[];
   services: string[];
+  /** Present only for Virtual Garage providers with a details row. */
+  virtual_garage_details: VirtualGarageDetails | null;
   created_at: string;
 }
 

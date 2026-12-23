@@ -161,6 +161,53 @@ export default function AccountScreen() {
             </View>
           </View>
 
+          {activeProvider.kind === "virtual_garage" &&
+          activeProvider.virtual_garage_details ? (
+            <View style={styles.section}>
+              <AppText variant="caption" tone="inkFaint">
+                {t("capability.virtualGarageTitle")}
+              </AppText>
+              <View style={styles.metaGrid}>
+                <View style={styles.meta}>
+                  <AppText variant="caption" tone="inkFaint">
+                    {t("capability.storageCapacity")}
+                  </AppText>
+                  <AppText variant="bodyStrong">
+                    {activeProvider.virtual_garage_details.storage_capacity}
+                  </AppText>
+                </View>
+                <View style={styles.meta}>
+                  <AppText variant="caption" tone="inkFaint">
+                    {t("capability.accessHours")}
+                  </AppText>
+                  <AppText variant="bodyStrong">
+                    {activeProvider.virtual_garage_details.access_hours ?? "—"}
+                  </AppText>
+                </View>
+                <View style={styles.meta}>
+                  <AppText variant="caption" tone="inkFaint">
+                    {t("capability.pickupAvailable")}
+                  </AppText>
+                  <AppText variant="bodyStrong">
+                    {activeProvider.virtual_garage_details.pickup_available
+                      ? t("capability.yes")
+                      : t("capability.no")}
+                  </AppText>
+                </View>
+              </View>
+              <Button
+                label={t("account.editProfile")}
+                variant="secondary"
+                onPress={() =>
+                  router.push({
+                    pathname: "/(app)/capability",
+                    params: { providerId: activeProvider.id },
+                  })
+                }
+              />
+            </View>
+          ) : null}
+
           <View style={styles.section}>
             <AppText variant="caption" tone="inkFaint">
               {t("account.services")}

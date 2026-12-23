@@ -15,9 +15,13 @@ import {
   expertiseForUpdate,
   isKnownExpertise,
   isKnownService,
+  parseVehicleCapacity,
   unknownExpertiseIds,
   unknownServiceIds,
+  vgFormValues,
 } from "../src/lib/capabilities.ts";
+import { en } from "../src/locales/en.ts";
+import { ta } from "../src/locales/ta.ts";
 
 describe("provider capability selection", () => {
   it("offers only canonical services from the shared taxonomy", () => {
@@ -73,6 +77,70 @@ describe("provider capability selection", () => {
     // "towing" is canonical but maps to no expertise.
     assert.deepEqual(expertiseForServices(["towing"]), []);
     assert.deepEqual(expertiseForServices(["not_a_service"]), []);
+  });
+
+  it("parses vehicle capacity as a non-negative whole number", () => {
+    assert.deepEqual(parseVehicleCapacity("14"), { ok: true, value: 14 });
+    assert.deepEqual(parseVehicleCapacity(" 0 "), { ok: true, value: 0 });
+    assert.deepEqual(parseVehicleCapacity(""), { ok: true, value: 0 });
+    assert.deepEqual(parseVehicleCapacity("-1"), { ok: false });
+    assert.deepEqual(parseVehicleCapacity("2.5"), { ok: false });
+    assert.deepEqual(parseVehicleCapacity("fourteen"), { ok: false });
+  });
+
+  it("reads Virtual Garage form values defensively from server data", () => {
+    assert.deepEqual(
+      vgFormValues({
+        virtual_garage_details: {
+          storage_capacity: 14,
+          access_hours: "06:00-22:00",
+          pickup_available: true,
+        },
+      }),
+      { capacityText: "14", accessHours: "06:00-22:00", pickupAvailable: true },
+    );
+    const fallback = { capacityText: "0", accessHours: "", pickupAvailable: false };
+    assert.deepEqual(vgFormValues({ virtual_garage_details: null }), fallback);
+    assert.deepEqual(vgFormValues(null), fallback);
+    assert.deepEqual(vgFormValues(undefined), fallback);
+    // Malformed server values fall back instead of crashing the form.
+    assert.deepEqual(
+      vgFormValues({
+        virtual_garage_details: {
+          storage_capacity: "many" as never,
+          access_hours: 42 as never,
+          pickup_available: "yes" as never,
+        },
+      }),
+      fallback,
+    );
+    assert.deepEqual(
+      vgFormValues({
+        virtual_garage_details: {
+          storage_capacity: -3,
+          access_hours: null,
+          pickup_available: false,
+        },
+      }),
+      fallback,
+    );
+  });
+
+  it("keeps English and Tamil locale keys identical", () => {
+    assert.deepEqual(Object.keys(ta).sort(), Object.keys(en).sort());
+    for (const key of [
+      "capability.virtualGarageTitle",
+      "capability.storageCapacity",
+      "capability.accessHours",
+      "capability.pickupAvailable",
+      "capability.capacityInvalid",
+      "capability.accessHoursTooLong",
+      "account.editProfile",
+    ] as const) {
+      assert.ok(key in en, key);
+      assert.ok(key in ta, key);
+      assert.ok(ta[key].length > 0, key);
+    }
   });
 
   it("detects unknown taxonomy ids", () => {

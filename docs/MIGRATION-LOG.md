@@ -2293,6 +2293,52 @@ systemd's cgroup kill is safe by default. Backup tests: **35 passed**.
 
 ---
 
+## 2026-12-23 — Virtual Garage profile management (VG-01)
+
+### Changed
+
+- Backend: `ProviderOut` now exposes a structured optional
+  `virtual_garage_details` object backed by the existing
+  `virtual_garage_details` table (no migration, no new table).
+  `virtual_garage` creation accepts `storage_capacity` (non-negative int),
+  `access_hours` (≤80 chars) and `pickup_available`; supplying them for any
+  other kind is rejected (422) instead of silently dropped.
+  `PATCH /providers/{id}` accepts partial VG updates (only submitted keys
+  change; a legacy VG provider without a details row gets one created),
+  plus `city`, and maps wire `lat`/`lon` onto `base_lat`/`base_lon` —
+  previously `lat`/`lon` updates were setattr'd onto non-column attributes
+  and silently lost. Ownership still goes through `owned_provider`; search
+  shape unchanged (`ProviderMatchOut` carries the nested object or null).
+- Provider mobile app: the capability screen now maintains the full
+  business profile in create *and* edit mode (seeded from server values,
+  edited fields preserved, coordinates sent only when explicitly
+  re-picked), with a Virtual-Garage-only section for capacity (validated
+  whole-number input), access hours and a pickup `Switch`. The Account
+  screen displays saved VG details and an Edit Profile action.
+  `updateProviderProfile` sends only provided keys. Contracts
+  (`VirtualGarageDetails`) and EN/TA locales updated together.
+- No pricing, booking lifecycle, KYC-upload, role, or dispatch changes;
+  `verified`/`available` remain server-owned.
+
+### Verified
+
+| Command | Result |
+| --- | --- |
+| `pytest -q tests/test_virtual_garage_profile.py` | **10 passed** |
+| Full API suite | **365 passed, 157 skipped** locally |
+| `npm run typecheck:mobile` (+ web `make typecheck`) | **pass** |
+| `npm run test:mobile` | core 52, customer 133, provider **78 passed** |
+| `expo install --check` + Expo Doctor (both apps) | up to date; **20/20** each |
+| Ruff / ShellCheck / secret scan / `git diff --check` | **pass** |
+
+### Open
+
+- Physical-garage details (`bay_count`/`opening_hours`) remain write-only on
+  creation as before; VG-style editing for physical garages is a follow-up.
+- KYC remains identifier-only (no document upload), unchanged.
+
+---
+
 ```
 ## YYYY-MM-DD — <milestone>
 
