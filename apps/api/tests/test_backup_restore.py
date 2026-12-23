@@ -1354,6 +1354,10 @@ async def test_pg_restore_inexact_compat_output_fails_closed(
     assert "SCRATCH DATABASE RETAINED" in drill.stderr
 
 
+def _path_exists(path: str) -> bool:
+    return Path(path).exists()
+
+
 def _run_unlocked_fd_child(ctx, launcher, lock_file):
     return subprocess.run(
         ["bash", str(launcher), str(lock_file), str(SCRIPTS / "backup-snapshots.sh")],
@@ -1395,41 +1399,124 @@ async def test_inherited_fd_unlocked_while_other_holds_fails_closed(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "pgpassword",
-    [None, "", "injected-wrong-password"],
-    ids=["absent", "empty", "nonempty"],
+    "mode",
+    ["absent", "empty", "wrong", "inherited_postgres"],
+    ids=[
+        "pgpassword-absent",
+        "pgpassword-empty",
+        "pgpassword-wrong",
+        "inherited-postgres-password",
+    ],
 )
 async def test_postgres_password_not_inherited_by_children(
-    backup_env, pgpassword
+    backup_env, mode
 ) -> None:
-    """POSTGRES_PASSWORD/PGPASSWORD must not reach child processes, in any
-    form (absent, empty-but-present, or non-empty); direct auth succeeds
-    exclusively via the temporary 0600 PGPASSFILE."""
+    """Exercise backup-postgres.sh in direct mode with a guard pg_dump stub
+    that proves: neither password variable reaches the pg_dump child,
+    PGPASSFILE is present/0600/correct, the real pg_dump runs, and the
+    temporary PGPASSFILE is removed afterwards."""
     run_init(backup_env)
+    server = backup_env["server"]
     pg_bin = _pg_bin_dir()
-    real_psql = str(pg_bin / "psql") if pg_bin else shutil.which("psql")
-    stub = backup_env["tmp"] / "psql_guard"
+    real_dump = str(pg_bin / "pg_dump") if pg_bin else shutil.which("pg_dump")
+    tmp = backup_env["tmp"]
+    marker = tmp / "guard-ran"
+    capture = tmp / "pgpass.capture"
+    pathmark = tmp / "pgpass.path"
+    stub = tmp / "pg_dump_guard"
     stub.write_text(
         "#!/bin/sh\n"
+        f"printf 'guard-ran\\n' > '{marker}'\n"
         'if [ "${POSTGRES_PASSWORD+x}" = "x" ]; then\n'
-        '  echo "POSTGRES_PASSWORD present in child environment" >&2; exit 9;\n'
+        '  echo "POSTGRES_PASSWORD present in pg_dump child" >&2; exit 9;\n'
         "fi\n"
         'if [ "${PGPASSWORD+x}" = "x" ]; then\n'
-        '  echo "PGPASSWORD present in child environment" >&2; exit 9;\n'
+        '  echo "PGPASSWORD present in pg_dump child" >&2; exit 9;\n'
         "fi\n"
-        'if [ -z "${PGPASSFILE:-}" ]; then\n'
-        '  echo "PGPASSFILE missing in child environment" >&2; exit 8;\n'
+        'if [ -z "${PGPASSFILE:-}" ] || [ ! -f "$PGPASSFILE" ]; then\n'
+        '  echo "PGPASSFILE missing in pg_dump child" >&2; exit 8;\n'
         "fi\n"
-        f'exec "{real_psql}" "$@"\n'
+        'if [ "$(stat -c \'%a\' "$PGPASSFILE")" != "600" ]; then\n'
+        '  echo "PGPASSFILE permissions are not 0600" >&2; exit 8;\n'
+        "fi\n"
+        f'cp "$PGPASSFILE" \'{capture}\'\n'
+        f"printf '%s' \"$PGPASSFILE\" > '{pathmark}'\n"
+        f'exec "{real_dump}" "$@"\n'
     )
     stub.chmod(0o755)
 
-    env_extra: dict[str, str] = {"PSQL_BIN": str(stub)}
-    if pgpassword is not None:
-        env_extra["PGPASSWORD"] = pgpassword
+    env_extra: dict[str, str] = {"PG_DUMP_BIN": str(stub)}
+    if mode == "empty":
+        env_extra["PGPASSWORD"] = ""
+    elif mode == "wrong":
+        env_extra["PGPASSWORD"] = "injected-wrong-password"
+    elif mode == "inherited_postgres":
+        env_extra["POSTGRES_PASSWORD"] = server.password
+
     result = run_script(
         backup_env,
-        "backup-snapshots.sh",
+        "backup-postgres.sh",
         env_extra=env_extra,
     )
     assert result.returncode == 0, result.stderr
+    # The guard actually executed (not bypassed), delegated to real pg_dump,
+    # and produced a snapshot.
+    assert marker.read_text() == "guard-ran\n"
+    assert "snapshot=" in result.stdout
+
+    def pgpass_escape(value: str) -> str:
+        return value.replace("\\", "\\\\").replace(":", "\\:")
+
+    expected = ":".join(
+        [
+            pgpass_escape(server.host),
+            str(server.port),
+            "*",
+            pgpass_escape(server.user),
+            pgpass_escape(server.password),
+        ]
+    )
+    assert capture.read_text().strip() == expected
+    # Temporary PGPASSFILE was removed after the command completed.
+    assert not _path_exists(pathmark.read_text())
+
+
+@pytest.mark.asyncio
+async def test_early_helper_processes_receive_no_password_vars(backup_env) -> None:
+    """dirname/stat shims record their environment: every helper child,
+    including ones used during script initialization, must see neither
+    password variable (sanitization happens before any external command)."""
+    run_init(backup_env)
+    _backup_caddy(backup_env)  # caddy dirs for the pair run below
+    shim_dir = backup_env["tmp"] / "shim-bin"
+    shim_dir.mkdir()
+    marker = backup_env["tmp"] / "shim-env.log"
+    for tool in ("dirname", "stat"):
+        real = shutil.which(tool)
+        shim = shim_dir / tool
+        shim.write_text(
+            "#!/bin/sh\n"
+            f'echo "ran {tool}" >> \'{marker}\'\n'
+            'if [ "${POSTGRES_PASSWORD+x}" = "x" ]; then\n'
+            f'  echo "LEAK POSTGRES_PASSWORD via {tool}" >> \'{marker}\'\n'
+            "fi\n"
+            'if [ "${PGPASSWORD+x}" = "x" ]; then\n'
+            f'  echo "LEAK PGPASSWORD via {tool}" >> \'{marker}\'\n'
+            "fi\n"
+            f'exec "{real}" "$@"\n'
+        )
+        shim.chmod(0o755)
+
+    result = run_script(
+        backup_env,
+        "backup.sh",
+        env_extra={
+            "PATH": f"{shim_dir}:{backup_env['path_env']}",
+            "PGPASSWORD": "injected-wrong-password",
+            "POSTGRES_PASSWORD": backup_env["server"].password,
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    log = marker.read_text()
+    assert "ran stat" in log  # instrumentation really engaged
+    assert "LEAK" not in log

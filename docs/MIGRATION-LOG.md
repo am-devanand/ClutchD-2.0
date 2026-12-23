@@ -2201,6 +2201,16 @@ non-empty-string check misses) is now explicitly unset after config load
 and stripped via `env -u` in `run_direct_pg`, so direct auth uses the
 PGPASSFILE exclusively; parametrized absent/empty/non-empty guard tests
 pass (backup suite **50 passed**).
+
+Audit follow-up (same day): the password guard test now exercises
+`backup-postgres.sh` against a real delegating `pg_dump` stub (presence
+checks, PGPASSFILE mode/content verification, execution marker, temp-file
+removal) across absent/empty/wrong `PGPASSWORD` and inherited
+`POSTGRES_PASSWORD` cases, and the library sanitizes the environment as
+its first action (pure-Bash root resolution, parameter-expansion sourcing
+in every entry script) so even `dirname`/`stat` helpers spawned during
+initialization cannot inherit either password variable — proven with PATH
+shims. Backup tests: **52 passed**.
 a guard-stub `psql` regression test proves children no longer inherit it.
 Backup tests: **48 passed**.
 

@@ -20,7 +20,7 @@
 #     successful validation.
 set -euo pipefail
 # shellcheck disable=SC1091
-. "$(dirname "${BASH_SOURCE[0]}")/backup-lib.sh"
+. "${BASH_SOURCE[0]%/*}/backup-lib.sh"
 
 snapshot="latest"
 expected_env=""

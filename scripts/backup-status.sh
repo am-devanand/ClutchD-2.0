@@ -5,7 +5,7 @@
 # BACKUP_STATUS_MAX_AGE_HOURS (default 26h for a daily cadence).
 set -euo pipefail
 # shellcheck disable=SC1091
-. "$(dirname "${BASH_SOURCE[0]}")/backup-lib.sh"
+. "${BASH_SOURCE[0]%/*}/backup-lib.sh"
 
 load_backup_config
 validate_common_config

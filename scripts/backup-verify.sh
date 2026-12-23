@@ -6,7 +6,7 @@
 # and hashes every pack. Exits non-zero on any integrity failure.
 set -euo pipefail
 # shellcheck disable=SC1091
-. "$(dirname "${BASH_SOURCE[0]}")/backup-lib.sh"
+. "${BASH_SOURCE[0]%/*}/backup-lib.sh"
 
 load_backup_config
 validate_common_config

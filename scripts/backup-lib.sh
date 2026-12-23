@@ -7,9 +7,25 @@
 
 set -euo pipefail
 
-# Resolve the repository root (scripts/ lives directly under it) so defaults
-# work from any working directory and from systemd units.
-BACKUP_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Sanitize the environment FIRST, before any external command runs in this
+# process: child processes must never inherit password variables (presence
+# matters, not non-emptiness). POSTGRES_PASSWORD keeps its value for
+# in-process PGPASSFILE generation but loses its export attribute;
+# PGPASSWORD is removed outright so libpq can only use the PGPASSFILE.
+unset PGPASSWORD
+export -n POSTGRES_PASSWORD 2>/dev/null || true
+
+# Resolve the repository root (scripts/ lives directly under it) with pure
+# Bash parameter expansion — no dirname/cd/pwd child processes, which would
+# otherwise run before sanitization when this file is sourced. Entry
+# scripts are invoked by path (absolute under systemd, relative in docs),
+# so BASH_SOURCE[0] is <root>/scripts/backup-lib.sh or scripts/backup-lib.sh.
+_backup_lib_dir="${BASH_SOURCE[0]%/*}"
+case "$_backup_lib_dir" in
+    */*) BACKUP_ROOT="${_backup_lib_dir%/*}" ;;
+    *) BACKUP_ROOT="." ;;
+esac
+unset _backup_lib_dir
 export BACKUP_ROOT
 
 log() { local level="$1"; shift; printf '%s [%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$level" "$*" >&2; }

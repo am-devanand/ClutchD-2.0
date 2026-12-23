@@ -9,7 +9,7 @@
 # asks for it.
 set -euo pipefail
 # shellcheck disable=SC1091
-. "$(dirname "${BASH_SOURCE[0]}")/backup-lib.sh"
+. "${BASH_SOURCE[0]%/*}/backup-lib.sh"
 
 apply=0
 for arg in "$@"; do
