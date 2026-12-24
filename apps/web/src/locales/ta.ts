@@ -670,6 +670,8 @@ export const ta: Record<TranslationKey, string> = {
   "error.invalid_status": "இந்தப் பதிவுக்கு அந்தச் செயல் அனுமதிக்கப்படவில்லை.",
   "error.unknown_issue": "அந்தப் பிரச்சனை விருப்பம் கிடைக்கவில்லை.",
   "error.unknown_service": "அந்தச் சேவை விருப்பம் கிடைக்கவில்லை.",
+  "error.virtual_garage_only": "மெய்நிகர் கேரேஜ் விவரங்களை மெய்நிகர் கேரேஜ் வழங்குநருக்கு மட்டுமே அமைக்க முடியும்.",
+  "error.invalid_virtual_garage_details": "0 அல்லது அதற்கு மேற்பட்ட முழு எண் சேமிப்பு திறனையும் பிக்அப் விருப்பத்தையும் உள்ளிடவும்.",
   "error.out_of_area":
     "அந்த இடம் எங்கள் தற்போதைய கோயம்புத்தூர் சேவைப் பகுதிக்கு வெளியே உள்ளது.",
   "error.scheduled_too_soon":

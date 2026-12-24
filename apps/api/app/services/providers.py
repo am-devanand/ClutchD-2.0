@@ -62,9 +62,24 @@ def provider_payload(provider: Provider) -> dict:
         "description": provider.description,
         "expertise": sorted(item.expertise_id for item in provider.expertise),
         "services": sorted(item.service_id for item in provider.services),
+        "virtual_garage_details": _vg_payload(provider),
         "created_at": provider.created_at,
     }
 
+
+def _vg_payload(provider: Provider) -> dict | None:
+    # Read the already-loaded relationship state only: providers loaded by
+    # query (selectin) and VG creations (assigned in-memory) have it loaded;
+    # other kinds never assigned it, and touching the attribute would
+    # trigger an async lazy load. Unloaded here means "no details row".
+    details = provider.__dict__.get("virtual_garage_details")
+    if details is None:
+        return None
+    return {
+        "storage_capacity": details.storage_capacity,
+        "access_hours": details.access_hours,
+        "pickup_available": details.pickup_available,
+    }
 
 def _validate_tags(expertise: list[str], services: list[str]) -> list[str]:
     """Return the union of expertise ids implied by both inputs."""
@@ -137,13 +152,11 @@ async def create_provider(
         owner.roles.append(RoleAssignment(role=role))
 
     if payload.kind == "virtual_garage":
-        db.add(
-            VirtualGarageDetails(
-                provider_id=provider.id,
-                storage_capacity=payload.storage_capacity or 0,
-                access_hours=payload.access_hours,
-                pickup_available=bool(payload.pickup_available),
-            )
+        provider.virtual_garage_details = VirtualGarageDetails(
+            provider_id=provider.id,
+            storage_capacity=payload.storage_capacity or 0,
+            access_hours=payload.access_hours,
+            pickup_available=bool(payload.pickup_available),
         )
     elif payload.kind == "physical_garage":
         db.add(
@@ -173,8 +186,53 @@ async def update_provider(
     data = payload.model_dump(exclude_unset=True)
     expertise = data.pop("expertise", None)
     services = data.pop("services", None)
+    # Wire names lat/lon map onto the base_lat/base_lon columns; the schema
+    # names are kept for wire compatibility but must never be setattr'd
+    # verbatim (they are not columns).
+    lat = data.pop("lat", None)
+    lon = data.pop("lon", None)
+    if lat is not None:
+        provider.base_lat = lat
+    if lon is not None:
+        provider.base_lon = lon
+    if data.get("display_name") is not None:
+        data["display_name"] = data["display_name"].strip()
+    # Virtual-Garage-only fields: partial — only keys actually submitted
+    # change; everything else on the details row is preserved.
+    vg_data = {
+        key: data.pop(key)
+        for key in ("storage_capacity", "access_hours", "pickup_available")
+        if key in data
+    }
+    if vg_data:
+        if provider.kind != "virtual_garage":
+            raise ApiError(
+                "virtual_garage_only",
+                "Virtual Garage details can only be set on a virtual_garage provider",
+                status_code=422,
+            )
+        if vg_data.get("storage_capacity", 0) is None or vg_data.get(
+            "pickup_available", False
+        ) is None:
+            raise ApiError(
+                "invalid_virtual_garage_details",
+                "storage_capacity and pickup_available cannot be null",
+                status_code=422,
+            )
     for field, value in data.items():
         setattr(provider, field, value)
+    if vg_data:
+        details = provider.virtual_garage_details
+        if details is None:
+            details = VirtualGarageDetails(
+                provider_id=provider.id,
+                storage_capacity=0,
+                access_hours=None,
+                pickup_available=False,
+            )
+            provider.virtual_garage_details = details
+        for field, value in vg_data.items():
+            setattr(details, field, value)
 
     if expertise is not None or services is not None:
         new_expertise = expertise if expertise is not None else [

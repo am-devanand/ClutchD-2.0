@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 from app.domain.plate import canonical_plate, is_valid_indian_plate
 
@@ -142,9 +142,23 @@ class VehicleOut(ORMModel):
 
 
 # ── Providers ───────────────────────────────────────────────────────────
+#: PostgreSQL INTEGER is signed 32-bit; capacity must never exceed it
+#: (SQLite would silently accept larger values, so bound it in the schema).
+MAX_STORAGE_CAPACITY = 2_147_483_647
+
+
+def _strip_display_name(value: str | None) -> str | None:
+    return value.strip() if isinstance(value, str) else value
+
+
 class ProviderIn(BaseModel):
     kind: ProviderKind
     display_name: str = Field(min_length=2, max_length=160)
+
+    @field_validator("display_name", mode="before")
+    @classmethod
+    def _normalize_display_name(cls, value: object) -> object:
+        return _strip_display_name(value)  # type: ignore[arg-type]
     lat: float = Field(ge=-90, le=90)
     lon: float = Field(ge=-180, le=180)
     address_line: str | None = Field(default=None, max_length=255)
@@ -154,18 +168,54 @@ class ProviderIn(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
     expertise: list[str] = []
     services: list[str] = []
-    storage_capacity: int | None = Field(default=None, ge=0)
+    storage_capacity: int | None = Field(default=None, ge=0, le=MAX_STORAGE_CAPACITY)
     access_hours: str | None = Field(default=None, max_length=80)
     pickup_available: bool | None = None
     bay_count: int | None = Field(default=None, ge=0)
     opening_hours: str | None = Field(default=None, max_length=80)
 
+    @model_validator(mode="after")
+    def _vg_fields_virtual_garage_only(self) -> ProviderIn:
+        # storage/access/pickup describe a Virtual Garage only; silently
+        # dropping them for other kinds would lose operator intent.
+        if self.kind != "virtual_garage" and (
+            self.storage_capacity is not None
+            or self.access_hours is not None
+            or self.pickup_available is not None
+        ):
+            raise ValueError(
+                "storage_capacity, access_hours and pickup_available are only "
+                "valid for virtual_garage providers"
+            )
+        return self
+
+
+class VirtualGarageDetailsOut(ORMModel):
+    storage_capacity: int
+    access_hours: str | None
+    pickup_available: bool
+
 
 class ProviderUpdate(BaseModel):
     display_name: str | None = Field(default=None, min_length=2, max_length=160)
+
+    @field_validator("display_name", mode="before")
+    @classmethod
+    def _normalize_display_name(cls, value: object) -> object:
+        # An explicitly supplied null is invalid (422), never a silent
+        # no-op: omitting the field is how callers preserve the saved name,
+        # and null must not reach the service's strip() as a 500.
+        if value is None:
+            raise ValueError("display_name cannot be null when supplied")
+        return _strip_display_name(value)  # type: ignore[arg-type]
+
     lat: float | None = Field(default=None, ge=-90, le=90)
     lon: float | None = Field(default=None, ge=-180, le=180)
     address_line: str | None = Field(default=None, max_length=255)
+    city: str | None = Field(default=None, max_length=80)
+    storage_capacity: int | None = Field(default=None, ge=0, le=MAX_STORAGE_CAPACITY)
+    access_hours: str | None = Field(default=None, max_length=80)
+    pickup_available: bool | None = None
     phone: str | None = Field(default=None, max_length=20)
     upi_id: str | None = Field(default=None, max_length=120)
     description: str | None = Field(default=None, max_length=2000)
@@ -194,6 +244,7 @@ class ProviderOut(ORMModel):
     description: str | None
     expertise: list[str] = []
     services: list[str] = []
+    virtual_garage_details: VirtualGarageDetailsOut | None = None
     created_at: datetime
 
 

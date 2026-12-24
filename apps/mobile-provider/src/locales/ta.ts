@@ -143,6 +143,17 @@ export const ta: Record<keyof ProviderDictionary, string> = {
   "capability.saving": "சேமிக்கிறது…",
   "capability.loadingProfile": "உங்கள் சேவைகள் ஏற்றப்படுகின்றன…",
   "capability.notFound": "இந்த சேவை சுயவிவரம் கிடைக்கவில்லை.",
+  "capability.virtualGarageTitle": "மெய்நிகர் கேரேஜ் விவரங்கள்",
+  "capability.storageCapacity": "வாகன சேமிப்பு திறன்",
+  "capability.storageCapacityHint": "சேமிக்கக்கூடிய வாகனங்களின் எண்ணிக்கை",
+  "capability.accessHours": "அணுகல் நேரம்",
+  "capability.accessHoursHint": "எ.கா. 06:00-22:00, எல்லா நாட்களும்",
+  "capability.pickupAvailable": "பிக்அப் கிடைக்கிறது",
+  "capability.capacityInvalid": "0 அல்லது அதற்கு மேற்பட்ட முழு எண்ணை உள்ளிடவும்.",
+  "capability.accessHoursTooLong": "அணுகல் நேரம் 80 எழுத்துகளுக்குள் இருக்க வேண்டும்.",
+  "capability.yes": "ஆம்",
+  "capability.no": "இல்லை",
+  "account.editProfile": "சுயவிவரத்தைத் திருத்து",
 
   "offers.title": "சலுகைகள்",
   "offers.empty": "புதிய சலுகைகள் இல்லை",
@@ -300,5 +311,9 @@ export const ta: Record<keyof ProviderDictionary, string> = {
   "errors.malformed": "சேவையகம் எதிர்பாராத பதிலை அனுப்பியது.",
   "errors.storage": "இந்த சாதனத்தில் பாதுகாப்பான சேமிப்பு கிடைக்கவில்லை.",
   "errors.missing_api_url": "செயலிக்கு API முகவரி அமைப்பு இல்லை.",
+  "errors.virtual_garage_only":
+    "மெய்நிகர் கேரேஜ் விவரங்களை மெய்நிகர் கேரேஜ் வழங்குநருக்கு மட்டுமே அமைக்க முடியும்.",
+  "errors.invalid_virtual_garage_details":
+    "சேமிப்பு திறன் மற்றும் பிக்அப் நிலையை சரியாக உள்ளிடவும்.",
   "errors.generic": "ஏதோ தவறு நடந்தது. மீண்டும் முயற்சி செய்யுங்கள்.",
 };

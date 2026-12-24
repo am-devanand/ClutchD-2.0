@@ -125,6 +125,9 @@ amount equals the server quote.
 
 ### 1.3 Provider operations
 
+- [x] Virtual Garage business profile (VG-01): create/edit with storage
+      capacity, access hours and pickup availability persisted server-side
+      and shown on the Provider app Account screen.
 - [ ] Provider onboarding UX: create profile, add expertise/services, submit
       KYC, see verification status.
 - [ ] KYC document storage in object storage with signed URLs; malware scanning;

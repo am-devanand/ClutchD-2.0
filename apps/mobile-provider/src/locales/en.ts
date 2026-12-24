@@ -138,6 +138,17 @@ export const en = {
   "capability.saving": "Saving…",
   "capability.loadingProfile": "Loading your services…",
   "capability.notFound": "This service profile could not be found.",
+  "capability.virtualGarageTitle": "Virtual Garage details",
+  "capability.storageCapacity": "Vehicle storage capacity",
+  "capability.storageCapacityHint": "Number of vehicles you can store",
+  "capability.accessHours": "Access hours",
+  "capability.accessHoursHint": "e.g. 06:00-22:00, all days",
+  "capability.pickupAvailable": "Pickup available",
+  "capability.capacityInvalid": "Enter a whole number of 0 or more.",
+  "capability.accessHoursTooLong": "Access hours must be 80 characters or fewer.",
+  "capability.yes": "Yes",
+  "capability.no": "No",
+  "account.editProfile": "Edit profile",
 
   "offers.title": "Offers",
   "offers.empty": "No new offers",
@@ -282,6 +293,10 @@ export const en = {
     "You already have this type of service profile.",
   "errors.storage": "Secure storage is unavailable on this device.",
   "errors.missing_api_url": "The app is missing its API configuration.",
+  "errors.virtual_garage_only":
+    "Virtual Garage details can only be set for a Virtual Garage provider.",
+  "errors.invalid_virtual_garage_details":
+    "Enter storage capacity and pickup availability correctly.",
   "errors.generic": "Something went wrong. Please try again.",
 };
 

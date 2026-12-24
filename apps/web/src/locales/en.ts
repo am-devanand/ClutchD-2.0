@@ -666,6 +666,8 @@ export const en = {
   "error.invalid_status": "That action is not allowed for this booking.",
   "error.unknown_issue": "That issue option is not available.",
   "error.unknown_service": "That service option is not available.",
+  "error.virtual_garage_only": "Virtual Garage details can only be set for a Virtual Garage provider.",
+  "error.invalid_virtual_garage_details": "Enter a whole-number storage capacity of 0 or more and a pickup choice.",
   "error.out_of_area":
     "That location is outside our current Coimbatore service area.",
   "error.scheduled_too_soon":

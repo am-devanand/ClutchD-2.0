@@ -192,6 +192,17 @@ expertise that its services do not imply. That is the existing V1 business rule
 (expertise, not service, is the dispatch signal) and this milestone does not
 change it.
 
+**Virtual Garage details.** `virtual_garage` providers carry a
+`virtual_garage_details` row (`storage_capacity` non-negative int,
+`access_hours` free text ≤80 chars, `pickup_available` bool) in the existing
+`virtual_garage_details` table — no new table. `POST /providers` accepts the
+three fields (validated; rejected with 422 for other kinds);
+`PATCH /providers/{id}` accepts them partially (only submitted keys change;
+a missing details row on a legacy VG provider is created on first VG update).
+`ProviderOut.virtual_garage_details` is the nested object or `null` for
+non-VG providers. `PATCH` also accepts `city` and maps wire `lat`/`lon` onto
+`base_lat`/`base_lon` (omitted coordinates leave the saved location intact).
+
 ### 2.7 Bookings and offers — `/api/v1`
 
 | Method | Path | Auth | Notes |

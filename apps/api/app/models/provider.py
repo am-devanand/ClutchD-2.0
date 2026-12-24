@@ -66,6 +66,12 @@ class Provider(UUIDPrimaryKey, Timestamps, Base):
     services: Mapped[list[ProviderService]] = relationship(
         back_populates="provider", cascade="all, delete-orphan", lazy="selectin"
     )
+    virtual_garage_details: Mapped[VirtualGarageDetails | None] = relationship(
+        back_populates="provider",
+        uselist=False,
+        cascade="all, delete-orphan",
+        lazy="selectin",
+    )
 
 
 class ProviderMember(Base):
@@ -151,6 +157,8 @@ class VirtualGarageDetails(Base):
     storage_capacity: Mapped[int] = mapped_column(Integer, default=0)
     access_hours: Mapped[str | None] = mapped_column(String(80))
     pickup_available: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    provider: Mapped[Provider] = relationship(back_populates="virtual_garage_details")
 
 
 class PhysicalGarageDetails(Base):

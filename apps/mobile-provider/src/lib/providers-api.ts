@@ -20,6 +20,12 @@ export interface CreateProviderInput {
   expertise: readonly string[];
   /** Canonical service ids the provider offers. */
   services: readonly string[];
+  /** Virtual Garage only: stored vehicle capacity. */
+  storageCapacity?: number | null;
+  /** Virtual Garage only: free-text access hours (max 80 chars server-side). */
+  accessHours?: string | null;
+  /** Virtual Garage only: pickup service availability. */
+  pickupAvailable?: boolean | null;
 }
 
 /**
@@ -65,6 +71,13 @@ export function createProvider(
       address_line: input.addressLine?.trim() || null,
       expertise: canonicalIds(input.expertise),
       services: canonicalIds(input.services),
+      ...(input.kind === "virtual_garage"
+        ? {
+            storage_capacity: input.storageCapacity ?? 0,
+            access_hours: input.accessHours?.trim() || null,
+            pickup_available: Boolean(input.pickupAvailable),
+          }
+        : {}),
     },
   });
 }
@@ -92,6 +105,48 @@ export function updateCapabilities(
     signal,
     body,
   });
+}
+
+export interface UpdateProviderProfileInput {
+  displayName?: string;
+  city?: string;
+  addressLine?: string | null;
+  phone?: string | null;
+  description?: string | null;
+  lat?: number;
+  lon?: number;
+  storageCapacity?: number;
+  accessHours?: string | null;
+  pickupAvailable?: boolean;
+  services?: readonly string[];
+  expertise?: readonly string[];
+}
+
+/**
+ * Partial profile update via `PATCH /providers/{id}`. Only keys the caller
+ * actually provides are sent, so unspecified fields keep their saved values
+ * server-side. Coordinates are sent only when the caller changed them.
+ */
+export function updateProviderProfile(
+  api: ApiClient,
+  providerId: string,
+  input: UpdateProviderProfileInput,
+  signal?: AbortSignal,
+): Promise<Provider> {
+  const body: Record<string, unknown> = {};
+  if (input.displayName !== undefined) body.display_name = input.displayName.trim();
+  if (input.city !== undefined) body.city = input.city.trim();
+  if (input.addressLine !== undefined) body.address_line = input.addressLine?.trim() || null;
+  if (input.phone !== undefined) body.phone = input.phone?.trim() || null;
+  if (input.description !== undefined) body.description = input.description?.trim() || null;
+  if (input.lat !== undefined) body.lat = input.lat;
+  if (input.lon !== undefined) body.lon = input.lon;
+  if (input.storageCapacity !== undefined) body.storage_capacity = input.storageCapacity;
+  if (input.accessHours !== undefined) body.access_hours = input.accessHours?.trim() || null;
+  if (input.pickupAvailable !== undefined) body.pickup_available = input.pickupAvailable;
+  if (input.services !== undefined) body.services = canonicalIds(input.services);
+  if (input.expertise !== undefined) body.expertise = canonicalIds(input.expertise);
+  return api.patch<Provider>(`/api/v1/providers/${providerId}`, { signal, body });
 }
 
 export function updateAvailability(
