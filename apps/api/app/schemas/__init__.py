@@ -202,7 +202,13 @@ class ProviderUpdate(BaseModel):
     @field_validator("display_name", mode="before")
     @classmethod
     def _normalize_display_name(cls, value: object) -> object:
+        # An explicitly supplied null is invalid (422), never a silent
+        # no-op: omitting the field is how callers preserve the saved name,
+        # and null must not reach the service's strip() as a 500.
+        if value is None:
+            raise ValueError("display_name cannot be null when supplied")
         return _strip_display_name(value)  # type: ignore[arg-type]
+
     lat: float | None = Field(default=None, ge=-90, le=90)
     lon: float | None = Field(default=None, ge=-180, le=180)
     address_line: str | None = Field(default=None, max_length=255)

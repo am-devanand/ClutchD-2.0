@@ -2333,6 +2333,17 @@ systemd's cgroup kill is safe by default. Backup tests: **35 passed**.
 
 ### Open
 
+- Follow-up corrections (same day): `storage_capacity` is bounded by
+  `MAX_STORAGE_CAPACITY = 2_147_483_647` (signed-32-bit PostgreSQL INTEGER)
+  on both create and update — schema-level parity on SQLite too, no
+  migration; `display_name` is stripped by a `mode="before"` field
+  validator on both `ProviderIn` and `ProviderUpdate` (an explicitly
+  supplied null `display_name` on update is likewise 422 — omission is how
+  callers preserve the saved name), so whitespace-only names are 422
+  instead of stored empty; provider-app
+  `errors.virtual_garage_only` / `errors.invalid_virtual_garage_details`
+  locales added (EN/TA). VG backend tests: **14 passed**; provider mobile
+  tests: **80 passed**.
 - Physical-garage details (`bay_count`/`opening_hours`) remain write-only on
   creation as before; VG-style editing for physical garages is a follow-up.
 - KYC remains identifier-only (no document upload), unchanged.

@@ -423,3 +423,40 @@ async def test_display_name_whitespace_normalization(app_client) -> None:
     mine = await app_client.get("/api/v1/providers/me", headers=headers)
     (stored,) = mine.json()
     assert stored["display_name"] == "SafePark 24x7"
+
+
+@pytest.mark.asyncio
+async def test_explicit_null_display_name_rejected_and_preserved(
+    app_client,
+) -> None:
+    """PATCH with display_name=null must be 422 (never 500), while omitting
+    the field keeps preserving the saved name."""
+    account = await register(app_client, email="null-name@example.com")
+    headers = auth_header(account["access_token"])
+    created = await app_client.post(
+        "/api/v1/providers", json=_vg_payload(), headers=headers
+    )
+    assert created.status_code == 201, created.text
+    provider_id = created.json()["id"]
+    assert created.json()["display_name"] == "SafePark Storage"
+
+    rejected = await app_client.patch(
+        f"/api/v1/providers/{provider_id}",
+        json={"display_name": None},
+        headers=headers,
+    )
+    assert rejected.status_code == 422, rejected.text
+
+    mine = await app_client.get("/api/v1/providers/me", headers=headers)
+    assert mine.status_code == 200, mine.text
+    (stored,) = mine.json()
+    assert stored["display_name"] == "SafePark Storage"
+
+    # Omitting the field still preserves it.
+    updated = await app_client.patch(
+        f"/api/v1/providers/{provider_id}",
+        json={"storage_capacity": 7},
+        headers=headers,
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["display_name"] == "SafePark Storage"
