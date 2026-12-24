@@ -142,9 +142,23 @@ class VehicleOut(ORMModel):
 
 
 # ── Providers ───────────────────────────────────────────────────────────
+#: PostgreSQL INTEGER is signed 32-bit; capacity must never exceed it
+#: (SQLite would silently accept larger values, so bound it in the schema).
+MAX_STORAGE_CAPACITY = 2_147_483_647
+
+
+def _strip_display_name(value: str | None) -> str | None:
+    return value.strip() if isinstance(value, str) else value
+
+
 class ProviderIn(BaseModel):
     kind: ProviderKind
     display_name: str = Field(min_length=2, max_length=160)
+
+    @field_validator("display_name", mode="before")
+    @classmethod
+    def _normalize_display_name(cls, value: object) -> object:
+        return _strip_display_name(value)  # type: ignore[arg-type]
     lat: float = Field(ge=-90, le=90)
     lon: float = Field(ge=-180, le=180)
     address_line: str | None = Field(default=None, max_length=255)
@@ -154,7 +168,7 @@ class ProviderIn(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
     expertise: list[str] = []
     services: list[str] = []
-    storage_capacity: int | None = Field(default=None, ge=0)
+    storage_capacity: int | None = Field(default=None, ge=0, le=MAX_STORAGE_CAPACITY)
     access_hours: str | None = Field(default=None, max_length=80)
     pickup_available: bool | None = None
     bay_count: int | None = Field(default=None, ge=0)
@@ -184,11 +198,16 @@ class VirtualGarageDetailsOut(ORMModel):
 
 class ProviderUpdate(BaseModel):
     display_name: str | None = Field(default=None, min_length=2, max_length=160)
+
+    @field_validator("display_name", mode="before")
+    @classmethod
+    def _normalize_display_name(cls, value: object) -> object:
+        return _strip_display_name(value)  # type: ignore[arg-type]
     lat: float | None = Field(default=None, ge=-90, le=90)
     lon: float | None = Field(default=None, ge=-180, le=180)
     address_line: str | None = Field(default=None, max_length=255)
     city: str | None = Field(default=None, max_length=80)
-    storage_capacity: int | None = Field(default=None, ge=0)
+    storage_capacity: int | None = Field(default=None, ge=0, le=MAX_STORAGE_CAPACITY)
     access_hours: str | None = Field(default=None, max_length=80)
     pickup_available: bool | None = None
     phone: str | None = Field(default=None, max_length=20)

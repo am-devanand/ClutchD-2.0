@@ -303,3 +303,123 @@ async def test_unknown_service_still_rejected_for_vg(app_client) -> None:
         headers=auth_header(account["access_token"]),
     )
     assert response.status_code == 422, response.text
+
+
+# ── Capacity bounds (signed 32-bit column) ─────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_capacity_boundaries_on_create(app_client) -> None:
+    # Zero and the exact int32 max are accepted (one provider per owner/kind,
+    # so each accepted capacity uses its own account).
+    for index, capacity in enumerate((0, 2_147_483_647)):
+        account = await register(
+            app_client, email=f"cap-{index}@example.com"
+        )
+        headers = auth_header(account["access_token"])
+        response = await app_client.post(
+            "/api/v1/providers",
+            json=_vg_payload(
+                display_name=f"Cap {index}", storage_capacity=capacity
+            ),
+            headers=headers,
+        )
+        assert response.status_code == 201, response.text
+        assert (
+            response.json()["virtual_garage_details"]["storage_capacity"]
+            == capacity
+        )
+
+    # One past the max and an astronomical value are 422 (SQLite would
+    # otherwise accept them silently; the schema must not).
+    account = await register(app_client, email="cap-too-big@example.com")
+    headers = auth_header(account["access_token"])
+    for capacity in (2_147_483_648, 10**30):
+        rejected = await app_client.post(
+            "/api/v1/providers",
+            json=_vg_payload(display_name="Too Big", storage_capacity=capacity),
+            headers=headers,
+        )
+        assert rejected.status_code == 422, rejected.text
+
+
+@pytest.mark.asyncio
+async def test_capacity_boundaries_on_update_preserve_saved(app_client) -> None:
+    account = await register(app_client, email="cap-upd@example.com")
+    headers = auth_header(account["access_token"])
+    created = await app_client.post(
+        "/api/v1/providers", json=_vg_payload(), headers=headers
+    )
+    assert created.status_code == 201, created.text
+    provider_id = created.json()["id"]
+
+    for capacity in (0, 2_147_483_647):
+        ok = await app_client.patch(
+            f"/api/v1/providers/{provider_id}",
+            json={"storage_capacity": capacity},
+            headers=headers,
+        )
+        assert ok.status_code == 200, ok.text
+        assert ok.json()["virtual_garage_details"]["storage_capacity"] == capacity
+
+    for capacity in (2_147_483_648, 10**30):
+        rejected = await app_client.patch(
+            f"/api/v1/providers/{provider_id}",
+            json={"storage_capacity": capacity},
+            headers=headers,
+        )
+        assert rejected.status_code == 422, rejected.text
+
+    mine = await app_client.get(
+        "/api/v1/providers/me", headers=headers
+    )
+    assert mine.status_code == 200, mine.text
+    (stored,) = mine.json()
+    assert stored["virtual_garage_details"]["storage_capacity"] == 2_147_483_647
+
+
+# ── display_name normalization (strip before length validation) ────────────
+
+
+@pytest.mark.asyncio
+async def test_display_name_whitespace_normalization(app_client) -> None:
+    account = await register(app_client, email="names@example.com")
+    headers = auth_header(account["access_token"])
+
+    for bad in ("  ", "   ", " a "):
+        rejected = await app_client.post(
+            "/api/v1/providers",
+            json=_vg_payload(display_name=bad),
+            headers=headers,
+        )
+        assert rejected.status_code == 422, (bad, rejected.text)
+
+    created = await app_client.post(
+        "/api/v1/providers",
+        json=_vg_payload(display_name=" SafePark "),
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["display_name"] == "SafePark"
+    provider_id = created.json()["id"]
+
+    # Update path follows the identical rule, and failures leave data intact.
+    for bad in ("  ", " b "):
+        rejected = await app_client.patch(
+            f"/api/v1/providers/{provider_id}",
+            json={"display_name": bad},
+            headers=headers,
+        )
+        assert rejected.status_code == 422, (bad, rejected.text)
+
+    updated = await app_client.patch(
+        f"/api/v1/providers/{provider_id}",
+        json={"display_name": " SafePark 24x7 "},
+        headers=headers,
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["display_name"] == "SafePark 24x7"
+
+    mine = await app_client.get("/api/v1/providers/me", headers=headers)
+    (stored,) = mine.json()
+    assert stored["display_name"] == "SafePark 24x7"

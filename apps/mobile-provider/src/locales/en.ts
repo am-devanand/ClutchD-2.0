@@ -293,6 +293,10 @@ export const en = {
     "You already have this type of service profile.",
   "errors.storage": "Secure storage is unavailable on this device.",
   "errors.missing_api_url": "The app is missing its API configuration.",
+  "errors.virtual_garage_only":
+    "Virtual Garage details can only be set for a Virtual Garage provider.",
+  "errors.invalid_virtual_garage_details":
+    "Enter storage capacity and pickup availability correctly.",
   "errors.generic": "Something went wrong. Please try again.",
 };
 

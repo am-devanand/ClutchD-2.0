@@ -311,5 +311,9 @@ export const ta: Record<keyof ProviderDictionary, string> = {
   "errors.malformed": "சேவையகம் எதிர்பாராத பதிலை அனுப்பியது.",
   "errors.storage": "இந்த சாதனத்தில் பாதுகாப்பான சேமிப்பு கிடைக்கவில்லை.",
   "errors.missing_api_url": "செயலிக்கு API முகவரி அமைப்பு இல்லை.",
+  "errors.virtual_garage_only":
+    "மெய்நிகர் கேரேஜ் விவரங்களை மெய்நிகர் கேரேஜ் வழங்குநருக்கு மட்டுமே அமைக்க முடியும்.",
+  "errors.invalid_virtual_garage_details":
+    "சேமிப்பு திறன் மற்றும் பிக்அப் நிலையை சரியாக உள்ளிடவும்.",
   "errors.generic": "ஏதோ தவறு நடந்தது. மீண்டும் முயற்சி செய்யுங்கள்.",
 };
