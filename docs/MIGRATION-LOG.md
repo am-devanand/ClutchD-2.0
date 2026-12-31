@@ -2790,6 +2790,29 @@ run in GitHub Actions CI.
 
 ---
 
+## 2026-12-31 — M7: Production operations runbooks & launch readiness docs
+
+### Changed
+
+- Added `docs/PRODUCTION-RUNBOOKS.md` covering Compose/systemd supervision,
+  health/alert thresholds, JWT/Razorpay/admin-MFA/compromised-admin rotation
+  procedures, migration checklist (`0011_payment_refund_evidence`), backup &
+  restore drill steps, and the external owner launch checklist.
+- Updated `docs/PROGRESS-LOG.md` with the verified status of PRs #25–#36 and
+  explicit external owner dependencies.
+
+### Verified
+
+- `make secret-scan` — exit 0
+- `git diff --check` — exit 0
+
+### Open
+
+- No staging or production deployment executed; awaits explicit owner
+  authorization and external credentials.
+
+---
+
 ```
 ## YYYY-MM-DD — <milestone>
 
