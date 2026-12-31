@@ -53,7 +53,8 @@ granted when the provider is created.
 | `provider_members` | `provider_id`, `user_id`, `member_role` | `UNIQUE(provider_id, user_id)` |
 | `provider_expertise` | `provider_id`, `expertise_id` | `UNIQUE(provider_id, expertise_id)`; id validated against taxonomy |
 | `provider_services` | `provider_id`, `service_id`, `base_price_paise` | `UNIQUE(provider_id, service_id)`; base price optional |
-| `provider_kyc_documents` | `provider_id`, `document_type`, `identifier_masked`, `file_key`, `status`, `reviewed_by_user_id`, `reviewed_at`, `notes` | masked identifier and object key only |
+| `provider_kyc_documents` | `provider_id`, `document_type`, `identifier_masked`, `file_key` (legacy opaque), `status`, `upload_status`, `scan_status`, `is_legacy`, `storage_key`, `storage_version_id`, `mime_type`, `size_bytes`, `sha256_hex`, `idempotency_key`, `uploaded_by_user_id`, `uploaded_at`, `scan_lease_token`, `scan_leased_until`, `scan_attempts`, `scanned_at`, `scan_engine_version`, `scan_error`, `rejection_reason`, `reviewed_by_user_id`, `reviewer_user_id_snapshot`, `reviewer_email_snapshot`, `historical_reviewer_unavailable`, `reviewed_at`, `superseded_by_document_id`, `superseded_by_user_id`, `superseded_at`, `deleted_at`, `deletion_reason`, `storage_deleted_at`, `notes` | VG-02 evidence lifecycle (`0010_kyc_evidence_lifecycle`); ANSI CHECKs + `uq_kyc_provider_idempotency` + PG `trg_kyc_grandfather_guard` |
+| `kyc_grandfather_snapshot` | `document_id` (PK, FK), `provider_id`, `provider_kind`, `captured_at` | Immutable snapshot of pre-`0010` rows eligible for legacy flags; write-revoked from `clutchd_kyc_app` |
 | `virtual_garage_details` | `provider_id` (PK), `storage_capacity`, `access_hours`, `pickup_available` | one row per virtual garage |
 | `physical_garage_details` | `provider_id` (PK), `bay_count`, `opening_hours` | one row per physical garage |
 

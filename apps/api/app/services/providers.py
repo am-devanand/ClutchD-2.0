@@ -374,15 +374,18 @@ async def add_kyc(
     document_type: str,
     identifier_masked: str | None,
 ) -> ProviderKYCDocument:
-    # ``file_key`` is intentionally never written: there is no upload endpoint
-    # or object-store ownership check yet. The column stays for legacy rows so
-    # existing data is not destroyed, but a new submission is identifier-only.
+    # ``file_key`` is intentionally never written: legacy identifier-only
+    # submissions carry no file evidence and can never qualify for the VG-02
+    # evidence-backed verification gate once M2c enables it.
     document = ProviderKYCDocument(
         provider_id=provider.id,
         document_type=document_type,
         identifier_masked=identifier_masked,
         file_key=None,
         status="pending",
+        upload_status="initiated",
+        scan_status="pending",
+        is_legacy=False,
     )
     db.add(document)
     await db.flush()
@@ -390,11 +393,23 @@ async def add_kyc(
 
 
 async def review_kyc(
-    db: AsyncSession, document: ProviderKYCDocument, *, status: str, notes: str | None, reviewer_id
+    db: AsyncSession,
+    document: ProviderKYCDocument,
+    *,
+    status: str,
+    notes: str | None,
+    reviewer_id,
+    reviewer_email: str | None = None,
+    rejection_reason: str | None = None,
 ) -> ProviderKYCDocument:
     document.status = status
     document.notes = notes
     document.reviewed_by_user_id = reviewer_id
+    document.reviewer_user_id_snapshot = reviewer_id
+    document.reviewer_email_snapshot = reviewer_email
+    document.historical_reviewer_unavailable = False
+    if status == "rejected":
+        document.rejection_reason = rejection_reason or "other"
     document.reviewed_at = utcnow()
     await db.flush()
     return document

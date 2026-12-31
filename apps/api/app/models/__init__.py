@@ -13,6 +13,7 @@ from app.models.misc import (
     Review,
 )
 from app.models.provider import (
+    KycGrandfatherSnapshot,
     PhysicalGarageDetails,
     Provider,
     ProviderExpertise,
@@ -32,6 +33,7 @@ __all__ = [
     "BookingOffer",
     "DeploymentIdentity",
     "DeviceToken",
+    "KycGrandfatherSnapshot",
     "Notification",
     "OutboxEvent",
     "PasswordResetToken",

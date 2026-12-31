@@ -52,6 +52,7 @@ APP_TABLES = {
     "bookings",
     "deployment_identity",
     "device_tokens",
+    "kyc_grandfather_snapshot",
     "notifications",
     "outbox_events",
     "password_reset_tokens",

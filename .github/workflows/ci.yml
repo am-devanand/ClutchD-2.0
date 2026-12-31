@@ -139,6 +139,7 @@ jobs:
             expected text[] := ARRAY[
               'audit_logs', 'auth_sessions', 'booking_events', 'booking_offers',
               'bookings', 'deployment_identity', 'device_tokens',
+              'kyc_grandfather_snapshot',
               'notifications', 'outbox_events',
               'password_reset_tokens', 'payments', 'payment_checkout_sessions',
               'payment_webhook_events',
@@ -283,7 +284,8 @@ jobs:
           tests/test_finalize_invoice_postgres_concurrency.py
           tests/test_operations_postgres_concurrency.py
           tests/test_mfa_session_postgres.py
-      - name: Payment, booking, invoice, operations and MFA session concurrency tests (must not skip)
+          tests/test_kyc_postgres_roles.py
+      - name: Payment, booking, invoice, operations, MFA session and KYC role tests (must not skip)
         run: >
           pytest -q -ra
           tests/test_payments_postgres_concurrency.py
@@ -291,6 +293,7 @@ jobs:
           tests/test_finalize_invoice_postgres_concurrency.py
           tests/test_operations_postgres_concurrency.py
           tests/test_mfa_session_postgres.py
+          tests/test_kyc_postgres_roles.py
 
   backup-restore:
     name: Backup/restore drills (PostgreSQL 16 + PostGIS, local Restic)

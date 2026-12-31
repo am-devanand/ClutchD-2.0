@@ -599,6 +599,7 @@ async def review_kyc(
         status=payload.status,
         notes=payload.notes,
         reviewer_id=auth.user_id,
+        reviewer_email=getattr(auth.user, "email", None),
     )
     await _audit(
         db,

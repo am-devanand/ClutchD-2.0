@@ -56,6 +56,9 @@ export interface Taxonomy {
   urgencies: EnumDefinition[];
   kyc_document_types: EnumDefinition[];
   kyc_statuses: EnumDefinition[];
+  kyc_upload_statuses: EnumDefinition[];
+  kyc_scan_statuses: EnumDefinition[];
+  kyc_rejection_reasons: EnumDefinition[];
   payment_methods: EnumDefinition[];
   payment_statuses: EnumDefinition[];
   payment_failure_reasons: EnumDefinition[];

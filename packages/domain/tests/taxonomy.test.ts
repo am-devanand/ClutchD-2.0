@@ -17,7 +17,11 @@ import {
   issueTagToExpertise,
   kycDocumentTypeLabel,
   kycDocumentTypes,
+  kycRejectionReasonLabel,
+  kycRejectionReasons,
+  kycScanStatusLabel,
   kycStatusLabel,
+  kycUploadStatusLabel,
   outboxTopicLabel,
   paymentFailureReasonLabel,
   paymentMethodLabel,
@@ -65,7 +69,18 @@ const CANONICAL_ENUMS: Record<string, string[]> = {
   transmissions: ["manual", "automatic"],
   urgencies: ["low", "medium", "high", "critical"],
   kyc_document_types: ["aadhaar", "driving_licence", "gst", "shop_licence", "other"],
-  kyc_statuses: ["pending", "approved", "rejected"],
+  kyc_statuses: ["pending", "approved", "rejected", "superseded"],
+  kyc_upload_statuses: ["initiated", "completed", "failed", "expired", "legacy"],
+  kyc_scan_statuses: ["pending", "clean", "infected", "error", "legacy"],
+  kyc_rejection_reasons: [
+    "unreadable_document",
+    "expired_document",
+    "mismatch_identity",
+    "wrong_document_type",
+    "incomplete_document",
+    "suspected_tampering",
+    "other",
+  ],
   payment_methods: ["razorpay", "cash", "qr"],
   payment_statuses: [
     "created",
@@ -316,6 +331,12 @@ describe("taxonomy integrity", () => {
     assert.equal(statusLabel("booking", "mystery", "ta"), "mystery");
     assert.equal(kycDocumentTypeLabel("mystery", "ta"), "mystery");
     assert.equal(kycStatusLabel("mystery", "ta"), "mystery");
+    assert.equal(kycUploadStatusLabel("mystery", "ta"), "mystery");
+    assert.equal(kycScanStatusLabel("mystery", "ta"), "mystery");
+    assert.equal(kycRejectionReasonLabel("mystery", "ta"), "mystery");
+    assert.equal(kycUploadStatusLabel("completed", "en"), "Uploaded");
+    assert.equal(kycScanStatusLabel("clean", "en"), "Verified clean");
+    assert.match(kycRejectionReasonLabel("unreadable_document", "ta"), /[\u0B80-\u0BFF]/);
     assert.equal(paymentMethodLabel("mystery", "ta"), "mystery");
     assert.equal(paymentStatusLabel("mystery", "ta"), "mystery");
     assert.equal(paymentFailureReasonLabel("mystery", "ta"), "mystery");
@@ -340,6 +361,10 @@ describe("taxonomy integrity", () => {
     assert.deepEqual(
       kycDocumentTypes.map((item) => item.id),
       CANONICAL_ENUMS.kyc_document_types,
+    );
+    assert.deepEqual(
+      kycRejectionReasons.map((item) => item.id),
+      CANONICAL_ENUMS.kyc_rejection_reasons,
     );
     assert.deepEqual(
       cancellationReasons.map((item) => item.id),
