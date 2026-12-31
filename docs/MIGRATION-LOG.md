@@ -2461,6 +2461,44 @@ run in GitHub Actions CI.
 
 ---
 
+## 2026-12-31 — VG-02 ClamAV malware scanner & durable lease worker (M2b)
+
+### Changed
+
+- Added scanner settings (`KYC_SCANNER_BACKEND`, ClamAV host/port/timeout,
+  signature max age, lease seconds, max attempts, batch/interval/retry) in
+  `apps/api/app/core/config.py`; production validator refuses
+  `KYC_SCANNER_BACKEND != "clamav"`.
+- Added `apps/api/app/services/kyc_scanner.py` with `ClamAvScanner`
+  (async TCP `zVERSION` signature freshness + `zINSTREAM` scanning),
+  `FakeMalwareScanner` (EICAR detection + fault injection for dev/tests), and
+  `parse_clamav_version`.
+- Added `apps/api/app/jobs/scan_kyc.py` (signature-freshness gate, lease-fenced
+  claiming with `SKIP LOCKED` on PostgreSQL, exact pinned `storage_version_id`
+  read, SHA-256 & magic-byte re-verification, quarantine + audit for infected
+  files, terminal error on integrity mismatch or max attempts).
+- Added `apps/api/app/jobs/scan_kyc_worker.py` (recurring loop with graceful
+  `SIGTERM`/`SIGINT` shutdown and capped exponential backoff).
+- Extended `/health/ready` to report `checks.kyc_scanner` and return `503`
+  when `KYC_SCANNER_BACKEND=clamav` and signatures are stale or unreachable.
+- Added `apps/api/tests/test_kyc_scanner.py`.
+
+### Verified
+
+| Command | Result |
+| --- | --- |
+| `make lint` | exit 0 (`All checks passed!`) |
+| `make secret-scan` | exit 0 (`No obvious credentials found.`) |
+| `git diff --check` | exit 0 |
+| `pytest -q tests/test_kyc_domain.py tests/test_kyc_upload.py tests/test_kyc_scanner.py tests/test_admin_bootstrap.py tests/test_staging_config.py` | exit 0 (**95 passed**, 0 skipped; 104.71s) |
+
+### Open
+
+- M2c: Admin review transition/lock enforcement, verification gate & safe
+  rasterized PNG preview.
+
+---
+
 ```
 ## YYYY-MM-DD — <milestone>
 

@@ -115,6 +115,16 @@ class Settings(BaseSettings):
     kyc_max_active_docs_per_provider: int = 10
     kyc_max_uploads_per_24h: int = 20
     kyc_allow_legacy_identifier_only: bool = True
+    kyc_scanner_backend: Literal["fake", "clamav"] = "fake"
+    kyc_clamav_host: str = "127.0.0.1"
+    kyc_clamav_port: int = 3310
+    kyc_clamav_timeout_seconds: float = 15.0
+    kyc_scan_max_signature_age_hours: int = 48
+    kyc_scan_lease_seconds: int = 120
+    kyc_scan_max_attempts: int = 5
+    kyc_scan_batch_size: int = 20
+    kyc_scan_interval_seconds: int = Field(default=15, ge=5, le=3_600)
+    kyc_scan_retry_seconds: int = Field(default=10, ge=1, le=600)
 
     # ── Geocoder (same policy as the web tier's /api/geocode) ───────────
     # Both tiers may serve lookups, and both must share one outbound budget:
@@ -230,6 +240,8 @@ class Settings(BaseSettings):
                 raise ValueError("KYC_STORAGE_BUCKET is required in production")
             if not self.kyc_require_versioning:
                 raise ValueError("KYC_REQUIRE_VERSIONING must be true in production")
+            if self.kyc_scanner_backend != "clamav":
+                raise ValueError("KYC_SCANNER_BACKEND must be 'clamav' in production")
         if self.kyc_storage_backend == "s3":
             if not (self.kyc_storage_bucket or "").strip():
                 raise ValueError("KYC_STORAGE_BUCKET is required when KYC_STORAGE_BACKEND=s3")

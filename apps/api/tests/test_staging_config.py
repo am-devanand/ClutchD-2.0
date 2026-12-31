@@ -118,6 +118,7 @@ def production_settings(**overrides: object) -> Settings:
         "kyc_storage_backend": "s3",
         "kyc_storage_bucket": "clutchd-kyc-prod",
         "kyc_storage_region": "ap-south-1",
+        "kyc_scanner_backend": "clamav",
         "cookie_secure": True,
         "auth_debug_codes": False,
         "cors_origins": "https://staging.example.com",

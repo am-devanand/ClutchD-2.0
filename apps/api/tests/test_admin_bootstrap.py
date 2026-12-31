@@ -110,6 +110,7 @@ def test_production_rejects_disabled_admin_mfa() -> None:
         "kyc_storage_backend": "s3",
         "kyc_storage_bucket": "clutchd-kyc-prod",
         "kyc_storage_region": "ap-south-1",
+        "kyc_scanner_backend": "clamav",
         "public_checkout_origin": "https://checkout.example.com",
     }
     with pytest.raises(ValidationError, match="ADMIN_MFA_REQUIRED"):
