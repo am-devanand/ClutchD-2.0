@@ -2724,6 +2724,36 @@ run in GitHub Actions CI.
 
 ---
 
+## 2026-12-31 — M5: Notification adapters, durable outbox worker & Redis WS fan-out
+
+### Changed
+
+- Extended `apps/api/app/ws/manager.py` with optional Redis pub/sub fan-out
+  (`set_publisher`, `handle_pubsub_message`, origin-based echo suppression)
+  while preserving single-process fallback.
+- Added `apps/api/app/services/notifications.py` with `EmailSender`,
+  `SmsSender`, and `PushSender` protocols, dev/test recording adapters,
+  fail-closed `UnconfiguredPushSender`, and `persist_and_notify_user`.
+- Added `apps/api/app/jobs/dispatch_outbox.py` processing notification topics
+  only (`NOTIFICATION_TOPICS`), with `FOR UPDATE SKIP LOCKED` on PostgreSQL,
+  exponential retry backoff, dead-letter capping (`MAX_ATTEMPTS = 5`), and
+  explicit exclusion of financial reconciliation topics.
+- Added `apps/api/tests/test_notifications_realtime.py`.
+
+### Verified
+
+- `make lint` — exit 0 (`All checks passed!`)
+- `make secret-scan` — exit 0 (`No obvious credentials found.`)
+- `git diff --check` — exit 0
+- `apps/api/.venv/bin/pytest -q apps/api/tests/test_notifications_realtime.py` — **2 passed** in 2.60s
+
+### Open
+
+- Live transactional email, India DLT SMS/OTP, and FCM/Expo push delivery
+  require owner-supplied external provider credentials.
+
+---
+
 ```
 ## YYYY-MM-DD — <milestone>
 

@@ -1,0 +1,13 @@
+[Unit]
+Description=Run the ClutchD notification outbox dispatch sweep every 30 seconds
+Requires=clutchd-dispatch-outbox.service
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=30s
+AccuracySec=5s
+Unit=clutchd-dispatch-outbox.service
+Persistent=true
+
+[Install]
+WantedBy=timers.target

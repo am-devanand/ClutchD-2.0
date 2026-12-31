@@ -77,6 +77,22 @@ class Settings(BaseSettings):
     offer_expiry_interval_seconds: int = Field(default=60, ge=10, le=3_600)
     # First retry delay after a failed sweep; doubles up to the interval.
     offer_expiry_retry_seconds: int = Field(default=10, ge=1, le=600)
+    outbox_dispatch_interval_seconds: int = Field(default=15, ge=5, le=3_600)
+    outbox_dispatch_retry_seconds: int = Field(default=10, ge=1, le=600)
+
+    # ── Notification adapters (external creds supplied at deploy time) ──
+    email_backend: Literal["unconfigured", "smtp"] = "unconfigured"
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_username: str | None = None
+    smtp_password: str | None = None
+    email_from: str = "no-reply@clutchd.in"
+    sms_backend: Literal["unconfigured", "msg91"] = "unconfigured"
+    msg91_auth_key: str | None = None
+    msg91_sender_id: str | None = None
+    msg91_template_id: str | None = None
+    push_backend: Literal["unconfigured", "expo"] = "unconfigured"
+    expo_access_token: str | None = None
 
     # ── Pricing policy (paise / basis points) ───────────────────────────
     currency: str = "INR"
