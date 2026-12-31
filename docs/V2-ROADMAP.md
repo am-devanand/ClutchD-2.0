@@ -72,8 +72,10 @@ real provider can accept, serve and get paid; an admin can verify and audit.
       a valid issue tag, and services with no expertise mapping fail closed
       (`422 service_not_dispatchable`) when they are the only matching input,
       instead of matching every available provider.
-- [ ] Product decision needed: services without an expertise (`towing`) cannot be
-      dispatched yet; they are rejected instead of broadcast.
+- [x] Product decision (2026-12-31): services without an expertise (`towing`)
+      are **excluded from the Coimbatore launch** rather than broadcast to
+      unrelated providers. The API continues to fail closed with
+      `422 service_not_dispatchable`.
 - [ ] Customer notification when an offer/booking expires (the worker does not
       send push or email yet).
 - [ ] Multi-worker WebSocket fan-out via Redis pub/sub (or sticky sessions as
@@ -116,9 +118,11 @@ booking.
       `POST /payments/checkout-sessions/exchange` returns non-secret checkout
       data, consumes the token with booking→payment→session locks, and never
       captures or changes booking state. `PUBLIC_CHECKOUT_ORIGIN` fails closed
-      and is HTTPS in production. Backend only: the public Web `/pay` page
-      (PR 2) and native payment UI (PR 3) remain separate, and Razorpay sandbox
-      end-to-end is still unclaimed.
+      and is HTTPS in production. Merged across PR #14 (backend bridge), PR #15
+      (public Web `/pay` page), PR #17 (native customer hosted checkout), and
+      PR #18 (production checkout CSP). Live Razorpay sandbox end-to-end
+      verification (order → checkout → signed webhook → capture → replay)
+      remains open above.
 
 **Exit:** no payment can complete a booking without a capture record whose
 amount equals the server quote.
@@ -142,7 +146,9 @@ in search and can accept bookings without duplicate logins.
 
 ### 1.4 Admin and trust
 
-- [ ] Admin MFA enforced in production; recovery codes or a documented reset.
+- [x] Admin session-level TOTP MFA enforced in production and by default
+      (`0009_auth_session_mfa_verified`, `deps.py::require_roles`, PR #21).
+- [ ] Admin MFA recovery codes or a documented break-glass reset procedure.
 - [ ] KYC queue with document preview, approve/reject notes, and bulk filters.
 - [ ] Booking inspection: timeline, payments, provider, customer, override with
       mandatory reason.
@@ -173,6 +179,12 @@ Android phone.
 
 ### 1.6 Operations
 
+- [x] Staging deployment hardening, deployment identity, and audited staging
+      admin bootstrap (`0008_deployment_identity`, `docs/STAGING-OPERATIONS.md`,
+      PR #19, PR #20; repository assets, not yet deployed).
+- [x] Host-side encrypted PostgreSQL/Caddy Restic backup/restore tooling and
+      local restore drill CI (`scripts/backup-*.sh`, `scripts/restore-drill.sh`,
+      `docs/BACKUP-RESTORE.md`, PR #23; remote bucket not yet provisioned).
 - [ ] Production deploy on a single host (Compose + Caddy) with backups,
       restore drill and log retention.
 - [ ] Uptime checks for `/health/ready`; alert on 5xx rate and payment failures.
@@ -212,16 +224,17 @@ ships in PR #6; delivery is sequenced in `docs/MOBILE-PRODUCTION-ROADMAP.md`.
 - **Customer app** (`apps/mobile-customer`): native booking lifecycle —
   issue/service selection, real vehicle selection with shared plate validation,
   native map pin with service-area check, server-side estimate band, idempotent
-  create, booking detail/lifecycle and server-fee cancellation. Razorpay hosted
-  checkout, live provider tracking and push delivery remain follow-ups.
+  create, booking detail/lifecycle, server-fee cancellation, and hosted
+  Razorpay checkout integration (PR #17). Live Razorpay sandbox E2E proof,
+  live provider tracking and push delivery remain follow-ups.
 - **Provider app** (`apps/mobile-provider`): Virtual Garage first, then
   mechanics and physical garages; offer accept/decline, job state transitions,
   availability, KYC identifiers, push offer alerts.
 - Shared `packages/mobile-core`: typed API client, secure session (refresh token
   in Keychain/Keystore, access token in memory), i18n, theme and UI primitives.
-- Platform decisions in `docs/decisions/ADR-0001` … `ADR-0006`: native platform,
+- Platform decisions in `docs/decisions/ADR-0001` … `ADR-0007`: native platform,
   maps, session security, API caching, push/background, payments and New
-  Architecture.
+  Architecture, and the native hosted checkout bridge.
 - Later: biometric unlock, Tamil-first onboarding polish, additional cities
   behind configuration, and Google/Apple sign-in with fail-closed state
   validation.
