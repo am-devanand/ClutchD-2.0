@@ -296,5 +296,6 @@ def test_production_settings_refuse_local_or_unversioned_kyc_storage() -> None:
         kyc_storage_backend="s3",
         kyc_storage_bucket="clutchd-kyc-prod",
         kyc_storage_region="ap-south-1",
+        kyc_scanner_backend="clamav",
     )
     assert valid.kyc_storage_region == "ap-south-1"
