@@ -10,9 +10,11 @@ from __future__ import annotations
 import asyncio
 import secrets
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 
 from app.core.config import Settings, get_settings
+from app.db.base import utcnow
 from app.domain.kyc_media import compute_sha256_hex, sha256_hex_to_base64
 
 
@@ -46,6 +48,7 @@ class StoredObjectRef:
     key: str
     version_id: str | None
     size_bytes: int
+    last_modified: datetime | None = None
 
 
 class KycObjectStore(Protocol):
@@ -83,6 +86,7 @@ class LocalFakeKycObjectStore:
         self._require_versioning = require_versioning
         self._emit_version_id = True
         self._objects: dict[tuple[str, str], tuple[bytes, str]] = {}
+        self._timestamps: dict[tuple[str, str], datetime] = {}
 
     async def put_object(
         self,
@@ -104,6 +108,7 @@ class LocalFakeKycObjectStore:
         else:
             version_id = f"v-{secrets.token_hex(12)}"
             self._objects[(key, version_id)] = (bytes(data), content_type)
+            self._timestamps[(key, version_id)] = utcnow()
         return StoredObject(
             key=key,
             version_id=version_id,
@@ -127,6 +132,7 @@ class LocalFakeKycObjectStore:
 
     async def delete_object_version(self, *, key: str, version_id: str) -> None:
         self._objects.pop((key, version_id), None)
+        self._timestamps.pop((key, version_id), None)
 
     async def list_keys(
         self, *, prefix: str, limit: int = 1000
@@ -135,7 +141,12 @@ class LocalFakeKycObjectStore:
         for (key, version_id), (data, _) in sorted(self._objects.items()):
             if key.startswith(prefix):
                 results.append(
-                    StoredObjectRef(key=key, version_id=version_id, size_bytes=len(data))
+                    StoredObjectRef(
+                        key=key,
+                        version_id=version_id,
+                        size_bytes=len(data),
+                        last_modified=self._timestamps.get((key, version_id)),
+                    )
                 )
                 if len(results) >= limit:
                     break
@@ -148,6 +159,15 @@ class LocalFakeKycObjectStore:
 
     def clear(self) -> None:
         self._objects.clear()
+        self._timestamps.clear()
+
+    def set_object_last_modified_for_test(
+        self, key: str, version_id: str, timestamp: datetime
+    ) -> None:
+        """Test helper backdating an object version for orphan age sweeps."""
+        if (key, version_id) not in self._objects:
+            raise StorageObjectNotFoundError(f"Missing object version: {key}@{version_id}")
+        self._timestamps[(key, version_id)] = timestamp
 
     def corrupt_version_for_test(self, key: str, version_id: str, new_data: bytes) -> None:
         """Test helper simulating out-of-band storage corruption/tampering."""
@@ -259,18 +279,38 @@ class S3KycObjectStore:
         self, *, prefix: str, limit: int = 1000
     ) -> list[StoredObjectRef]:
         def _list() -> list[StoredObjectRef]:
-            response = self._client.list_object_versions(
-                Bucket=self._bucket, Prefix=prefix, MaxKeys=min(limit, 1000)
-            )
             items: list[StoredObjectRef] = []
-            for entry in response.get("Versions", []):
-                items.append(
-                    StoredObjectRef(
-                        key=str(entry["Key"]),
-                        version_id=entry.get("VersionId"),
-                        size_bytes=int(entry.get("Size") or 0),
+            key_marker: str | None = None
+            version_id_marker: str | None = None
+            while len(items) < limit:
+                remaining = limit - len(items)
+                kwargs: dict = {
+                    "Bucket": self._bucket,
+                    "Prefix": prefix,
+                    "MaxKeys": min(remaining, 1000),
+                }
+                if key_marker:
+                    kwargs["KeyMarker"] = key_marker
+                if version_id_marker:
+                    kwargs["VersionIdMarker"] = version_id_marker
+                response = self._client.list_object_versions(**kwargs)
+                for entry in response.get("Versions", []):
+                    items.append(
+                        StoredObjectRef(
+                            key=str(entry["Key"]),
+                            version_id=entry.get("VersionId"),
+                            size_bytes=int(entry.get("Size") or 0),
+                            last_modified=entry.get("LastModified"),
+                        )
                     )
-                )
+                    if len(items) >= limit:
+                        break
+                if not response.get("IsTruncated"):
+                    break
+                key_marker = response.get("NextKeyMarker")
+                version_id_marker = response.get("NextVersionIdMarker")
+                if not key_marker:
+                    break
             return items
 
         return await asyncio.to_thread(_list)
