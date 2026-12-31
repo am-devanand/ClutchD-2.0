@@ -21,8 +21,15 @@ from app.domain.kyc_media import (
     validate_idempotency_key,
     verify_client_sha256,
 )
+from app.domain.kyc_state import (
+    KycDocumentSnapshot,
+    KycStateError,
+    assert_kyc_review_transition,
+    is_evidence_eligible,
+)
 from app.domain.taxonomy import kyc_document_type_ids
 from app.models import Provider, ProviderKYCDocument
+from app.services import providers as provider_service
 from app.services.kyc_storage import (
     KycObjectStore,
     KycStorageError,
@@ -287,3 +294,225 @@ async def upload_kyc_evidence(
         },
     )
     return document, True
+
+
+def _doc_snapshot(doc: ProviderKYCDocument) -> KycDocumentSnapshot:
+    return KycDocumentSnapshot(
+        id=doc.id,
+        status=doc.status,
+        upload_status=doc.upload_status,
+        scan_status=doc.scan_status,
+        is_legacy=doc.is_legacy,
+        storage_version_id=doc.storage_version_id,
+        sha256_hex=doc.sha256_hex,
+        deleted_at=doc.deleted_at,
+    )
+
+
+def admin_kyc_payload(doc: ProviderKYCDocument) -> dict:
+    """Safe admin KYC queue item. Never exposes ``storage_key`` or ``file_key``."""
+    eligible = is_evidence_eligible(_doc_snapshot(doc))
+    return {
+        "id": doc.id,
+        "provider_id": doc.provider_id,
+        "document_type": doc.document_type,
+        "identifier_masked": doc.identifier_masked,
+        "status": doc.status,
+        "upload_status": doc.upload_status,
+        "scan_status": doc.scan_status,
+        "is_legacy": doc.is_legacy,
+        "mime_type": doc.mime_type,
+        "size_bytes": doc.size_bytes,
+        "rejection_reason": doc.rejection_reason,
+        "notes": doc.notes,
+        "reviewer_email_snapshot": doc.reviewer_email_snapshot,
+        "historical_reviewer_unavailable": doc.historical_reviewer_unavailable,
+        "scan_engine_version": doc.scan_engine_version,
+        "scanned_at": doc.scanned_at,
+        "evidence_eligible": eligible,
+        "preview_available": eligible,
+        "created_at": doc.created_at,
+    }
+
+
+async def review_kyc_document(
+    db: AsyncSession,
+    *,
+    document_id: uuid.UUID,
+    status: str,
+    notes: str | None,
+    rejection_reason: str | None,
+    superseded_by_document_id: uuid.UUID | None,
+    reviewer_id: uuid.UUID,
+    reviewer_email: str | None,
+) -> ProviderKYCDocument:
+    """Apply an enforced KYC review decision under ``providers -> document`` lock."""
+    provider_id = (
+        await db.execute(
+            select(ProviderKYCDocument.provider_id).where(
+                ProviderKYCDocument.id == document_id
+            )
+        )
+    ).scalar_one_or_none()
+    if provider_id is None:
+        raise ApiError("not_found", "Document not found", status_code=404)
+
+    # Global lock order: provider row FIRST, then KYC document row(s).
+    await db.execute(
+        select(Provider.id).where(Provider.id == provider_id).with_for_update()
+    )
+    document = (
+        await db.execute(
+            select(ProviderKYCDocument)
+            .where(ProviderKYCDocument.id == document_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if document is None:
+        raise ApiError("not_found", "Document not found", status_code=404)
+
+    try:
+        assert_kyc_review_transition(
+            _doc_snapshot(document),
+            target_status=status,
+            rejection_reason=rejection_reason,
+            superseded_by_document_id=superseded_by_document_id,
+        )
+    except KycStateError as exc:
+        http_status = 422 if exc.code == "validation_error" else 409
+        raise ApiError(exc.code, exc.message, status_code=http_status) from exc
+
+    now = utcnow()
+    if status == "superseded":
+        assert superseded_by_document_id is not None
+        replacement = (
+            await db.execute(
+                select(ProviderKYCDocument)
+                .where(
+                    ProviderKYCDocument.id == superseded_by_document_id,
+                    ProviderKYCDocument.provider_id == provider_id,
+                )
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if replacement is None:
+            raise ApiError(
+                "not_found",
+                "Replacement KYC document not found for this provider",
+                status_code=404,
+            )
+        if replacement.status != "approved" or not is_evidence_eligible(
+            _doc_snapshot(replacement)
+        ):
+            raise ApiError(
+                "kyc_evidence_not_eligible",
+                "Replacement document must be approved, completed, and scan-clean",
+                status_code=409,
+            )
+        document.status = "superseded"
+        document.superseded_by_document_id = replacement.id
+        document.superseded_by_user_id = reviewer_id
+        document.superseded_at = now
+        if notes is not None:
+            document.notes = notes
+        await db.flush()
+        return document
+
+    document.status = status
+    document.notes = notes
+    document.reviewed_by_user_id = reviewer_id
+    document.reviewer_user_id_snapshot = reviewer_id
+    document.reviewer_email_snapshot = reviewer_email
+    document.historical_reviewer_unavailable = False
+    document.reviewed_at = now
+    if status == "rejected":
+        document.rejection_reason = rejection_reason
+    await db.flush()
+    return document
+
+
+async def verify_provider_with_kyc_gate(
+    db: AsyncSession,
+    *,
+    provider_id: uuid.UUID,
+    verified: bool,
+    actor_id: uuid.UUID,
+) -> Provider:
+    """Verify or unverify a provider under the ``providers`` row lock."""
+    provider = (
+        await db.execute(
+            select(Provider).where(Provider.id == provider_id).with_for_update()
+        )
+    ).scalar_one_or_none()
+    if provider is None:
+        raise ApiError("not_found", "Provider not found", status_code=404)
+
+    if verified:
+        eligible_count = int(
+            (
+                await db.execute(
+                    select(func.count())
+                    .select_from(ProviderKYCDocument)
+                    .where(
+                        ProviderKYCDocument.provider_id == provider.id,
+                        ProviderKYCDocument.is_legacy.is_(False),
+                        ProviderKYCDocument.status == "approved",
+                        ProviderKYCDocument.upload_status == "completed",
+                        ProviderKYCDocument.scan_status == "clean",
+                        ProviderKYCDocument.storage_version_id.is_not(None),
+                        ProviderKYCDocument.sha256_hex.is_not(None),
+                        ProviderKYCDocument.deleted_at.is_(None),
+                    )
+                )
+            ).scalar()
+            or 0
+        )
+        if eligible_count == 0:
+            raise ApiError(
+                "kyc_required",
+                "Approve at least one scanned KYC evidence document before verifying the provider",
+                status_code=409,
+            )
+
+    return await provider_service.set_verification(
+        db, provider, verified=verified, actor_id=actor_id
+    )
+
+
+async def load_clean_evidence_bytes(
+    db: AsyncSession,
+    *,
+    document_id: uuid.UUID,
+    object_store: KycObjectStore,
+) -> tuple[ProviderKYCDocument, bytes]:
+    """Load exact pinned clean bytes for safe rasterized admin preview."""
+    settings = get_settings()
+    document = await db.get(ProviderKYCDocument, document_id)
+    if document is None:
+        raise ApiError("not_found", "Document not found", status_code=404)
+    if not is_evidence_eligible(_doc_snapshot(document)) or not document.storage_key:
+        raise ApiError(
+            "kyc_evidence_not_eligible",
+            "Only completed, malware-clean, version-pinned evidence can be previewed",
+            status_code=409,
+        )
+    try:
+        data = await object_store.get_object_version(
+            key=document.storage_key,
+            version_id=str(document.storage_version_id),
+            max_bytes=settings.kyc_max_upload_bytes,
+        )
+    except KycStorageError as exc:
+        raise ApiError(
+            "preview_unavailable",
+            "Document preview is temporarily unavailable",
+            status_code=422,
+        ) from exc
+
+    if compute_sha256_hex(data) != (document.sha256_hex or "").lower():
+        raise ApiError(
+            "preview_unavailable",
+            "Document integrity check failed; preview blocked",
+            status_code=422,
+        )
+    return document, data

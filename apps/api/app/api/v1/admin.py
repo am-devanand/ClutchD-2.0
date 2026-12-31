@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy import func, or_, select
 
 from app.api.deps import SessionDep, require_roles
@@ -21,7 +21,10 @@ from app.models import (
 )
 from app.schemas import KycReviewIn, ProviderOut, ProviderVerifyIn, RoleChangeIn
 from app.services import bookings as booking_service
+from app.services import kyc as kyc_service
+from app.services import kyc_preview
 from app.services import providers as provider_service
+from app.services.kyc_storage import get_kyc_object_store
 from app.services.payments import (
     TOPIC_MANUAL_REFERENCE_DUPLICATE,
     TOPIC_MANUAL_SETTLEMENT_CONFLICT,
@@ -525,26 +528,11 @@ async def verify_provider(
     db: SessionDep,
     auth=Depends(require_roles("admin")),
 ) -> ProviderOut:
-    provider = await db.get(Provider, provider_id)
-    if provider is None:
-        raise ApiError("not_found", "Provider not found", status_code=404)
-    if payload.verified:
-        approved = await db.execute(
-            select(func.count())
-            .select_from(ProviderKYCDocument)
-            .where(
-                ProviderKYCDocument.provider_id == provider.id,
-                ProviderKYCDocument.status == "approved",
-            )
-        )
-        if int(approved.scalar() or 0) == 0:
-            raise ApiError(
-                "kyc_required",
-                "Approve at least one KYC document before verifying the provider",
-                status_code=409,
-            )
-    provider = await provider_service.set_verification(
-        db, provider, verified=payload.verified, actor_id=auth.user_id
+    provider = await kyc_service.verify_provider_with_kyc_gate(
+        db,
+        provider_id=provider_id,
+        verified=payload.verified,
+        actor_id=auth.user_id,
     )
     await _audit(
         db,
@@ -560,27 +548,95 @@ async def verify_provider(
 
 @router.get("/kyc")
 async def pending_kyc(
-    db: SessionDep, status: str = "pending", limit: int = Query(default=50, ge=1, le=200)
+    db: SessionDep,
+    status: str | None = "pending",
+    upload_status: str | None = None,
+    scan_status: str | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
 ) -> list[dict]:
-    result = await db.execute(
-        select(ProviderKYCDocument)
-        .where(ProviderKYCDocument.status == status)
-        .order_by(ProviderKYCDocument.created_at.asc())
-        .limit(limit)
+    query = select(ProviderKYCDocument)
+    if status:
+        query = query.where(ProviderKYCDocument.status == status)
+    if upload_status:
+        query = query.where(ProviderKYCDocument.upload_status == upload_status)
+    if scan_status:
+        query = query.where(ProviderKYCDocument.scan_status == scan_status)
+    query = query.order_by(ProviderKYCDocument.created_at.asc()).offset(offset).limit(limit)
+    result = await db.execute(query)
+    return [kyc_service.admin_kyc_payload(doc) for doc in result.scalars()]
+
+
+@router.get("/kyc/{document_id}/preview")
+async def kyc_preview_metadata(
+    document_id: UUID,
+    db: SessionDep,
+    auth=Depends(require_roles("admin")),
+) -> dict:
+    document, data = await kyc_service.load_clean_evidence_bytes(
+        db, document_id=document_id, object_store=get_kyc_object_store()
     )
-    return [
-        {
-            "id": doc.id,
-            "provider_id": doc.provider_id,
-            "document_type": doc.document_type,
-            "identifier_masked": doc.identifier_masked,
-            # Legacy rows may still carry a client-supplied key, but it is not
-            # evidence of an uploaded document and is never shown as proof.
-            "status": doc.status,
-            "created_at": doc.created_at,
-        }
-        for doc in result.scalars()
-    ]
+    try:
+        page_count = await kyc_preview.count_preview_pages(
+            data, mime_type=str(document.mime_type)
+        )
+    except kyc_preview.PreviewUnavailableError as exc:
+        raise ApiError("preview_unavailable", str(exc), status_code=422) from exc
+    await _audit(
+        db,
+        actor_id=auth.user_id,
+        action="kyc.preview_accessed",
+        entity_type="kyc_document",
+        entity_id=document.id,
+        payload={"page_count": page_count},
+    )
+    await db.commit()
+    return {
+        "document_id": document.id,
+        "page_count": page_count,
+        "mime_type": document.mime_type,
+        "size_bytes": document.size_bytes,
+        "sha256_hex": document.sha256_hex,
+    }
+
+
+@router.get("/kyc/{document_id}/preview/pages/{page}")
+async def kyc_preview_page(
+    document_id: UUID,
+    page: int,
+    db: SessionDep,
+    auth=Depends(require_roles("admin")),
+) -> Response:
+    if page < 1 or page > kyc_preview.MAX_PREVIEW_PAGES:
+        raise ApiError("preview_unavailable", "Preview page is out of bounds", status_code=422)
+    document, data = await kyc_service.load_clean_evidence_bytes(
+        db, document_id=document_id, object_store=get_kyc_object_store()
+    )
+    try:
+        png_bytes = await kyc_preview.render_preview_page(
+            data, mime_type=str(document.mime_type), page=page
+        )
+    except kyc_preview.PreviewUnavailableError as exc:
+        raise ApiError("preview_unavailable", str(exc), status_code=422) from exc
+    await _audit(
+        db,
+        actor_id=auth.user_id,
+        action="kyc.preview_page_viewed",
+        entity_type="kyc_document",
+        entity_id=document.id,
+        payload={"page": page},
+    )
+    await db.commit()
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "Cache-Control": "no-store, private",
+            "Content-Disposition": 'inline; filename="page.png"',
+        },
+    )
 
 
 @router.post("/kyc/{document_id}/review")
@@ -590,14 +646,13 @@ async def review_kyc(
     db: SessionDep,
     auth=Depends(require_roles("admin")),
 ) -> dict:
-    document = await db.get(ProviderKYCDocument, document_id)
-    if document is None:
-        raise ApiError("not_found", "Document not found", status_code=404)
-    await provider_service.review_kyc(
+    document = await kyc_service.review_kyc_document(
         db,
-        document,
+        document_id=document_id,
         status=payload.status,
         notes=payload.notes,
+        rejection_reason=payload.rejection_reason,
+        superseded_by_document_id=payload.superseded_by_document_id,
         reviewer_id=auth.user_id,
         reviewer_email=getattr(auth.user, "email", None),
     )
@@ -607,10 +662,22 @@ async def review_kyc(
         action=f"kyc.{payload.status}",
         entity_type="kyc_document",
         entity_id=document.id,
-        payload={"notes": payload.notes},
+        payload={
+            "notes": payload.notes,
+            "rejection_reason": payload.rejection_reason,
+            "superseded_by_document_id": (
+                str(payload.superseded_by_document_id)
+                if payload.superseded_by_document_id
+                else None
+            ),
+        },
     )
     await db.commit()
-    return {"id": document.id, "status": document.status}
+    return {
+        "id": document.id,
+        "status": document.status,
+        "rejection_reason": document.rejection_reason,
+    }
 
 
 @router.get("/bookings")

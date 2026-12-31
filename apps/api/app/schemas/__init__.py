@@ -596,8 +596,10 @@ class ProviderVerifyIn(BaseModel):
 
 
 class KycReviewIn(BaseModel):
-    status: Literal["approved", "rejected"]
+    status: Literal["approved", "rejected", "superseded"]
     notes: str | None = Field(default=None, max_length=500)
+    rejection_reason: str | None = Field(default=None, max_length=40)
+    superseded_by_document_id: UUID | None = None
 
 
 class RoleChangeIn(BaseModel):

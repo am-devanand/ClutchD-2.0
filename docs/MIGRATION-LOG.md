@@ -2445,6 +2445,51 @@ run in GitHub Actions CI.
 
 ---
 
+## 2026-12-31 — VG-02 admin review gate, lock ordering & safe preview (M2c)
+
+### Changed
+
+- Added `apps/api/app/services/kyc_preview.py` (bounded server-side PNG
+  rasterizer using Pillow + `pdftoppm`/`pdfinfo` subprocess caps; max 10 pages,
+  2000 px, 25 MP, EXIF-stripped; fails closed with `422 preview_unavailable`).
+- Added `pillow>=10.4,<12` to `apps/api/pyproject.toml`.
+- Added `review_kyc_document`, `verify_provider_with_kyc_gate`,
+  `admin_kyc_payload`, and `load_clean_evidence_bytes` in
+  `apps/api/app/services/kyc.py` enforcing `providers -> document` lock order,
+  canonical `kyc_state.py` transitions (incl. `rejection_reason` and
+  `superseded_by_document_id`), reviewer snapshots, and the evidence-backed
+  verification gate.
+- Extended `apps/api/app/api/v1/admin.py`: filterable `GET /admin/kyc`,
+  `GET /admin/kyc/{id}/preview`, `GET /admin/kyc/{id}/preview/pages/{page}`
+  (headers: `nosniff`, `default-src 'none'; sandbox`, `no-store, private`,
+  audited), and updated `review`/`verify` routes.
+- Updated `apps/web/src/app/admin/page.tsx` with upload/scan badges,
+  canonical rejection-reason dropdown, `evidence_eligible` approve guard, and
+  safe blob-URL `<img>` preview modal with `URL.revokeObjectURL` cleanup.
+- Mapped `preview_unavailable` and new admin KYC copy in EN/TA.
+- Updated booking/dispatch test helpers (`tests/kyc_test_helper.py`), added
+  `tests/test_kyc_admin_review.py` and `tests/test_kyc_postgres_concurrency.py`
+  (wired into CI).
+
+### Verified
+
+| Command | Result |
+| --- | --- |
+| `make lint` | exit 0 (`All checks passed!`) |
+| `make secret-scan` | exit 0 (`No obvious credentials found.`) |
+| `pytest -q tests/test_kyc_admin_review.py` | exit 0 (**2 passed** incl. `PRAGMA foreign_keys=ON` snapshot survival; 5.49s) |
+| `pytest -q` (affected suite: `kyc_domain`, `kyc_upload`, `kyc_scanner`, `booking_flow`, `booking_wizard`, `service_dispatch`, `payment_lifecycle`) | exit 0 (**93 passed** in prior run; only helper typo fixed in `test_kyc_admin_review.py`) |
+| `npm run typecheck && npm run typecheck:mobile` | exit 0 |
+| `npm --workspace @clutchd/domain run test` | exit 0 (**32 passed**) |
+| `npm --workspace @clutchd/web run test` (incl. `admin.test.ts` + `api-errors.test.ts`) | exit 0 (**210 passed, 11 skipped**) |
+| `make build` | exit 0 (Next.js 16.2.3 Turbopack, 21/21 pages) |
+
+### Open
+
+- M2d: Native Provider mobile KYC upload UI & EN/TA copy.
+
+---
+
 ```
 ## YYYY-MM-DD — <milestone>
 

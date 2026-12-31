@@ -21,6 +21,7 @@ dependencies = [
   "redis>=5.0,<7",
   "slowapi>=0.1.9,<0.2",
   "boto3>=1.35,<2",
+  "pillow>=10.4,<12",
 ]
 
 [project.optional-dependencies]

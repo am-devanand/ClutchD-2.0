@@ -48,18 +48,22 @@ async def onboard_provider(client, db, token: str) -> dict:
     assert created.status_code == 201, created.text
     provider = created.json()
 
-    kyc = await client.post(
-        f"/api/v1/providers/{provider['id']}/kyc",
-        json={"document_type": "aadhaar", "identifier_masked": "XXXX-1234"},
-        headers=headers,
+    from tests.kyc_test_helper import upload_and_scan_clean_kyc
+
+    kyc_doc = await upload_and_scan_clean_kyc(
+        client,
+        db,
+        provider["id"],
+        headers,
+        document_type="aadhaar",
+        identifier_masked="XXXX-1234",
     )
-    assert kyc.status_code == 201, kyc.text
 
     admin_token = await make_admin(db)
     admin_headers = auth_header(admin_token)
     pending = await client.get("/api/v1/admin/kyc", headers=admin_headers)
     assert pending.status_code == 200, pending.text
-    document_id = pending.json()[0]["id"]
+    document_id = kyc_doc["id"]
     reviewed = await client.post(
         f"/api/v1/admin/kyc/{document_id}/review",
         json={"status": "approved"},

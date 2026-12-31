@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { Provider } from "@clutchd/contracts";
 import { api, errorMessage, isApiError } from "@/lib/api";
+import { API_URL } from "@/lib/config";
 import {
   amountInputFromPaise,
   bookingHref,
@@ -29,7 +30,10 @@ import {
   bookingStatusLabel,
   getIssueTag,
   kycDocumentTypeLabel,
+  kycRejectionReasons,
+  kycScanStatusLabel,
   kycStatusLabel,
+  kycUploadStatusLabel,
   labelFor,
   outboxTopicLabel,
   paymentFailureReasonLabel,
@@ -71,6 +75,14 @@ interface KycItem {
   document_type: string;
   identifier_masked: string | null;
   status: string;
+  upload_status?: string;
+  scan_status?: string;
+  is_legacy?: boolean;
+  mime_type?: string | null;
+  size_bytes?: number | null;
+  rejection_reason?: string | null;
+  evidence_eligible?: boolean;
+  preview_available?: boolean;
   created_at: string;
 }
 
@@ -956,11 +968,70 @@ function AdminConsole() {
     [reloadQr, reloadReconciliation],
   );
 
+  const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({});
+  const [previewDocId, setPreviewDocId] = useState<string | null>(null);
+  const [previewPage, setPreviewPage] = useState(1);
+  const [previewTotal, setPreviewTotal] = useState(1);
+  const [previewBlobUrl, setPreviewBlobUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (previewBlobUrl) URL.revokeObjectURL(previewBlobUrl);
+    };
+  }, [previewBlobUrl]);
+
+  async function openKycPreview(document: KycItem, page = 1) {
+    setBusy(`preview:${document.id}`);
+    setActionError(null);
+    try {
+      const meta = await api.get<{ page_count: number }>(
+        `/api/v1/admin/kyc/${document.id}/preview`,
+      );
+      const res = await fetch(
+        `${API_URL}/api/v1/admin/kyc/${document.id}/preview/pages/${page}`,
+        { credentials: "include" },
+      );
+      if (!res.ok) {
+        throw new Error(t("error.preview_unavailable"));
+      }
+      const blob = await res.blob();
+      const nextUrl = URL.createObjectURL(blob);
+      setPreviewBlobUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return nextUrl;
+      });
+      setPreviewDocId(document.id);
+      setPreviewPage(page);
+      setPreviewTotal(meta.page_count);
+    } catch (caught) {
+      setActionError(caught);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function closeKycPreview() {
+    setPreviewDocId(null);
+    setPreviewBlobUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+  }
+
   async function reviewKyc(document: KycItem, status: "approved" | "rejected") {
+    const rejectionReason = rejectReasons[document.id] ?? "";
+    if (status === "rejected" && !rejectionReason) {
+      setActionError(new Error(t("admin.kyc.rejectReasonRequired")));
+      return;
+    }
     setBusy(`kyc:${document.id}`);
     setActionError(null);
     try {
-      await api.post(`/api/v1/admin/kyc/${document.id}/review`, { status });
+      await api.post(`/api/v1/admin/kyc/${document.id}/review`, {
+        status,
+        ...(status === "rejected" ? { rejection_reason: rejectionReason } : {}),
+      });
+      if (previewDocId === document.id) closeKycPreview();
       setNotice(status === "approved" ? t("admin.kyc.approved") : t("admin.kyc.rejected"));
       await Promise.all([kyc.reload(), audit.reload()]);
     } catch (caught) {
@@ -1073,26 +1144,124 @@ function AdminConsole() {
               <EmptyState title={t("admin.noKyc")} />
             ) : (
               kyc.data.map((document) => (
-                <Card key={document.id} className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
-                  <div>
-                    <p className="flex flex-wrap items-center gap-2 text-sm font-semibold">
-                      {kycDocumentTypeLabel(document.document_type, locale)}
-                      <StatusBadge status={document.status} label={kycStatusLabel(document.status, locale)} />
-                    </p>
-                    <p className="mt-1 text-xs text-ink-faint">
-                      {providerNames.get(document.provider_id) ?? document.provider_id.slice(0, 8)} ·{" "}
-                      {t("admin.kyc.identifierLabel")}: {document.identifier_masked ?? t("admin.noIdentifier")} ·{" "}
-                      {t("admin.kyc.fileUnavailable")} · {formatDateTime(document.created_at, intlLocale)}
-                    </p>
+                <Card key={document.id} className="space-y-3 px-5 py-4">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <p className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+                        {kycDocumentTypeLabel(document.document_type, locale)}
+                        <StatusBadge status={document.status} label={kycStatusLabel(document.status, locale)} />
+                        {document.upload_status && (
+                          <Badge tone={document.upload_status === "completed" ? "success" : "neutral"}>
+                            {kycUploadStatusLabel(document.upload_status, locale)}
+                          </Badge>
+                        )}
+                        {document.scan_status && (
+                          <Badge
+                            tone={
+                              document.scan_status === "clean"
+                                ? "success"
+                                : document.scan_status === "infected" || document.scan_status === "error"
+                                  ? "danger"
+                                  : "warning"
+                            }
+                          >
+                            {kycScanStatusLabel(document.scan_status, locale)}
+                          </Badge>
+                        )}
+                      </p>
+                      <p className="mt-1 text-xs text-ink-faint">
+                        {providerNames.get(document.provider_id) ?? document.provider_id.slice(0, 8)} ·{" "}
+                        {t("admin.kyc.identifierLabel")}: {document.identifier_masked ?? t("admin.noIdentifier")} ·{" "}
+                        {document.preview_available
+                          ? `${document.mime_type ?? ""}`
+                          : t("admin.kyc.fileUnavailable")}{" "}
+                        · {formatDateTime(document.created_at, intlLocale)}
+                      </p>
+                      {!document.evidence_eligible && (
+                        <p className="mt-1 text-[11px] text-ink-soft">{t("admin.kyc.evidenceRequired")}</p>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {document.preview_available && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          loading={busy === `preview:${document.id}`}
+                          onClick={() => void openKycPreview(document, 1)}
+                        >
+                          {t("admin.kyc.preview")}
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="teal"
+                        disabled={!document.evidence_eligible || busy === `kyc:${document.id}`}
+                        loading={busy === `kyc:${document.id}`}
+                        onClick={() => void reviewKyc(document, "approved")}
+                      >
+                        <CheckIcon className="size-3.5" /> {t("admin.approve")}
+                      </Button>
+                      <select
+                        aria-label={t("admin.kyc.rejectReason")}
+                        className="rounded border border-line bg-paper px-2 py-1 text-xs text-ink"
+                        value={rejectReasons[document.id] ?? ""}
+                        onChange={(event) =>
+                          setRejectReasons((prev) => ({
+                            ...prev,
+                            [document.id]: event.target.value,
+                          }))
+                        }
+                      >
+                        <option value="">{t("admin.kyc.rejectReason")}</option>
+                        {kycRejectionReasons.map((reason) => (
+                          <option key={reason.id} value={reason.id}>
+                            {labelFor(reason, locale)}
+                          </option>
+                        ))}
+                      </select>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        disabled={busy === `kyc:${document.id}`}
+                        onClick={() => void reviewKyc(document, "rejected")}
+                      >
+                        {t("admin.reject")}
+                      </Button>
+                    </div>
                   </div>
-                  <div className="flex gap-2">
-                    <Button size="sm" variant="teal" loading={busy === `kyc:${document.id}`} onClick={() => void reviewKyc(document, "approved")}>
-                      <CheckIcon className="size-3.5" /> {t("admin.approve")}
-                    </Button>
-                    <Button size="sm" variant="danger" disabled={busy === `kyc:${document.id}`} onClick={() => void reviewKyc(document, "rejected")}>
-                      {t("admin.reject")}
-                    </Button>
-                  </div>
+                  {previewDocId === document.id && previewBlobUrl && (
+                    <div className="rounded border border-line bg-paper p-3">
+                      <div className="mb-2 flex items-center justify-between gap-2 text-xs text-ink-soft">
+                        <span>{t("admin.kyc.previewPage", { page: previewPage, total: previewTotal })}</span>
+                        <div className="flex gap-2">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={previewPage <= 1 || busy === `preview:${document.id}`}
+                            onClick={() => void openKycPreview(document, previewPage - 1)}
+                          >
+                            {t("admin.kyc.previewPrev")}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={previewPage >= previewTotal || busy === `preview:${document.id}`}
+                            onClick={() => void openKycPreview(document, previewPage + 1)}
+                          >
+                            {t("admin.kyc.previewNext")}
+                          </Button>
+                          <Button size="sm" variant="ghost" onClick={closeKycPreview}>
+                            {t("admin.kyc.previewClose")}
+                          </Button>
+                        </div>
+                      </div>
+                      <img
+                        src={previewBlobUrl}
+                        alt={kycDocumentTypeLabel(document.document_type, locale)}
+                        className="max-h-[480px] w-auto rounded border border-line object-contain"
+                      />
+                    </div>
+                  )}
                 </Card>
               ))
             )}

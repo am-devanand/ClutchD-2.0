@@ -172,6 +172,7 @@ const ERROR_KEYS: Record<string, import("@/locales/en").TranslationKey> = {
   kyc_upload_quota_exceeded: "error.kyc_upload_quota_exceeded",
   kyc_evidence_not_eligible: "error.kyc_evidence_not_eligible",
   invalid_kyc_transition: "error.invalid_kyc_transition",
+  preview_unavailable: "error.preview_unavailable",
   payload_too_large: "error.payload_too_large",
   invalid_file: "error.invalid_file",
   unsupported_media_type: "error.unsupported_media_type",
