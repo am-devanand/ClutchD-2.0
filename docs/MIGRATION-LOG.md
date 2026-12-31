@@ -2544,6 +2544,38 @@ run in GitHub Actions CI.
 
 ---
 
+## 2026-12-31 — VG-02 native Provider KYC evidence upload (M2d)
+
+### Changed
+
+- Updated `packages/mobile-core/src/api/client.ts` to send `FormData` bodies
+  directly without JSON stringification or `Content-Type: application/json`,
+  preserving Bearer auth and `Idempotency-Key`.
+- Added `uploadKycDocument` and extended `KycRecord` in
+  `apps/mobile-provider/src/lib/providers-api.ts`; marked `submitKyc`
+  deprecated.
+- Replaced demo-only picker handling in
+  `apps/mobile-provider/app/(app)/kyc.tsx` with genuine multipart upload
+  (PDF/JPEG/PNG allowlist, 8 MiB client guard, stable `Idempotency-Key` per
+  selected file for safe retries, upload/scan/review status display, and
+  canonical rejection reason).
+- Added EN/TA copy and error mappings for all VG-02 KYC error codes in
+  `apps/mobile-provider/src/locales/{en,ta}.ts`.
+- Added `FormData` unit tests in `packages/mobile-core/tests/api-client.test.ts`
+  and `apps/mobile-provider/tests/providers-api.test.ts`.
+
+### Verified
+
+- `npm run typecheck:mobile` — exit 0
+- `npm run test:mobile` — exit 0 (mobile-core **53 passed**, mobile-customer **133 passed**, mobile-provider **81 passed**, 0 failed, 0 skipped)
+- `make secret-scan` — exit 0
+
+### Open
+
+- M2e: Configurable DPDP retention, version-aware deletion & orphan sweeper.
+
+---
+
 ```
 ## YYYY-MM-DD — <milestone>
 

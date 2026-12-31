@@ -42,8 +42,28 @@ export interface KycRecord {
   id: string;
   document_type: string;
   status: string;
+  upload_status?: string;
+  scan_status?: string;
+  is_legacy?: boolean;
+  mime_type?: string | null;
+  size_bytes?: number | null;
+  rejection_reason?: string | null;
+  uploaded_at?: string | null;
   notes: string | null;
   created_at: string;
+}
+
+export interface KycUploadFile {
+  uri: string;
+  name: string;
+  mimeType: string;
+}
+
+export interface UploadKycDocumentInput {
+  documentType: string;
+  identifierMasked?: string;
+  file: KycUploadFile;
+  idempotencyKey?: string;
 }
 
 export function fetchMyProviders(
@@ -257,6 +277,42 @@ export function fetchKyc(
   });
 }
 
+export function uploadKycDocument(
+  api: ApiClient,
+  providerId: string,
+  input: UploadKycDocumentInput,
+  signal?: AbortSignal,
+): Promise<KycRecord> {
+  const form = new FormData();
+  form.append("document_type", input.documentType);
+  const masked = input.identifierMasked?.trim();
+  if (masked) {
+    form.append("identifier_masked", masked);
+  }
+  // React Native FormData expects a { uri, name, type } descriptor.
+  form.append(
+    "file",
+    {
+      uri: input.file.uri,
+      name: input.file.name,
+      type: input.file.mimeType,
+    } as unknown as Blob,
+  );
+  const headers: Record<string, string> = {};
+  if (input.idempotencyKey?.trim()) {
+    headers["Idempotency-Key"] = input.idempotencyKey.trim();
+  }
+  return api.post<KycRecord>(
+    `/api/v1/providers/${providerId}/kyc/upload`,
+    {
+      signal,
+      headers,
+      body: form,
+    },
+  );
+}
+
+/** @deprecated Use uploadKycDocument for VG-02 evidence-backed KYC uploads. */
 export function submitKyc(
   api: ApiClient,
   providerId: string,

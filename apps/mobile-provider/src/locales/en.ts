@@ -226,19 +226,25 @@ export const en = {
 
   "kyc.title": "KYC",
   "kyc.subtitle":
-    "Submit the document type and masked identifier. This build does not support document upload.",
+    "Upload a clear PDF, JPEG, or PNG document (max 8 MB) for secure verification.",
   "kyc.documentType": "Document type",
   "kyc.identifier": "Masked identifier",
   "kyc.identifierHint":
-    "For example XXXX-XXXX-1234. Do not enter the full number.",
-  "kyc.submit": "Submit KYC",
-  "kyc.submitted": "KYC submitted",
+    "Optional. Example: XXXX-XXXX-1234. Do not enter the full number.",
+  "kyc.submit": "Upload and submit KYC",
+  "kyc.uploading": "Uploading document…",
+  "kyc.submitted": "KYC document uploaded for security scan and review.",
   "kyc.empty": "No KYC submission yet.",
   "kyc.loadError": "We could not load your KYC status.",
   "kyc.camera": "Open camera",
   "kyc.document": "Choose document",
   "kyc.localOnly":
-    "The document opened on this device. Secure upload is not available yet, so only the masked identifier is submitted.",
+    "The document is staged on this device until you tap Upload and submit KYC.",
+  "kyc.fileHint": "Accepted formats: PDF, JPEG, or PNG up to 8 MB.",
+  "kyc.fileRequired": "Select a document photo or PDF before submitting.",
+  "kyc.uploadStatus": "Upload",
+  "kyc.scanStatus": "Security scan",
+  "kyc.rejectedReason": "Rejection reason: {reason}",
   "kyc.selected": "Selected: {name}",
   "kyc.pendingReview": "Pending review",
 
@@ -297,6 +303,23 @@ export const en = {
     "Virtual Garage details can only be set for a Virtual Garage provider.",
   "errors.invalid_virtual_garage_details":
     "Enter storage capacity and pickup availability correctly.",
+  "errors.kyc_upload_required":
+    "Upload a valid PDF, JPEG, or PNG document to submit KYC.",
+  "errors.kyc_upload_quota_exceeded":
+    "KYC upload limit reached. Please wait before uploading again.",
+  "errors.payload_too_large":
+    "This file is too large. Maximum allowed size is 8 MB.",
+  "errors.invalid_file": "The selected file is empty or unreadable.",
+  "errors.unsupported_media_type":
+    "Only PDF, JPEG, and PNG documents are supported.",
+  "errors.checksum_mismatch":
+    "File integrity check failed. Please try uploading again.",
+  "errors.storage_versioning_required":
+    "Secure document storage is temporarily unavailable. Please try again later.",
+  "errors.kyc_evidence_not_eligible":
+    "Only uploaded, security-scanned documents can be approved.",
+  "errors.invalid_kyc_transition":
+    "This KYC document cannot be updated in its current state.",
   "errors.generic": "Something went wrong. Please try again.",
 };
 

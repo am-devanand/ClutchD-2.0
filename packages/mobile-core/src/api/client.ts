@@ -33,7 +33,7 @@ export type FetchLike = (
   init: {
     method?: string;
     headers?: Record<string, string>;
-    body?: string;
+    body?: string | FormData;
     signal?: AbortSignal;
   },
 ) => Promise<HttpResponseLike>;
@@ -176,7 +176,9 @@ export class ApiClient {
       ...this.defaultHeaders,
       ...(options.headers ?? {}),
     };
-    if (options.body !== undefined) {
+    const isForm =
+      typeof FormData !== "undefined" && options.body instanceof FormData;
+    if (options.body !== undefined && !isForm) {
       headers["Content-Type"] = "application/json";
     }
     if (token) {
@@ -215,7 +217,11 @@ export class ApiClient {
         method: options.method ?? "GET",
         headers: this.buildHeaders(options, token),
         body:
-          options.body === undefined ? undefined : JSON.stringify(options.body),
+          options.body === undefined
+            ? undefined
+            : typeof FormData !== "undefined" && options.body instanceof FormData
+              ? options.body
+              : JSON.stringify(options.body),
         signal: controller.signal,
       });
     } catch (error) {

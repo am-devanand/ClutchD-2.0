@@ -8,7 +8,7 @@ interface Call {
   url: string;
   method: string;
   headers: Record<string, string>;
-  body?: string;
+  body?: string | FormData;
 }
 
 function jsonResponse(
@@ -83,7 +83,8 @@ describe("ApiClient", () => {
 
     assert.equal(calls[0]!.headers.Authorization, undefined);
     assert.equal(calls[0]!.headers["Content-Type"], "application/json");
-    assert.deepEqual(JSON.parse(calls[0]!.body!), {
+    assert.equal(typeof calls[0]!.body, "string");
+    assert.deepEqual(JSON.parse(calls[0]!.body as string), {
       email: "a@b.test",
       password: "secret",
     });
@@ -259,5 +260,26 @@ describe("ApiClient", () => {
       assert.equal(error.code, "missing_api_url");
       return true;
     });
+  });
+
+  it("sends FormData without JSON Content-Type and keeps auth/idempotency headers", async () => {
+    const { client, calls } = makeClient(
+      async () => jsonResponse(201, { id: "k1" }),
+      { getAccessToken: () => "access-token" },
+    );
+    const form = new FormData();
+    form.append("document_type", "aadhaar");
+
+    await client.post("/api/v1/providers/p1/kyc/upload", {
+      body: form,
+      headers: { "Idempotency-Key": "kyc-key-1" },
+    });
+
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.body, form);
+    const headers = calls[0]!.headers;
+    assert.equal("Content-Type" in headers, false);
+    assert.equal(headers.Authorization, "Bearer access-token");
+    assert.equal(headers["Idempotency-Key"], "kyc-key-1");
   });
 });
