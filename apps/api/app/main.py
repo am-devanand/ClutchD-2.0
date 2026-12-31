@@ -31,6 +31,7 @@ from app.core.middleware import (
     SecurityHeadersMiddleware,
 )
 from app.db.session import dispose_engine
+from app.ws.manager import manager
 
 logger = get_logger("clutchd.app")
 
@@ -41,7 +42,16 @@ async def lifespan(app: FastAPI):
     # with COOKIE_SECURE=false. A warning here would be unreachable, so the
     # enforcement lives in app/core/config.py instead.
     logger.info("startup", extra={"path": "/", "method": "LIFESPAN"})
+    settings = get_settings()
+    try:
+        await manager.start_redis_pubsub(settings.redis_url)
+    except Exception as exc:
+        logger.warning(
+            "ws_pubsub_unavailable_at_startup",
+            extra={"path": "/", "method": "LIFESPAN", "reason": type(exc).__name__},
+        )
     yield
+    await manager.stop_redis_pubsub()
     await dispose_engine()
 
 

@@ -27,6 +27,7 @@ from app.models import (
     Booking,
     BookingEvent,
     BookingOffer,
+    OutboxEvent,
     Payment,
     Provider,
     Review,
@@ -35,6 +36,47 @@ from app.models import (
 )
 from app.schemas import BookingIn, EstimateIn, EstimateOut, ReviewOut
 from app.services.providers import search_providers
+
+
+async def _enqueue_notification(
+    db: AsyncSession,
+    *,
+    topic: str,
+    user_id,
+    title: str,
+    body: str,
+    booking_id,
+    dedupe_key: str,
+) -> None:
+    """Queue a transactional notification outbox event with durable dedupe."""
+    existing = (
+        await db.execute(
+            select(OutboxEvent.id).where(OutboxEvent.dedupe_key == dedupe_key)
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        return
+    db.add(
+        OutboxEvent(
+            topic=topic,
+            dedupe_key=dedupe_key[:255],
+            payload={
+                "user_id": str(user_id),
+                "booking_id": str(booking_id),
+                "title": title[:120],
+                "body": body[:500],
+            },
+        )
+    )
+
+
+async def _offer_notification_recipients(
+    db: AsyncSession, match_provider_id
+) -> list:
+    row = await db.get(Provider, match_provider_id)
+    if row is None:
+        return []
+    return [row.owner_user_id]
 
 
 async def _vehicle_for_customer(
@@ -326,6 +368,16 @@ async def dispatch_offers(db: AsyncSession, booking: Booking) -> list[BookingOff
         )
         db.add(offer)
         offers.append(offer)
+        for recipient_id in await _offer_notification_recipients(db, match.id):
+            await _enqueue_notification(
+                db,
+                topic="notification.offer_created",
+                user_id=recipient_id,
+                booking_id=booking.id,
+                title="New booking offer",
+                body="A customer requested a service matching your profile.",
+                dedupe_key=f"notif:offer_created:{booking.id}:{match.id}",
+            )
     await db.flush()
     return offers
 
@@ -535,6 +587,16 @@ async def accept_offer(
     offer.status = "accepted"
     offer.responded_at = now
 
+    await _enqueue_notification(
+        db,
+        topic="notification.offer_accepted",
+        user_id=booking.customer_id,
+        booking_id=booking.id,
+        title="Provider assigned",
+        body=f"{provider.display_name} accepted your booking.",
+        dedupe_key=f"notif:offer_accepted:{booking.id}:{offer.id}",
+    )
+
     await _event(
         db,
         booking,
@@ -653,6 +715,15 @@ async def transition(
         from_status=current,
         to_status=target,
         note=note,
+    )
+    await _enqueue_notification(
+        db,
+        topic="notification.booking_status",
+        user_id=booking.customer_id,
+        booking_id=booking.id,
+        title="Booking updated",
+        body=f"Your booking moved to {target.replace('_', ' ')}.",
+        dedupe_key=f"notif:status:{booking.id}:{current}:{target}",
     )
     await db.flush()
     return booking
@@ -887,6 +958,15 @@ async def expire_stale_offers(
             from_status="searching",
             to_status="expired",
             note="no provider accepted before the offers expired",
+        )
+        await _enqueue_notification(
+            db,
+            topic="notification.offer_expired",
+            user_id=booking.customer_id,
+            booking_id=booking.id,
+            title="Booking expired",
+            body="No provider accepted before the offer window closed.",
+            dedupe_key=f"notif:expired:{booking.id}",
         )
         expired_bookings += 1
 

@@ -805,6 +805,39 @@ async def sweep_expired_offers(
     }
 
 
+@router.get("/outbox/dead-letter")
+async def list_dead_letter_notifications(
+    db: SessionDep,
+    limit: int = Query(default=50, ge=1, le=200),
+) -> list[dict]:
+    """Operator visibility for dead-lettered notification outbox events."""
+    from app.jobs.dispatch_outbox import MAX_ATTEMPTS, NOTIFICATION_TOPICS
+
+    rows = (
+        await db.execute(
+            select(OutboxEvent)
+            .where(
+                OutboxEvent.topic.in_(NOTIFICATION_TOPICS),
+                OutboxEvent.published_at.is_(None),
+                OutboxEvent.attempts >= MAX_ATTEMPTS,
+            )
+            .order_by(OutboxEvent.created_at.desc())
+            .limit(limit)
+        )
+    ).scalars()
+    return [
+        {
+            "id": item.id,
+            "topic": item.topic,
+            "dedupe_key": item.dedupe_key,
+            "attempts": item.attempts,
+            "last_error": item.last_error,
+            "created_at": item.created_at,
+        }
+        for item in rows
+    ]
+
+
 @router.get("/payments/daily-summary")
 async def payment_daily_summary(
     db: SessionDep,

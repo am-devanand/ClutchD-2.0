@@ -128,3 +128,31 @@ async def dispatch_notification_outbox(
         retried=retried,
         dead_lettered=dead_lettered,
     )
+
+
+async def run_once() -> OutboxDispatchResult:
+    """Process one batch using the configured database session and push adapter."""
+    from app.db.session import get_session_factory
+
+    async with get_session_factory()() as db:
+        return await dispatch_notification_outbox(db)
+
+
+def main() -> int:
+    import asyncio
+
+    result = asyncio.run(run_once())
+    logger.info(
+        "outbox_dispatch_once",
+        extra={
+            "claimed": result.claimed,
+            "published": result.published,
+            "retried": result.retried,
+            "dead_lettered": result.dead_lettered,
+        },
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

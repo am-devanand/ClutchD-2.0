@@ -103,6 +103,25 @@ services:
     stop_grace_period: 30s
     restart: unless-stopped
 
+  dispatch-outbox:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+    command: ["python", "-m", "app.jobs.dispatch_outbox_worker"]
+    env_file:
+      - ../.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-clutchd}:${POSTGRES_PASSWORD:-clutchd}@db:5432/${POSTGRES_DB:-clutchd}
+      SYNC_DATABASE_URL: postgresql://${POSTGRES_USER:-clutchd}:${POSTGRES_PASSWORD:-clutchd}@db:5432/${POSTGRES_DB:-clutchd}
+      REDIS_URL: redis://redis:6379/0
+      OUTBOX_DISPATCH_INTERVAL_SECONDS: ${OUTBOX_DISPATCH_INTERVAL_SECONDS:-15}
+      OUTBOX_DISPATCH_RETRY_SECONDS: ${OUTBOX_DISPATCH_RETRY_SECONDS:-10}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 30s
+    restart: unless-stopped
+
   api:
     build:
       context: ..
