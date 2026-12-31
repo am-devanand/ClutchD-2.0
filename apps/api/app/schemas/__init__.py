@@ -315,6 +315,16 @@ class PaymentRefundIn(BaseModel):
     attestation_confirmed: bool = False
 
 
+class BookingOverrideIn(BaseModel):
+    target_status: str = Field(min_length=2, max_length=32)
+    reason: str = Field(min_length=5, max_length=500)
+
+
+class AccountDeleteIn(BaseModel):
+    confirm: bool
+    reason: str | None = Field(default=None, max_length=500)
+
+
 class KycIn(BaseModel):
     """Identifier-only KYC submission.
 

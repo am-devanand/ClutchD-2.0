@@ -11,6 +11,8 @@ from app.core.errors import ApiError
 from app.models import (
     AuditLog,
     Booking,
+    BookingEvent,
+    BookingOffer,
     OutboxEvent,
     Payment,
     PaymentWebhookEvent,
@@ -20,6 +22,7 @@ from app.models import (
     User,
 )
 from app.schemas import (
+    BookingOverrideIn,
     KycReviewIn,
     PaymentRefundIn,
     ProviderOut,
@@ -711,6 +714,131 @@ async def list_bookings(
         }
         for item in result.scalars()
     ]
+
+
+@router.get("/bookings/{booking_id}")
+async def inspect_booking(booking_id: UUID, db: SessionDep) -> dict:
+    """Admin inspection: booking details, full timeline, offers and payments."""
+    booking = await db.get(Booking, booking_id)
+    if booking is None:
+        raise ApiError("not_found", "Booking not found", status_code=404)
+    events = list(
+        (
+            await db.execute(
+                select(BookingEvent)
+                .where(BookingEvent.booking_id == booking.id)
+                .order_by(BookingEvent.created_at.asc())
+            )
+        ).scalars()
+    )
+    offers = list(
+        (
+            await db.execute(
+                select(BookingOffer)
+                .where(BookingOffer.booking_id == booking.id)
+                .order_by(BookingOffer.created_at.asc())
+            )
+        ).scalars()
+    )
+    payments = list(
+        (
+            await db.execute(
+                select(Payment)
+                .where(Payment.booking_id == booking.id)
+                .order_by(Payment.created_at.desc())
+            )
+        ).scalars()
+    )
+    return {
+        "id": booking.id,
+        "status": booking.status,
+        "customer_id": booking.customer_id,
+        "provider_id": booking.provider_id,
+        "vehicle_id": booking.vehicle_id,
+        "issue_tag": booking.issue_tag,
+        "service_id": booking.service_id,
+        "total_paise": booking.total_paise,
+        "currency": booking.currency,
+        "created_at": booking.created_at,
+        "events": [
+            {
+                "id": e.id,
+                "actor_user_id": e.actor_user_id,
+                "actor_role": e.actor_role,
+                "from_status": e.from_status,
+                "to_status": e.to_status,
+                "note": e.note,
+                "created_at": e.created_at,
+            }
+            for e in events
+        ],
+        "offers": [
+            {
+                "id": o.id,
+                "provider_id": o.provider_id,
+                "status": o.status,
+                "expires_at": o.expires_at,
+                "responded_at": o.responded_at,
+            }
+            for o in offers
+        ],
+        "payments": [
+            {
+                "id": p.id,
+                "method": p.method,
+                "status": p.status,
+                "amount_paise": p.amount_paise,
+                "currency": p.currency,
+                "refund_source": p.refund_source,
+                "refund_reference": p.refund_reference,
+                "captured_at": p.captured_at,
+                "refunded_at": p.refunded_at,
+            }
+            for p in payments
+        ],
+    }
+
+
+@router.post("/bookings/{booking_id}/override")
+async def override_booking_status(
+    booking_id: UUID,
+    payload: BookingOverrideIn,
+    db: SessionDep,
+    auth=Depends(require_roles("admin")),
+) -> dict:
+    """Audited admin state override with mandatory reason."""
+    booking = await db.get(Booking, booking_id)
+    if booking is None:
+        raise ApiError("not_found", "Booking not found", status_code=404)
+    previous = booking.status
+    await booking_service.transition(
+        db,
+        booking,
+        target=payload.target_status,
+        actor="admin",
+        user_id=auth.user_id,
+        event_actor_role="admin",
+        note=payload.reason.strip(),
+        reason=payload.reason.strip(),
+    )
+    await _audit(
+        db,
+        actor_id=auth.user_id,
+        action="booking.admin_override",
+        entity_type="booking",
+        entity_id=booking.id,
+        payload={
+            "from_status": previous,
+            "to_status": booking.status,
+            "reason": payload.reason.strip(),
+        },
+    )
+    await db.commit()
+    return {
+        "id": booking.id,
+        "from_status": previous,
+        "status": booking.status,
+    }
 
 
 @router.post("/users/{user_id}/roles")

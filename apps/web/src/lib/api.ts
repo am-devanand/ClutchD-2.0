@@ -203,6 +203,7 @@ const ERROR_KEYS: Record<string, import("@/locales/en").TranslationKey> = {
   invalid_payment_state: "error.invalid_payment_state",
   refund_attestation_required: "error.refund_attestation_required",
   duplicate_refund_reference: "error.duplicate_refund_reference",
+  delete_confirmation_required: "error.delete_confirmation_required",
   service_not_dispatchable: "error.service_not_dispatchable",
   use_cancel: "error.use_cancel",
   self_lockout: "error.self_lockout",

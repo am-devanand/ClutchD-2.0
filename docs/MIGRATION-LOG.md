@@ -2754,6 +2754,42 @@ run in GitHub Actions CI.
 
 ---
 
+## 2026-12-31 — M6: Admin booking inspection/override, account export/deletion & draft EN/TA legal pages
+
+### Changed
+
+- Added `BookingOverrideIn` and `AccountDeleteIn` in
+  `apps/api/app/schemas/__init__.py`.
+- Added `GET /api/v1/admin/bookings/{booking_id}` (full timeline, offers,
+  payments) and audited `POST /api/v1/admin/bookings/{booking_id}/override`
+  (admin + MFA, mandatory reason, `AuditLog(action='booking.admin_override')`)
+  in `apps/api/app/api/v1/admin.py`.
+- Added `GET /api/v1/me/export` (DPDP-friendly JSON export excluding secrets,
+  hashes, and other users' data) and `POST /api/v1/me/delete-request`
+  (requires `confirm: true`, deactivates account, revokes all active sessions,
+  audits `account.deletion_requested`, preserves legally required ledger rows)
+  in `apps/api/app/api/v1/me.py`.
+- Added bilingual draft pages under `apps/web/src/app/legal/{terms,privacy,cancellation}/page.tsx`
+  explicitly marked pending human/legal review before public launch.
+- Added EN/TA mapping for `delete_confirmation_required` in
+  `apps/web/src/lib/api.ts`, `en.ts`, and `ta.ts`.
+- Added `apps/api/tests/test_m6_admin_account.py`.
+
+### Verified
+
+- `make lint` — exit 0 (`All checks passed!`)
+- `make secret-scan` — exit 0 (`No obvious credentials found.`)
+- `git diff --check` — exit 0
+- `apps/api/.venv/bin/pytest -q apps/api/tests/test_m6_admin_account.py` — **2 passed** in 5.62s
+
+### Open
+
+- Legal pages require human/legal approval before public launch.
+- Physical Android device QA, iOS Simulator QA, and app-store submission
+  checklists remain external/release steps.
+
+---
+
 ```
 ## YYYY-MM-DD — <milestone>
 

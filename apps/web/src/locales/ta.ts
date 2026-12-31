@@ -680,6 +680,7 @@ export const ta: Record<TranslationKey, string> = {
   "error.invalid_payment_state": "இந்த கட்டணத்தின் தற்போதைய நிலையில் பணத்திருப்பம் செய்ய முடியாது.",
   "error.refund_attestation_required": "வெளிப்புற பணத்திருப்ப குறிப்பைப் பதிவு செய்யும் முன் கைமுறை உறுதிப்படுத்தலை ஏற்கவும்.",
   "error.duplicate_refund_reference": "இந்த பணத்திருப்ப குறிப்பு ஏற்கனவே மற்றொரு கட்டணத்தில் பதிவு செய்யப்பட்டுள்ளது.",
+  "error.delete_confirmation_required": "உங்கள் கோரிக்கையைச் சமர்ப்பிக்கும் முன் கணக்கு செயலிழப்பை உறுதிப்படுத்தவும்.",
   "error.out_of_area":
     "அந்த இடம் எங்கள் தற்போதைய கோயம்புத்தூர் சேவைப் பகுதிக்கு வெளியே உள்ளது.",
   "error.scheduled_too_soon":
