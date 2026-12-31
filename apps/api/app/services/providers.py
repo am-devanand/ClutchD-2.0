@@ -459,8 +459,12 @@ async def provider_out(db: AsyncSession, provider: Provider) -> ProviderOut:
     return ProviderOut(**provider_payload(provider))
 
 
-async def provider_earnings(db: AsyncSession, provider: Provider) -> dict:
-    """Return captured-only integer-paise earnings summary for a provider."""
+async def provider_payment_summary(db: AsyncSession, provider: Provider) -> dict:
+    """Return gross captured booking-payment totals (integer paise) for owner review.
+
+    This is NOT net provider earnings or withdrawable balance: commission,
+    GST/TDS deductions and a payout ledger are not implemented yet.
+    """
     rows = list(
         (
             await db.execute(
@@ -483,9 +487,15 @@ async def provider_earnings(db: AsyncSession, provider: Provider) -> dict:
     return {
         "provider_id": provider.id,
         "currency": "INR",
-        "total_captured_paise": total,
+        "total_captured_payments_paise": total,
         "captured_count": len(rows),
         "by_method": by_method,
+        "is_net_earnings": False,
+        "is_withdrawable_balance": False,
+        "ledger_note": (
+            "Gross captured booking-payment total only. Commission, GST/TDS, "
+            "and payout ledger are not implemented yet."
+        ),
         "recent": [
             {
                 "payment_id": p.id,

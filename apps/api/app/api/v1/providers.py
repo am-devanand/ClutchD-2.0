@@ -10,12 +10,12 @@ from app.core.limiter import limiter
 from app.models import ProviderKYCDocument
 from app.schemas import (
     KycIn,
-    ProviderEarningsOut,
     ProviderIn,
     ProviderMatchOut,
     ProviderMemberIn,
     ProviderMemberOut,
     ProviderOut,
+    ProviderPaymentSummaryOut,
     ProviderUpdate,
 )
 from app.services import kyc as kyc_service
@@ -155,13 +155,14 @@ async def list_kyc(
     return [kyc_service.kyc_document_payload(doc) for doc in result.scalars()]
 
 
-@router.get("/{provider_id}/earnings", response_model=ProviderEarningsOut)
-async def get_earnings(
+@router.get("/{provider_id}/payment-summary", response_model=ProviderPaymentSummaryOut)
+async def get_payment_summary(
     provider_id: UUID, auth: AuthDep, db: SessionDep
-) -> ProviderEarningsOut:
-    provider = await owned_provider(db, provider_id, auth.user_id, allow_member=True)
-    data = await provider_service.provider_earnings(db, provider)
-    return ProviderEarningsOut(**data)
+) -> ProviderPaymentSummaryOut:
+    # Owner-only until an explicit finance/bookkeeper role exists.
+    provider = await owned_provider(db, provider_id, auth.user_id, allow_member=False)
+    data = await provider_service.provider_payment_summary(db, provider)
+    return ProviderPaymentSummaryOut(**data)
 
 
 @router.get("/{provider_id}/members", response_model=list[ProviderMemberOut])
