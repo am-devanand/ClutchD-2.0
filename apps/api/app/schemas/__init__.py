@@ -171,11 +171,13 @@ class ProviderIn(BaseModel):
     storage_capacity: int | None = Field(default=None, ge=0, le=MAX_STORAGE_CAPACITY)
     access_hours: str | None = Field(default=None, max_length=80)
     pickup_available: bool | None = None
-    bay_count: int | None = Field(default=None, ge=0)
+    bay_count: int | None = Field(default=None, ge=0, le=MAX_STORAGE_CAPACITY)
+    opening_hours: str | None = Field(default=None, max_length=80)
+    bay_count: int | None = Field(default=None, ge=0, le=MAX_STORAGE_CAPACITY)
     opening_hours: str | None = Field(default=None, max_length=80)
 
     @model_validator(mode="after")
-    def _vg_fields_virtual_garage_only(self) -> ProviderIn:
+    def _kind_specific_fields(self) -> ProviderIn:
         # storage/access/pickup describe a Virtual Garage only; silently
         # dropping them for other kinds would lose operator intent.
         if self.kind != "virtual_garage" and (
@@ -187,6 +189,12 @@ class ProviderIn(BaseModel):
                 "storage_capacity, access_hours and pickup_available are only "
                 "valid for virtual_garage providers"
             )
+        if self.kind != "physical_garage" and (
+            self.bay_count is not None or self.opening_hours is not None
+        ):
+            raise ValueError(
+                "bay_count and opening_hours are only valid for physical_garage providers"
+            )
         return self
 
 
@@ -194,6 +202,11 @@ class VirtualGarageDetailsOut(ORMModel):
     storage_capacity: int
     access_hours: str | None
     pickup_available: bool
+
+
+class PhysicalGarageDetailsOut(ORMModel):
+    bay_count: int
+    opening_hours: str | None
 
 
 class ProviderUpdate(BaseModel):
@@ -216,6 +229,8 @@ class ProviderUpdate(BaseModel):
     storage_capacity: int | None = Field(default=None, ge=0, le=MAX_STORAGE_CAPACITY)
     access_hours: str | None = Field(default=None, max_length=80)
     pickup_available: bool | None = None
+    bay_count: int | None = Field(default=None, ge=0, le=MAX_STORAGE_CAPACITY)
+    opening_hours: str | None = Field(default=None, max_length=80)
     phone: str | None = Field(default=None, max_length=20)
     upi_id: str | None = Field(default=None, max_length=120)
     description: str | None = Field(default=None, max_length=2000)
@@ -245,7 +260,45 @@ class ProviderOut(ORMModel):
     expertise: list[str] = []
     services: list[str] = []
     virtual_garage_details: VirtualGarageDetailsOut | None = None
+    physical_garage_details: PhysicalGarageDetailsOut | None = None
     created_at: datetime
+
+
+class ProviderMemberIn(BaseModel):
+    email: EmailStr
+
+
+class ProviderMemberOut(BaseModel):
+    id: UUID
+    user_id: UUID
+    email: str
+    full_name: str
+    member_role: str
+    created_at: datetime
+
+
+class ProviderEarningItemOut(BaseModel):
+    payment_id: UUID
+    booking_id: UUID
+    method: str
+    amount_paise: int
+    currency: str
+    captured_at: datetime | None
+
+
+class ProviderEarningsOut(BaseModel):
+    provider_id: UUID
+    currency: str = "INR"
+    total_captured_paise: int
+    captured_count: int
+    by_method: dict[str, int]
+    recent: list[ProviderEarningItemOut]
+
+
+class ProviderPenaltyIn(BaseModel):
+    penalized: bool
+    suspend: bool = False
+    reason: str | None = Field(default=None, max_length=500)
 
 
 class KycIn(BaseModel):

@@ -10,8 +10,11 @@ from app.core.limiter import limiter
 from app.models import ProviderKYCDocument
 from app.schemas import (
     KycIn,
+    ProviderEarningsOut,
     ProviderIn,
     ProviderMatchOut,
+    ProviderMemberIn,
+    ProviderMemberOut,
     ProviderOut,
     ProviderUpdate,
 )
@@ -150,3 +153,43 @@ async def list_kyc(
         .order_by(ProviderKYCDocument.created_at.desc())
     )
     return [kyc_service.kyc_document_payload(doc) for doc in result.scalars()]
+
+
+@router.get("/{provider_id}/earnings", response_model=ProviderEarningsOut)
+async def get_earnings(
+    provider_id: UUID, auth: AuthDep, db: SessionDep
+) -> ProviderEarningsOut:
+    provider = await owned_provider(db, provider_id, auth.user_id, allow_member=True)
+    data = await provider_service.provider_earnings(db, provider)
+    return ProviderEarningsOut(**data)
+
+
+@router.get("/{provider_id}/members", response_model=list[ProviderMemberOut])
+async def list_members(
+    provider_id: UUID, auth: AuthDep, db: SessionDep
+) -> list[ProviderMemberOut]:
+    provider = await owned_provider(db, provider_id, auth.user_id, allow_member=True)
+    items = await provider_service.list_provider_members(db, provider)
+    return [ProviderMemberOut(**item) for item in items]
+
+
+@router.post("/{provider_id}/members", response_model=ProviderMemberOut, status_code=201)
+async def add_member(
+    provider_id: UUID, payload: ProviderMemberIn, auth: AuthDep, db: SessionDep
+) -> ProviderMemberOut:
+    provider = await owned_provider(db, provider_id, auth.user_id, allow_member=False)
+    item = await provider_service.add_provider_member(db, provider, email=payload.email)
+    await db.commit()
+    return ProviderMemberOut(**item)
+
+
+@router.delete("/{provider_id}/members/{member_user_id}", status_code=204)
+async def remove_member(
+    provider_id: UUID, member_user_id: UUID, auth: AuthDep, db: SessionDep
+) -> Response:
+    provider = await owned_provider(db, provider_id, auth.user_id, allow_member=False)
+    await provider_service.remove_provider_member(
+        db, provider, member_user_id=member_user_id
+    )
+    await db.commit()
+    return Response(status_code=204)

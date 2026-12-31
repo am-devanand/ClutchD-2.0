@@ -19,7 +19,13 @@ from app.models import (
     RoleAssignment,
     User,
 )
-from app.schemas import KycReviewIn, ProviderOut, ProviderVerifyIn, RoleChangeIn
+from app.schemas import (
+    KycReviewIn,
+    ProviderOut,
+    ProviderPenaltyIn,
+    ProviderVerifyIn,
+    RoleChangeIn,
+)
 from app.services import bookings as booking_service
 from app.services import kyc as kyc_service
 from app.services import kyc_preview
@@ -794,3 +800,38 @@ async def sweep_expired_offers(
         "expired_offers": result.expired_offers,
         "expired_bookings": result.expired_bookings,
     }
+
+
+@router.post("/providers/{provider_id}/penalty", response_model=ProviderOut)
+async def set_provider_penalty(
+    provider_id: UUID,
+    payload: ProviderPenaltyIn,
+    db: SessionDep,
+    auth=Depends(require_roles("admin")),
+) -> ProviderOut:
+    provider = await db.get(Provider, provider_id)
+    if provider is None:
+        raise ApiError("not_found", "Provider not found", status_code=404)
+    await provider_service.set_provider_penalty(
+        db,
+        provider,
+        penalized=payload.penalized,
+        suspend=payload.suspend,
+        reason=payload.reason,
+    )
+    await _audit(
+        db,
+        actor_id=auth.user_id,
+        action="provider.penalize" if payload.penalized else "provider.unpenalize",
+        entity_type="provider",
+        entity_id=provider.id,
+        payload={
+            "penalized": payload.penalized,
+            "suspend": payload.suspend,
+            "reason": (payload.reason or "").strip() or None,
+            "status": provider.status,
+            "available": provider.available,
+        },
+    )
+    await db.commit()
+    return ProviderOut(**provider_service.provider_payload(provider))
