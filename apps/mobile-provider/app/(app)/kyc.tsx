@@ -1,6 +1,9 @@
 import {
   kycDocumentTypeLabel,
+  kycRejectionReasonLabel,
+  kycScanStatusLabel,
   kycStatusLabel,
+  kycUploadStatusLabel,
   taxonomy,
 } from "@clutchd/domain";
 import { useApiResource, useAsyncAction } from "@clutchd/mobile-core/hooks";
@@ -22,10 +25,37 @@ import { Pressable, StyleSheet, View } from "react-native";
 
 import { ScreenHeader } from "../../src/components/screen-header.tsx";
 import { messageKeyFor } from "../../src/lib/errors.ts";
-import { fetchKyc, submitKyc } from "../../src/lib/providers-api.ts";
+import {
+  fetchKyc,
+  uploadKycDocument,
+  type KycUploadFile,
+} from "../../src/lib/providers-api.ts";
 import { useI18n } from "../../src/providers/i18n-provider.tsx";
 import { useProviders } from "../../src/providers/provider-provider.tsx";
 import { useSession } from "../../src/providers/session-provider.tsx";
+
+const MAX_KYC_BYTES = 8 * 1024 * 1024;
+const ALLOWED_MIME = new Set(["application/pdf", "image/jpeg", "image/png"]);
+
+interface SelectedDocument extends KycUploadFile {
+  size: number | null;
+  idempotencyKey: string;
+}
+
+function inferMimeType(name: string, rawMime: string | null | undefined): string {
+  const mime = (rawMime ?? "").toLowerCase().trim();
+  if (ALLOWED_MIME.has(mime)) return mime;
+  const lower = name.toLowerCase();
+  if (lower.endsWith(".pdf")) return "application/pdf";
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  return mime || "application/octet-stream";
+}
+
+function makeIdempotencyKey(): string {
+  const rand = Math.random().toString(36).slice(2, 12);
+  return `kyc-${Date.now()}-${rand}`;
+}
 
 export default function KycScreen() {
   const router = useRouter();
@@ -42,43 +72,102 @@ export default function KycScreen() {
 
   const [documentType, setDocumentType] = useState("aadhaar");
   const [identifier, setIdentifier] = useState("");
-  const [localFile, setLocalFile] = useState<string | null>(null);
+  const [selected, setSelected] = useState<SelectedDocument | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const submit = useAsyncAction(async (signal) => {
-    if (!providerId) return;
-    await submitKyc(api, providerId, documentType, identifier, signal);
+    if (!providerId || !selected) return;
+    setNotice(null);
+    await uploadKycDocument(
+      api,
+      providerId,
+      {
+        documentType,
+        identifierMasked: identifier,
+        file: {
+          uri: selected.uri,
+          name: selected.name,
+          mimeType: selected.mimeType,
+        },
+        idempotencyKey: selected.idempotencyKey,
+      },
+      signal,
+    );
     setIdentifier("");
-    setLocalFile(null);
+    setSelected(null);
+    setNotice(t("kyc.submitted"));
     kyc.reload();
   });
+
+  function applySelection(
+    uri: string,
+    name: string,
+    rawMime: string | null | undefined,
+    size: number | null,
+  ) {
+    setFormError(null);
+    setNotice(null);
+    const mimeType = inferMimeType(name, rawMime);
+    if (!ALLOWED_MIME.has(mimeType)) {
+      setSelected(null);
+      setFormError(t("errors.unsupported_media_type"));
+      return;
+    }
+    if (size !== null && size > MAX_KYC_BYTES) {
+      setSelected(null);
+      setFormError(t("errors.payload_too_large"));
+      return;
+    }
+    setSelected({
+      uri,
+      name,
+      mimeType,
+      size,
+      idempotencyKey: makeIdempotencyKey(),
+    });
+  }
 
   async function pickFromCamera() {
     const permission = await ImagePicker.requestCameraPermissionsAsync();
     if (!permission.granted) return;
     const result = await ImagePicker.launchCameraAsync({
-      quality: 0.5,
+      quality: 0.7,
       mediaTypes: ["images"],
     });
     if (!result.canceled && result.assets[0]) {
-      setLocalFile(result.assets[0].fileName ?? "camera-image.jpg");
+      const asset = result.assets[0];
+      applySelection(
+        asset.uri,
+        asset.fileName ?? "camera-image.jpg",
+        asset.mimeType ?? "image/jpeg",
+        typeof asset.fileSize === "number" ? asset.fileSize : null,
+      );
     }
   }
 
   async function pickDocument() {
     const result = await DocumentPicker.getDocumentAsync({
+      type: ["application/pdf", "image/jpeg", "image/png"],
       copyToCacheDirectory: true,
       multiple: false,
     });
     if (!result.canceled && result.assets[0]) {
-      setLocalFile(result.assets[0].name);
+      const asset = result.assets[0];
+      applySelection(
+        asset.uri,
+        asset.name,
+        asset.mimeType,
+        typeof asset.size === "number" ? asset.size : null,
+      );
     }
   }
 
   function handleSubmit() {
     setFormError(null);
-    if (!identifier.trim()) {
-      setFormError(t("errors.validation_error"));
+    setNotice(null);
+    if (!selected) {
+      setFormError(t("kyc.fileRequired"));
       return;
     }
     submit.run();
@@ -120,19 +209,43 @@ export default function KycScreen() {
             {t("common.loading")}
           </AppText>
         ) : latest ? (
-          <View style={styles.row}>
-            <View style={styles.flex}>
-              <AppText variant="bodyStrong">
-                {kycDocumentTypeLabel(latest.document_type, locale)}
-              </AppText>
-              <AppText variant="caption" tone="inkSoft">
-                {latest.notes ?? t("kyc.pendingReview")}
-              </AppText>
+          <View style={styles.statusBlock}>
+            <View style={styles.row}>
+              <View style={styles.flex}>
+                <AppText variant="bodyStrong">
+                  {kycDocumentTypeLabel(latest.document_type, locale)}
+                </AppText>
+                {latest.upload_status ? (
+                  <AppText variant="caption" tone="inkSoft">
+                    {t("kyc.uploadStatus")}:{" "}
+                    {kycUploadStatusLabel(latest.upload_status, locale)}
+                  </AppText>
+                ) : null}
+                {latest.scan_status ? (
+                  <AppText variant="caption" tone="inkSoft">
+                    {t("kyc.scanStatus")}:{" "}
+                    {kycScanStatusLabel(latest.scan_status, locale)}
+                  </AppText>
+                ) : null}
+                {latest.rejection_reason ? (
+                  <AppText variant="caption" tone="danger">
+                    {t("kyc.rejectedReason", {
+                      reason: kycRejectionReasonLabel(
+                        latest.rejection_reason,
+                        locale,
+                      ),
+                    })}
+                  </AppText>
+                ) : null}
+                <AppText variant="caption" tone="inkSoft">
+                  {latest.notes ?? t("kyc.pendingReview")}
+                </AppText>
+              </View>
+              <Badge
+                label={kycStatusLabel(latest.status, locale)}
+                status={latest.status}
+              />
             </View>
-            <Badge
-              label={kycStatusLabel(latest.status, locale)}
-              status={latest.status}
-            />
           </View>
         ) : (
           <AppText variant="caption" tone="inkSoft">
@@ -145,16 +258,19 @@ export default function KycScreen() {
         <AppText variant="label">{t("kyc.documentType")}</AppText>
         <View style={styles.chips}>
           {taxonomy.kyc_document_types.map((option) => {
-            const selected = option.id === documentType;
+            const selectedType = option.id === documentType;
             return (
               <Pressable
                 key={option.id}
                 accessibilityRole="radio"
-                accessibilityState={{ selected }}
+                accessibilityState={{ selected: selectedType }}
                 onPress={() => setDocumentType(option.id)}
-                style={[styles.chip, selected ? styles.chipSelected : null]}
+                style={[styles.chip, selectedType ? styles.chipSelected : null]}
               >
-                <AppText variant="caption" tone={selected ? "white" : "inkSoft"}>
+                <AppText
+                  variant="caption"
+                  tone={selectedType ? "white" : "inkSoft"}
+                >
                   {kycDocumentTypeLabel(option.id, locale)}
                 </AppText>
               </Pressable>
@@ -186,17 +302,21 @@ export default function KycScreen() {
             onPress={pickDocument}
           />
         </View>
-        {localFile ? (
-          <>
-            <AppText variant="caption" tone="inkSoft">
-              {t("kyc.selected", { name: localFile })}
-            </AppText>
-            <AppText variant="caption" tone="inkFaint">
-              {t("kyc.localOnly")}
-            </AppText>
-          </>
-        ) : null}
+        {selected ? (
+          <AppText variant="caption" tone="inkSoft">
+            {t("kyc.selected", { name: selected.name })}
+          </AppText>
+        ) : (
+          <AppText variant="caption" tone="inkFaint">
+            {t("kyc.fileHint")}
+          </AppText>
+        )}
 
+        {notice ? (
+          <AppText variant="caption" tone="ink" accessibilityLiveRegion="polite">
+            {notice}
+          </AppText>
+        ) : null}
         {formError ? (
           <AppText variant="caption" tone="danger" accessibilityLiveRegion="polite">
             {formError}
@@ -209,7 +329,7 @@ export default function KycScreen() {
         ) : null}
 
         <Button
-          label={t("kyc.submit")}
+          label={submit.loading ? t("kyc.uploading") : t("kyc.submit")}
           onPress={handleSubmit}
           loading={submit.loading}
           disabled={submit.loading}
@@ -222,6 +342,9 @@ export default function KycScreen() {
 const styles = StyleSheet.create({
   section: {
     gap: spacing.md,
+  },
+  statusBlock: {
+    gap: spacing.xs,
   },
   row: {
     flexDirection: "row",

@@ -19,6 +19,7 @@ import {
   updateCapabilities,
   updateJobStatus,
   updateProviderProfile,
+  uploadKycDocument,
 } from "../src/lib/providers-api.ts";
 
 interface Call {
@@ -304,6 +305,37 @@ describe("provider API client", () => {
     assert.deepEqual(calls[0]!.options.body, {
       document_type: "aadhaar",
       identifier_masked: null,
+    });
+  });
+
+  it("uploads KYC evidence as FormData with optional Idempotency-Key", async () => {
+    const { client, calls } = fakeClient({
+      id: "k2",
+      document_type: "gst",
+      status: "pending",
+      upload_status: "completed",
+      scan_status: "pending",
+    });
+
+    await uploadKycDocument(client, "p1", {
+      documentType: "gst",
+      identifierMasked: " 33ABCDE1234F1Z5 ",
+      file: {
+        uri: "file:///tmp/gst.pdf",
+        name: "gst.pdf",
+        mimeType: "application/pdf",
+      },
+      idempotencyKey: "kyc-upload-1",
+    });
+
+    assert.equal(calls[0]!.method, "POST");
+    assert.equal(calls[0]!.path, "/api/v1/providers/p1/kyc/upload");
+    assert.ok(calls[0]!.options.body instanceof FormData);
+    const form = calls[0]!.options.body as FormData;
+    assert.equal(form.get("document_type"), "gst");
+    assert.equal(form.get("identifier_masked"), "33ABCDE1234F1Z5");
+    assert.deepEqual(calls[0]!.options.headers, {
+      "Idempotency-Key": "kyc-upload-1",
     });
   });
 });
