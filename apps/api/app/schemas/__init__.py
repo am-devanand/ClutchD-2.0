@@ -311,7 +311,8 @@ class ProviderPenaltyIn(BaseModel):
 
 class PaymentRefundIn(BaseModel):
     reason: str = Field(min_length=3, max_length=500)
-    gateway_refund_id: str | None = Field(default=None, max_length=120)
+    refund_reference: str | None = Field(default=None, max_length=120)
+    attestation_confirmed: bool = False
 
 
 class KycIn(BaseModel):

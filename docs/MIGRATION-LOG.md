@@ -2686,6 +2686,44 @@ run in GitHub Actions CI.
 
 ---
 
+## 2026-12-31 — M4 hardening: migration 0011, manual attestation, locking & PG concurrency
+
+### Changed
+
+- Added `apps/api/migrations/versions/0011_payment_refund_evidence.py`
+  (revises `0010_kyc_evidence_lifecycle`) and matching columns/constraints on
+  `Payment` (`refund_reference`, unique normalized
+  `refund_reference_normalized`, `refund_source`,
+  `refund_attested_by_user_id`). Updated `HEAD_REVISION` in
+  `apps/api/tests/test_migrations_postgres.py`.
+- Hardened `request_or_record_refund` in `apps/api/app/services/payments.py`:
+  `SELECT ... FOR UPDATE` on PostgreSQL, `attestation_confirmed=True` required
+  for manual attestation (never claims gateway verification), normalized
+  reference uniqueness check + `IntegrityError` handling, nested-savepoint
+  outbox dedupe, and distinct `payment.refund_manually_attested` audit action.
+- Updated `daily_payment_summary` to aggregate `captured` by `captured_at`,
+  `refunded` by `refunded_at`, and non-settled statuses by `created_at`, with
+  `aggregation_semantics` and `captured_without_timestamp_count`.
+- Added EN/TA mappings for `refund_attestation_required` and
+  `duplicate_refund_reference` in `apps/web/src/lib/api.ts`, `en.ts`, `ta.ts`.
+- Added `apps/api/tests/test_payment_refund_concurrency.py` and wired it into
+  `.github/workflows/ci.yml` (`postgres-concurrency`).
+
+### Verified
+
+- SQLite `alembic upgrade head && alembic check && alembic downgrade 0010_kyc_evidence_lifecycle && alembic upgrade head` — exit 0, zero drift
+- `make lint` — exit 0
+- `make secret-scan` — exit 0
+- `git diff --check` — exit 0
+- `apps/api/.venv/bin/pytest -q apps/api/tests/test_payment_admin_ops.py apps/api/tests/test_payment_lifecycle.py` — **17 passed** (1 Starlette 422 deprecation warning) in 55.29s
+
+### Open
+
+- Authoritative Razorpay Refund API execution and live sandbox E2E remain
+  external dependencies pending owner-supplied test credentials.
+
+---
+
 ```
 ## YYYY-MM-DD — <milestone>
 

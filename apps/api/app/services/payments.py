@@ -2127,18 +2127,31 @@ async def handle_razorpay_webhook(
 IST_OFFSET = timedelta(hours=5, minutes=30)
 
 
+def _normalize_refund_reference(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = " ".join(value.strip().split())
+    return cleaned.upper() if cleaned else None
+
+
 async def request_or_record_refund(
     db: AsyncSession,
-    payment: Payment,
+    payment_id: uuid.UUID,
     *,
     actor_user_id: uuid.UUID,
     reason: str,
-    gateway_refund_id: str | None = None,
+    refund_reference: str | None = None,
+    attestation_confirmed: bool = False,
 ) -> tuple[Payment, str]:
-    """Queue a refund instruction or record an actual external refund reference.
+    """Queue a refund instruction or record an audited manual attestation.
 
-    This function NEVER simulates a real gateway refund: transitioning to
-    ``refunded`` requires a non-empty operator-supplied ``gateway_refund_id``.
+    Security invariants:
+    - Locks the payment row with ``SELECT ... FOR UPDATE`` on PostgreSQL.
+    - Never claims a refund was verified by Razorpay unless an authoritative
+      gateway refund verification path executes (not simulated here).
+    - Manual attestation requires BOTH ``attestation_confirmed=True`` and a
+      non-empty ``refund_reference`` persisted uniquely via
+      ``uq_payments_refund_reference_normalized``.
     """
     cleaned_reason = reason.strip()
     if len(cleaned_reason) < 3:
@@ -2147,7 +2160,15 @@ async def request_or_record_refund(
             "Refund reason must be at least 3 characters",
             status_code=422,
         )
-    refund_ref = (gateway_refund_id or "").strip() or None
+    raw_ref = (refund_reference or "").strip() or None
+    norm_ref = _normalize_refund_reference(raw_ref)
+
+    stmt = select(Payment).where(Payment.id == payment_id)
+    if db.bind is not None and db.bind.dialect.name == "postgresql":
+        stmt = stmt.with_for_update()
+    payment = (await db.execute(stmt)).scalar_one_or_none()
+    if payment is None:
+        raise ApiError("not_found", "Payment not found", status_code=404)
 
     if payment.status not in ("captured", "refund_pending"):
         raise ApiError(
@@ -2156,7 +2177,7 @@ async def request_or_record_refund(
             status_code=409,
         )
 
-    if refund_ref is None:
+    if norm_ref is None:
         if payment.status == "refund_pending":
             return payment, "already_refund_pending"
         payment.status = "refund_pending"
@@ -2169,20 +2190,25 @@ async def request_or_record_refund(
             )
         ).scalar_one_or_none()
         if existing_event is None:
-            db.add(
-                OutboxEvent(
-                    topic=TOPIC_REFUND_REQUIRED,
-                    dedupe_key=dedupe,
-                    payload={
-                        "payment_id": str(payment.id),
-                        "booking_id": str(payment.booking_id),
-                        "amount_paise": int(payment.amount_paise),
-                        "currency": payment.currency,
-                        "reason": cleaned_reason,
-                        "requested_by": str(actor_user_id),
-                    },
-                )
-            )
+            try:
+                async with db.begin_nested():
+                    db.add(
+                        OutboxEvent(
+                            topic=TOPIC_REFUND_REQUIRED,
+                            dedupe_key=dedupe,
+                            payload={
+                                "payment_id": str(payment.id),
+                                "booking_id": str(payment.booking_id),
+                                "amount_paise": int(payment.amount_paise),
+                                "currency": payment.currency,
+                                "reason": cleaned_reason,
+                                "requested_by": str(actor_user_id),
+                            },
+                        )
+                    )
+                    await db.flush()
+            except IntegrityError:
+                pass
         db.add(
             AuditLog(
                 actor_user_id=actor_user_id,
@@ -2199,32 +2225,77 @@ async def request_or_record_refund(
         await db.flush()
         return payment, "refund_pending"
 
+    if not attestation_confirmed:
+        raise ApiError(
+            "refund_attestation_required",
+            "Confirm manual attestation before recording an external refund reference",
+            status_code=422,
+        )
+
+    existing_ref = (
+        await db.execute(
+            select(Payment.id).where(
+                Payment.refund_reference_normalized == norm_ref,
+                Payment.id != payment.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing_ref is not None:
+        raise ApiError(
+            "duplicate_refund_reference",
+            "This refund reference is already recorded on another payment",
+            status_code=409,
+        )
+
     payment.status = "refunded"
     payment.refunded_at = utcnow()
+    payment.refund_reference = raw_ref
+    payment.refund_reference_normalized = norm_ref
+    payment.refund_source = "manual_attestation"
+    payment.refund_attested_by_user_id = actor_user_id
     payment.manual_reconciliation_required = False
     payment.failure_reason = cleaned_reason[:255]
+    try:
+        async with db.begin_nested():
+            await db.flush()
+    except IntegrityError as exc:
+        raise ApiError(
+            "duplicate_refund_reference",
+            "This refund reference is already recorded on another payment",
+            status_code=409,
+        ) from exc
+
     db.add(
         AuditLog(
             actor_user_id=actor_user_id,
-            action="payment.refund_recorded",
+            action="payment.refund_manually_attested",
             entity_type="payment",
             entity_id=str(payment.id),
             payload={
                 "booking_id": str(payment.booking_id),
                 "amount_paise": int(payment.amount_paise),
-                "gateway_refund_id": refund_ref,
+                "refund_reference": raw_ref,
+                "refund_reference_normalized": norm_ref,
+                "refund_source": "manual_attestation",
                 "reason": cleaned_reason,
             },
         )
     )
     await db.flush()
-    return payment, "refunded"
+    return payment, "refund_manually_attested"
 
 
 async def daily_payment_summary(
     db: AsyncSession, *, day_iso: str | None = None
 ) -> dict:
-    """Aggregate integer-paise payment totals for one IST calendar day."""
+    """Aggregate integer-paise payment totals for one IST calendar day.
+
+    Date semantics:
+    - ``captured`` uses ``Payment.captured_at`` (settlement date).
+    - ``refunded`` uses ``Payment.refunded_at`` (refund date).
+    - ``created`` / ``pending`` / ``failed`` / ``cancelled`` / ``refund_pending``
+      use ``Payment.created_at``.
+    """
     from datetime import date as date_type
 
     if day_iso:
@@ -2244,10 +2315,47 @@ async def daily_payment_summary(
     ) - IST_OFFSET
     window_end_utc = window_start_utc + timedelta(days=1)
 
-    rows = list(
+    captured_rows = list(
         (
             await db.execute(
                 select(Payment).where(
+                    Payment.status == "captured",
+                    Payment.captured_at.is_not(None),
+                    Payment.captured_at >= window_start_utc,
+                    Payment.captured_at < window_end_utc,
+                )
+            )
+        ).scalars()
+    )
+    captured_missing_ts = len(
+        list(
+            (
+                await db.execute(
+                    select(Payment.id).where(
+                        Payment.status == "captured",
+                        Payment.captured_at.is_(None),
+                    )
+                )
+            ).scalars()
+        )
+    )
+    refunded_rows = list(
+        (
+            await db.execute(
+                select(Payment).where(
+                    Payment.status == "refunded",
+                    Payment.refunded_at.is_not(None),
+                    Payment.refunded_at >= window_start_utc,
+                    Payment.refunded_at < window_end_utc,
+                )
+            )
+        ).scalars()
+    )
+    non_settled_rows = list(
+        (
+            await db.execute(
+                select(Payment).where(
+                    Payment.status.notin_(("captured", "refunded")),
                     Payment.created_at >= window_start_utc,
                     Payment.created_at < window_end_utc,
                 )
@@ -2260,17 +2368,11 @@ async def daily_payment_summary(
     manual_reconciliation_count = 0
     gateway_amount_mismatch_count = 0
 
-    for item in rows:
+    for item in [*captured_rows, *refunded_rows, *non_settled_rows]:
         amount = int(item.amount_paise)
         bucket = by_status.setdefault(item.status, {"count": 0, "amount_paise": 0})
         bucket["count"] += 1
         bucket["amount_paise"] += amount
-        if item.status == "captured":
-            m_bucket = by_method_captured.setdefault(
-                item.method, {"count": 0, "amount_paise": 0}
-            )
-            m_bucket["count"] += 1
-            m_bucket["amount_paise"] += amount
         if item.manual_reconciliation_required:
             manual_reconciliation_count += 1
         if (
@@ -2279,15 +2381,29 @@ async def daily_payment_summary(
         ):
             gateway_amount_mismatch_count += 1
 
+    for item in captured_rows:
+        amount = int(item.amount_paise)
+        m_bucket = by_method_captured.setdefault(
+            item.method, {"count": 0, "amount_paise": 0}
+        )
+        m_bucket["count"] += 1
+        m_bucket["amount_paise"] += amount
+
     return {
         "date": target.isoformat(),
         "timezone": "Asia/Kolkata",
         "window_start_utc": window_start_utc.isoformat(),
         "window_end_utc": window_end_utc.isoformat(),
         "currency": "INR",
-        "total_payments": len(rows),
+        "aggregation_semantics": {
+            "captured": "captured_at",
+            "refunded": "refunded_at",
+            "other_statuses": "created_at",
+        },
+        "total_payments": len(captured_rows) + len(refunded_rows) + len(non_settled_rows),
         "by_status": by_status,
         "by_method_captured": by_method_captured,
         "manual_reconciliation_count": manual_reconciliation_count,
         "gateway_amount_mismatch_count": gateway_amount_mismatch_count,
+        "captured_without_timestamp_count": captured_missing_ts,
     }

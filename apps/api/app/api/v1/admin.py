@@ -821,16 +821,14 @@ async def admin_refund_payment(
     db: SessionDep,
     auth=Depends(require_roles("admin")),
 ) -> dict:
-    """Queue a refund instruction or record an actual external refund reference."""
-    payment = await db.get(Payment, payment_id)
-    if payment is None:
-        raise ApiError("not_found", "Payment not found", status_code=404)
+    """Queue a refund instruction or record an audited manual attestation."""
     updated, outcome = await request_or_record_refund(
         db,
-        payment,
+        payment_id,
         actor_user_id=auth.user_id,
         reason=payload.reason,
-        gateway_refund_id=payload.gateway_refund_id,
+        refund_reference=payload.refund_reference,
+        attestation_confirmed=payload.attestation_confirmed,
     )
     await db.commit()
     return {
@@ -840,6 +838,9 @@ async def admin_refund_payment(
         "outcome": outcome,
         "amount_paise": updated.amount_paise,
         "currency": updated.currency,
+        "refund_reference": updated.refund_reference,
+        "refund_source": updated.refund_source,
+        "refund_attested_by_user_id": updated.refund_attested_by_user_id,
         "manual_reconciliation_required": updated.manual_reconciliation_required,
         "refunded_at": updated.refunded_at,
     }
