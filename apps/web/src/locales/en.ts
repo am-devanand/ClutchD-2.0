@@ -676,6 +676,7 @@ export const en = {
   "error.invalid_payment_state": "This payment cannot be refunded from its current status.",
   "error.refund_attestation_required": "Confirm manual attestation before recording an external refund reference.",
   "error.duplicate_refund_reference": "This refund reference is already recorded on another payment.",
+  "error.delete_confirmation_required": "Confirm account deactivation before submitting your request.",
   "error.out_of_area":
     "That location is outside our current Coimbatore service area.",
   "error.scheduled_too_soon":
