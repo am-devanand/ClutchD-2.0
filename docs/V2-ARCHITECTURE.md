@@ -80,8 +80,14 @@ one-shot migration container, the API, the web app and Caddy.
 - API: Uvicorn workers. The WebSocket manager is **in-process**, so live
   tracking is correct on one worker only. Horizontal scaling requires the
   planned Redis fan-out (`outbox_events` is the seam).
-- Background work: none required for the foundation. Notifications are rows in
-  `notifications`; `outbox_events` exists for future workers. No Celery.
+- Background work: the recurring offer-expiry worker
+  (`app/jobs/expire_offers_worker.py`) uses a PostgreSQL advisory lease to
+  expire lapsed offers and bookings (bounded to 500 bookings per sweep) and is
+  wired into `infra/docker-compose.yml` (`expire-offers`) and
+  `infra/systemd/clutchd-expire-offers.{service,timer}` as repository assets
+  (not yet confirmed deployed). Notification/email/SMS/push workers and
+  Redis-backed WebSocket fan-out are not yet built; `notifications` rows and
+  `outbox_events` remain the seam for them. No Celery.
 - Migrations run as a separate process before the API starts.
 
 ---
