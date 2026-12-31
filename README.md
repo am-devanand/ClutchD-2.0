@@ -220,14 +220,24 @@ Alternative: `infra/systemd/` contains hardened units for a VM install.
 
 ## Status
 
-Foundation complete: domain, database schema, auth, providers, vehicles,
-bookings, payments, reviews, admin, WebSocket tracking, web UI and tests.
-Native mobile foundation is in progress: Customer and Provider Expo apps with
-secure sessions, typed API client, localization, and shared UI primitives.
-Not yet built: native booking/payment flows, native maps, push delivery
-worker, dispatch workers, payouts/settlement, search ranking beyond
-distance/expertise, and media upload storage. `docs/V2-ROADMAP.md` and
-`docs/MOBILE-PRODUCTION-ROADMAP.md` keep the list honest.
+Delivered on `main` (verified baseline `88f17e9`, migrations `0001`–`0009`):
+canonical domain taxonomy, database schema, auth with rotating sessions and
+session-level admin MFA, unified providers with VG-01 Virtual Garage profile
+management, service-aware capability onboarding and dispatch, vehicle CRUD,
+booking lifecycle and recurring offer-expiry worker, integer-paise pricing,
+payments and hosted checkout bridge (public Web `/pay` with production CSP and
+native customer checkout integration), reviews, admin queues/audit, web UI,
+Expo SDK 58 Customer and Provider native apps, staging safety controls, and
+encrypted Restic backup/restore tooling (local CI drill).
+
+Not yet built or externally verified: VG-02 KYC document upload, private
+storage, malware scanning, and safe admin preview; live Razorpay sandbox E2E
+capture/replay and audited admin refunds; transactional email, SMS/OTP, and push
+delivery workers; multi-worker Redis WebSocket fan-out; provider earnings and
+suspension controls; Physical Garage profile PATCH editing; legal/policy and
+account-deletion flows; and remote staging/production deployment.
+`docs/V2-ROADMAP.md`, `docs/MOBILE-PRODUCTION-ROADMAP.md` and
+`docs/PROGRESS-LOG.md` keep the list honest.
 
 ## License
 
