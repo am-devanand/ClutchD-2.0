@@ -277,7 +277,7 @@ class ProviderMemberOut(BaseModel):
     created_at: datetime
 
 
-class ProviderEarningItemOut(BaseModel):
+class ProviderPaymentSummaryItemOut(BaseModel):
     payment_id: UUID
     booking_id: UUID
     method: str
@@ -286,13 +286,21 @@ class ProviderEarningItemOut(BaseModel):
     captured_at: datetime | None
 
 
-class ProviderEarningsOut(BaseModel):
+class ProviderPaymentSummaryOut(BaseModel):
+    """Gross captured booking-payment totals (not net earnings or payout balance)."""
+
     provider_id: UUID
     currency: str = "INR"
-    total_captured_paise: int
+    total_captured_payments_paise: int
     captured_count: int
     by_method: dict[str, int]
-    recent: list[ProviderEarningItemOut]
+    is_net_earnings: bool = False
+    is_withdrawable_balance: bool = False
+    ledger_note: str = (
+        "Gross captured booking-payment total only. Commission, GST/TDS, "
+        "and payout ledger are not implemented yet."
+    )
+    recent: list[ProviderPaymentSummaryItemOut]
 
 
 class ProviderPenaltyIn(BaseModel):

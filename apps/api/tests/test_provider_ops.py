@@ -266,21 +266,29 @@ async def test_provider_earnings_captures_only_and_team_permissions(
     assert dup_res.status_code == 409
     assert dup_res.json()["error"]["code"] == "member_exists"
 
-    # Member can view list and earnings.
+    # Member can view team list, but NOT owner-only financial summary.
     members_res = await app_client.get(
         f"/api/v1/providers/{provider_id}/members", headers=member_headers
     )
     assert members_res.status_code == 200
     assert len(members_res.json()) == 2
 
-    earn_res = await app_client.get(
-        f"/api/v1/providers/{provider_id}/earnings", headers=member_headers
+    member_summary = await app_client.get(
+        f"/api/v1/providers/{provider_id}/payment-summary", headers=member_headers
     )
-    assert earn_res.status_code == 200
-    earn = earn_res.json()
-    assert earn["total_captured_paise"] == 200_000
-    assert earn["captured_count"] == 2
-    assert earn["by_method"] == {"razorpay": 125_000, "cash": 75_000}
+    assert member_summary.status_code == 404
+
+    summary_res = await app_client.get(
+        f"/api/v1/providers/{provider_id}/payment-summary", headers=owner_headers
+    )
+    assert summary_res.status_code == 200
+    summary = summary_res.json()
+    assert summary["total_captured_payments_paise"] == 200_000
+    assert summary["captured_count"] == 2
+    assert summary["by_method"] == {"razorpay": 125_000, "cash": 75_000}
+    assert summary["is_net_earnings"] is False
+    assert summary["is_withdrawable_balance"] is False
+    assert "not implemented" in summary["ledger_note"].lower()
 
     # Member cannot add/remove team members (owner-only).
     unauth_add = await app_client.post(
