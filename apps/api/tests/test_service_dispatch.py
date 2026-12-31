@@ -218,18 +218,22 @@ async def _verified_provider(
     assert created.status_code == 201, created.text
     provider = created.json()
 
-    kyc = await client.post(
-        f"/api/v1/providers/{provider['id']}/kyc",
-        json={"document_type": "aadhaar", "identifier_masked": "XXXX-1234"},
-        headers=headers,
+    from tests.kyc_test_helper import upload_and_scan_clean_kyc
+
+    kyc_doc = await upload_and_scan_clean_kyc(
+        client,
+        None,
+        provider["id"],
+        headers,
+        document_type="aadhaar",
+        identifier_masked="XXXX-1234",
     )
-    assert kyc.status_code == 201, kyc.text
 
     admin_headers = auth_header(admin_token)
     pending = await client.get("/api/v1/admin/kyc", headers=admin_headers)
     assert pending.status_code == 200, pending.text
     document = next(
-        item for item in pending.json() if item["provider_id"] == provider["id"]
+        item for item in pending.json() if item["id"] == kyc_doc["id"]
     )
     reviewed = await client.post(
         f"/api/v1/admin/kyc/{document['id']}/review",
