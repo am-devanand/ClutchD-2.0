@@ -200,6 +200,7 @@ const ERROR_KEYS: Record<string, import("@/locales/en").TranslationKey> = {
   member_exists: "error.member_exists",
   cannot_remove_owner: "error.cannot_remove_owner",
   penalty_reason_required: "error.penalty_reason_required",
+  invalid_payment_state: "error.invalid_payment_state",
   service_not_dispatchable: "error.service_not_dispatchable",
   use_cancel: "error.use_cancel",
   self_lockout: "error.self_lockout",

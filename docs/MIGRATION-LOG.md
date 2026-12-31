@@ -2600,6 +2600,38 @@ run in GitHub Actions CI.
 
 ---
 
+## 2026-12-31 — M4: Admin refund workflow & IST daily settlement reconciliation summary
+
+### Changed
+
+- Added `PaymentRefundIn` in `apps/api/app/schemas/__init__.py`.
+- Added `request_or_record_refund` (never simulates real gateway refunds:
+  queues `refund_pending` + deduplicated `payment.refund_required` outbox event
+  when no `gateway_refund_id` is supplied, transitions to `refunded` only when
+  an actual external refund reference is recorded, audited via `AuditLog`) and
+  `daily_payment_summary` (IST `Asia/Kolkata` day window, integer-paise totals
+  by status & captured method, manual-reconciliation and gateway-mismatch counts)
+  in `apps/api/app/services/payments.py`.
+- Added `POST /api/v1/admin/payments/{payment_id}/refund` and
+  `GET /api/v1/admin/payments/daily-summary` in `apps/api/app/api/v1/admin.py`.
+- Added EN/TA mapping for `invalid_payment_state` in
+  `apps/web/src/lib/api.ts`, `en.ts`, and `ta.ts`.
+- Added `apps/api/tests/test_payment_admin_ops.py`.
+
+### Verified
+
+- `make lint` — exit 0 (`All checks passed!`)
+- `make secret-scan` — exit 0 (`No obvious credentials found.`)
+- `git diff --check` — exit 0
+- `apps/api/.venv/bin/pytest -q apps/api/tests/test_payment_admin_ops.py` — **2 passed** in 4.53s
+
+### Open
+
+- Live Razorpay sandbox end-to-end verification requires owner-supplied test
+  API keys and webhook secret.
+
+---
+
 ```
 ## YYYY-MM-DD — <milestone>
 

@@ -2122,3 +2122,172 @@ async def handle_razorpay_webhook(
     event.processed_at = utcnow()
     await db.flush()
     return WebhookResult("processed", processed=True)
+
+
+IST_OFFSET = timedelta(hours=5, minutes=30)
+
+
+async def request_or_record_refund(
+    db: AsyncSession,
+    payment: Payment,
+    *,
+    actor_user_id: uuid.UUID,
+    reason: str,
+    gateway_refund_id: str | None = None,
+) -> tuple[Payment, str]:
+    """Queue a refund instruction or record an actual external refund reference.
+
+    This function NEVER simulates a real gateway refund: transitioning to
+    ``refunded`` requires a non-empty operator-supplied ``gateway_refund_id``.
+    """
+    cleaned_reason = reason.strip()
+    if len(cleaned_reason) < 3:
+        raise ApiError(
+            "validation_error",
+            "Refund reason must be at least 3 characters",
+            status_code=422,
+        )
+    refund_ref = (gateway_refund_id or "").strip() or None
+
+    if payment.status not in ("captured", "refund_pending"):
+        raise ApiError(
+            "invalid_payment_state",
+            f"Cannot refund a payment in status '{payment.status}'",
+            status_code=409,
+        )
+
+    if refund_ref is None:
+        if payment.status == "refund_pending":
+            return payment, "already_refund_pending"
+        payment.status = "refund_pending"
+        payment.manual_reconciliation_required = True
+        payment.failure_reason = cleaned_reason[:255]
+        dedupe = f"refund_req:{payment.id}"
+        existing_event = (
+            await db.execute(
+                select(OutboxEvent).where(OutboxEvent.dedupe_key == dedupe)
+            )
+        ).scalar_one_or_none()
+        if existing_event is None:
+            db.add(
+                OutboxEvent(
+                    topic=TOPIC_REFUND_REQUIRED,
+                    dedupe_key=dedupe,
+                    payload={
+                        "payment_id": str(payment.id),
+                        "booking_id": str(payment.booking_id),
+                        "amount_paise": int(payment.amount_paise),
+                        "currency": payment.currency,
+                        "reason": cleaned_reason,
+                        "requested_by": str(actor_user_id),
+                    },
+                )
+            )
+        db.add(
+            AuditLog(
+                actor_user_id=actor_user_id,
+                action="payment.refund_requested",
+                entity_type="payment",
+                entity_id=str(payment.id),
+                payload={
+                    "booking_id": str(payment.booking_id),
+                    "amount_paise": int(payment.amount_paise),
+                    "reason": cleaned_reason,
+                },
+            )
+        )
+        await db.flush()
+        return payment, "refund_pending"
+
+    payment.status = "refunded"
+    payment.refunded_at = utcnow()
+    payment.manual_reconciliation_required = False
+    payment.failure_reason = cleaned_reason[:255]
+    db.add(
+        AuditLog(
+            actor_user_id=actor_user_id,
+            action="payment.refund_recorded",
+            entity_type="payment",
+            entity_id=str(payment.id),
+            payload={
+                "booking_id": str(payment.booking_id),
+                "amount_paise": int(payment.amount_paise),
+                "gateway_refund_id": refund_ref,
+                "reason": cleaned_reason,
+            },
+        )
+    )
+    await db.flush()
+    return payment, "refunded"
+
+
+async def daily_payment_summary(
+    db: AsyncSession, *, day_iso: str | None = None
+) -> dict:
+    """Aggregate integer-paise payment totals for one IST calendar day."""
+    from datetime import date as date_type
+
+    if day_iso:
+        try:
+            target = date_type.fromisoformat(day_iso)
+        except ValueError as exc:
+            raise ApiError(
+                "validation_error",
+                "date must use YYYY-MM-DD format",
+                status_code=422,
+            ) from exc
+    else:
+        target = (utcnow() + IST_OFFSET).date()
+
+    window_start_utc = datetime(
+        target.year, target.month, target.day, tzinfo=UTC
+    ) - IST_OFFSET
+    window_end_utc = window_start_utc + timedelta(days=1)
+
+    rows = list(
+        (
+            await db.execute(
+                select(Payment).where(
+                    Payment.created_at >= window_start_utc,
+                    Payment.created_at < window_end_utc,
+                )
+            )
+        ).scalars()
+    )
+
+    by_status: dict[str, dict[str, int]] = {}
+    by_method_captured: dict[str, dict[str, int]] = {}
+    manual_reconciliation_count = 0
+    gateway_amount_mismatch_count = 0
+
+    for item in rows:
+        amount = int(item.amount_paise)
+        bucket = by_status.setdefault(item.status, {"count": 0, "amount_paise": 0})
+        bucket["count"] += 1
+        bucket["amount_paise"] += amount
+        if item.status == "captured":
+            m_bucket = by_method_captured.setdefault(
+                item.method, {"count": 0, "amount_paise": 0}
+            )
+            m_bucket["count"] += 1
+            m_bucket["amount_paise"] += amount
+        if item.manual_reconciliation_required:
+            manual_reconciliation_count += 1
+        if (
+            item.gateway_amount_paise is not None
+            and int(item.gateway_amount_paise) != amount
+        ):
+            gateway_amount_mismatch_count += 1
+
+    return {
+        "date": target.isoformat(),
+        "timezone": "Asia/Kolkata",
+        "window_start_utc": window_start_utc.isoformat(),
+        "window_end_utc": window_end_utc.isoformat(),
+        "currency": "INR",
+        "total_payments": len(rows),
+        "by_status": by_status,
+        "by_method_captured": by_method_captured,
+        "manual_reconciliation_count": manual_reconciliation_count,
+        "gateway_amount_mismatch_count": gateway_amount_mismatch_count,
+    }

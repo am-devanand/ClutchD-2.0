@@ -673,6 +673,7 @@ export const en = {
   "error.member_exists": "This account is already a member of the provider team.",
   "error.cannot_remove_owner": "The provider owner cannot be removed from the team.",
   "error.penalty_reason_required": "A reason is required when penalizing or suspending a provider.",
+  "error.invalid_payment_state": "This payment cannot be refunded from its current status.",
   "error.out_of_area":
     "That location is outside our current Coimbatore service area.",
   "error.scheduled_too_soon":

@@ -21,6 +21,7 @@ from app.models import (
 )
 from app.schemas import (
     KycReviewIn,
+    PaymentRefundIn,
     ProviderOut,
     ProviderPenaltyIn,
     ProviderVerifyIn,
@@ -38,6 +39,8 @@ from app.services.payments import (
     TOPIC_REFUND_REQUIRED,
     TOPIC_WEBHOOK_UNKNOWN_ORDER,
     TOPIC_WEBHOOK_UNMATCHED,
+    daily_payment_summary,
+    request_or_record_refund,
 )
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_roles("admin"))])
@@ -799,6 +802,46 @@ async def sweep_expired_offers(
     return {
         "expired_offers": result.expired_offers,
         "expired_bookings": result.expired_bookings,
+    }
+
+
+@router.get("/payments/daily-summary")
+async def payment_daily_summary(
+    db: SessionDep,
+    date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+) -> dict:
+    """IST daily settlement reconciliation summary in integer paise."""
+    return await daily_payment_summary(db, day_iso=date)
+
+
+@router.post("/payments/{payment_id}/refund")
+async def admin_refund_payment(
+    payment_id: UUID,
+    payload: PaymentRefundIn,
+    db: SessionDep,
+    auth=Depends(require_roles("admin")),
+) -> dict:
+    """Queue a refund instruction or record an actual external refund reference."""
+    payment = await db.get(Payment, payment_id)
+    if payment is None:
+        raise ApiError("not_found", "Payment not found", status_code=404)
+    updated, outcome = await request_or_record_refund(
+        db,
+        payment,
+        actor_user_id=auth.user_id,
+        reason=payload.reason,
+        gateway_refund_id=payload.gateway_refund_id,
+    )
+    await db.commit()
+    return {
+        "id": updated.id,
+        "booking_id": updated.booking_id,
+        "status": updated.status,
+        "outcome": outcome,
+        "amount_paise": updated.amount_paise,
+        "currency": updated.currency,
+        "manual_reconciliation_required": updated.manual_reconciliation_required,
+        "refunded_at": updated.refunded_at,
     }
 
 

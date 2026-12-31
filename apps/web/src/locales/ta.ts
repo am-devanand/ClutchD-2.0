@@ -677,6 +677,7 @@ export const ta: Record<TranslationKey, string> = {
   "error.member_exists": "இந்தக் கணக்கு ஏற்கனவே வழங்குநர் குழுவின் உறுப்பினராக உள்ளது.",
   "error.cannot_remove_owner": "வழங்குநர் உரிமையாளரை குழுவிலிருந்து நீக்க முடியாது.",
   "error.penalty_reason_required": "வழங்குநருக்கு அபராதம் அல்லது இடைநீக்கம் விதிக்க காரணம் கட்டாயம்.",
+  "error.invalid_payment_state": "இந்த கட்டணத்தின் தற்போதைய நிலையில் பணத்திருப்பம் செய்ய முடியாது.",
   "error.out_of_area":
     "அந்த இடம் எங்கள் தற்போதைய கோயம்புத்தூர் சேவைப் பகுதிக்கு வெளியே உள்ளது.",
   "error.scheduled_too_soon":

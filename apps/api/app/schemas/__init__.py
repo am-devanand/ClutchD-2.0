@@ -301,6 +301,11 @@ class ProviderPenaltyIn(BaseModel):
     reason: str | None = Field(default=None, max_length=500)
 
 
+class PaymentRefundIn(BaseModel):
+    reason: str = Field(min_length=3, max_length=500)
+    gateway_refund_id: str | None = Field(default=None, max_length=120)
+
+
 class KycIn(BaseModel):
     """Identifier-only KYC submission.
 
