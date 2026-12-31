@@ -125,6 +125,13 @@ class Settings(BaseSettings):
     kyc_scan_batch_size: int = 20
     kyc_scan_interval_seconds: int = Field(default=15, ge=5, le=3_600)
     kyc_scan_retry_seconds: int = Field(default=10, ge=1, le=600)
+    # Retention stays non-destructive until explicitly approved and enabled.
+    kyc_retention_enforcement_enabled: bool = False
+    kyc_retention_days_incomplete: int = Field(default=7, ge=1, le=3_650)
+    kyc_retention_days_rejected: int = Field(default=90, ge=1, le=3_650)
+    kyc_retention_days_superseded: int = Field(default=180, ge=1, le=3_650)
+    kyc_auto_delete_infected: bool = False
+    kyc_orphan_min_age_hours: int = Field(default=24, ge=1, le=720)
 
     # ── Geocoder (same policy as the web tier's /api/geocode) ───────────
     # Both tiers may serve lookups, and both must share one outbound budget:

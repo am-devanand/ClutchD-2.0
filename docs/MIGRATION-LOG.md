@@ -2576,6 +2576,42 @@ run in GitHub Actions CI.
 
 ---
 
+## 2026-12-31 — VG-02 M2e: Configurable DPDP retention, version-aware deletion & orphan sweeper
+
+### Changed
+
+- Added non-destructive-by-default retention configuration to
+  `apps/api/app/core/config.py`: `kyc_retention_enforcement_enabled=False`,
+  `kyc_retention_days_incomplete=7`, `kyc_retention_days_rejected=90`,
+  `kyc_retention_days_superseded=180`, `kyc_auto_delete_infected=False`, and
+  `kyc_orphan_min_age_hours=24`.
+- Extended `StoredObjectRef` with `last_modified` and added version-list
+  pagination to `S3KycObjectStore.list_keys` (and timestamp tracking helpers in
+  `LocalFakeKycObjectStore`) in `apps/api/app/services/kyc_storage.py`.
+- Added `apps/api/app/jobs/kyc_retention.py` implementing
+  `run_kyc_retention_sweep` (dry-run default, DB-first `deleted_at` markers,
+  durable version-aware `delete_object_version` retry setting
+  `storage_deleted_at` with `AuditLog(action='kyc.storage_deleted')`,
+  active `approved` preservation, `infected` hold unless explicitly enabled,
+  and aged `kyc/` orphan sweeper with `AuditLog(action='kyc.orphan_deleted')`).
+- Added `apps/api/tests/test_kyc_retention.py`.
+
+### Verified
+
+- `make lint` — exit 0 (`All checks passed!`)
+- `make secret-scan` — exit 0 (`No obvious credentials found.`)
+- `git diff --check` — exit 0
+- `apps/api/.venv/bin/pytest -q apps/api/tests/test_kyc_domain.py apps/api/tests/test_kyc_upload.py apps/api/tests/test_kyc_scanner.py apps/api/tests/test_kyc_admin_review.py` — **33 passed** (before fixture rename in `test_kyc_retention.py`)
+- `apps/api/.venv/bin/pytest -q apps/api/tests/test_kyc_retention.py` — **3 passed** in 6.56s
+
+### Open
+
+- Owner/legal sign-off required before enabling
+  `KYC_RETENTION_ENFORCEMENT_ENABLED=true` or `KYC_AUTO_DELETE_INFECTED=true`
+  in production.
+
+---
+
 ```
 ## YYYY-MM-DD — <milestone>
 
