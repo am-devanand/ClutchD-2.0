@@ -2350,6 +2350,60 @@ systemd's cgroup kill is safe by default. Backup tests: **35 passed**.
 
 ---
 
+## 2026-12-31 — Baseline verification and documentation reconciliation (M0)
+
+### Changed
+
+- Created isolated development worktree `/home/darkdevil/ClutchD-2.0-m0-docs`
+  on branch `docs/m0-baseline-reconciliation` from verified `origin/main`
+  (`88f17e90cdb893827e521bb90c7c3ff5754cc0fc`, PR #24 VG-01).
+- Original checkout (`/home/darkdevil/ClutchD-2.0`, divergent
+  `feat/scheduling-dispatch-reliability` at `c16cda7`) and its untracked
+  `docs/PHASE-1-1-ARCHITECTURE-ASSESSMENT.md` (written against `171f367` and
+  migrations `0003`–`0006`) were left completely untouched and not merged
+  because `origin/main` is already at migration `0009`.
+- Reconciled stale statements in `docs/V2-ROADMAP.md` (recorded `towing`
+  launch exclusion, merged PR #14/#15/#17/#18 hosted checkout & CSP, merged
+  PR #21 session-level admin MFA, merged PR #19/#20/#23 staging & backup
+  assets, and `ADR-0007`), `README.md` (`## Status`), and
+  `docs/V2-ARCHITECTURE.md` (recurring offer-expiry worker).
+- Added `docs/PROGRESS-LOG.md` to track milestones, verified tests, PR status,
+  external owner dependencies, and next actions.
+- Documentation-only change; no runtime code, schema, or deployment changes.
+
+### Verified
+
+All baseline checks were executed on clean `88f17e9` before documentation edits:
+
+| Command | Result |
+| --- | --- |
+| `make lint` | exit 0 (`All checks passed!`) |
+| `make secret-scan` | exit 0 (`No obvious credentials found.`) |
+| `make typecheck` | exit 0 (`@clutchd/web`) |
+| `make typecheck-mobile` | exit 0 (`mobile-core`, `mobile-customer`, `mobile-provider`) |
+| `make test-api` | exit 0 (**369 passed, 157 skipped**, 21 Starlette 422 deprecation warnings; 430.11s) |
+| `make test-domain` | exit 0 (**32 passed, 0 failed, 0 skipped**) |
+| `make test-web` | exit 0 (**210 passed, 0 failed, 11 skipped**; Redis-backed geocoder tests skipped locally) |
+| `make test-mobile` | exit 0 (**core 52, customer 133, provider 80 passed**; 0 skipped) |
+| `make build` | exit 0 (Next.js 16.2.3 Turbopack, 21/21 static pages) |
+| `make doctor-mobile` | exit 0 (**20/20** checks each for customer and provider) |
+
+PostgreSQL 16 + PostGIS, Redis 7, Restic (`psql`/`redis-server`/`restic`),
+Playwright Chromium, Android Gradle, and macOS iOS simulator jobs were not
+executed on this Linux host and remain CI-verified only.
+
+### Open
+
+- M1: VG-02 architecture closure & adversarial security review (resolving all
+  12 documented blockers before any VG-02 migration or code).
+- M2a–M2e: VG-02 implementation slices (schema/storage/upload, ClamAV
+  scanner, admin preview/review & verification gate, native provider upload,
+  retention/deletion).
+- M3–M7: Provider ops, Razorpay sandbox E2E & refunds, notifications & Redis
+  WS fan-out, admin/legal/account-deletion/a11y/device QA, and ops readiness.
+
+---
+
 ## 2026-12-31 — VG-02 KYC schema, PG roles, storage adapter & bounded upload (M2a)
 
 ### Changed
