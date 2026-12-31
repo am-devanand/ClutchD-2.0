@@ -51,7 +51,31 @@
   "kyc_statuses": [
     { "id": "pending", "label": { "en": "Pending review", "ta": "சரிபார்ப்பு நிலுவையில்" } },
     { "id": "approved", "label": { "en": "Approved", "ta": "அங்கீகரிக்கப்பட்டது" } },
-    { "id": "rejected", "label": { "en": "Rejected", "ta": "நிராகரிக்கப்பட்டது" } }
+    { "id": "rejected", "label": { "en": "Rejected", "ta": "நிராகரிக்கப்பட்டது" } },
+    { "id": "superseded", "label": { "en": "Superseded", "ta": "மாற்றப்பட்டது" } }
+  ],
+  "kyc_upload_statuses": [
+    { "id": "initiated", "label": { "en": "Upload pending", "ta": "பதிவேற்றம் நிலுவையில்" } },
+    { "id": "completed", "label": { "en": "Uploaded", "ta": "பதிவேற்றப்பட்டது" } },
+    { "id": "failed", "label": { "en": "Upload failed", "ta": "பதிவேற்றம் தோல்வியடைந்தது" } },
+    { "id": "expired", "label": { "en": "Upload expired", "ta": "பதிவேற்றம் காலாவதியானது" } },
+    { "id": "legacy", "label": { "en": "Legacy identifier only", "ta": "பழைய அடையாளம் மட்டும்" } }
+  ],
+  "kyc_scan_statuses": [
+    { "id": "pending", "label": { "en": "Security scan pending", "ta": "பாதுகாப்பு சோதனை நிலுவையில்" } },
+    { "id": "clean", "label": { "en": "Verified clean", "ta": "பாதுகாப்பானது என உறுதி" } },
+    { "id": "infected", "label": { "en": "Threat detected", "ta": "அச்சுறுத்தல் கண்டறியப்பட்டது" } },
+    { "id": "error", "label": { "en": "Scan error", "ta": "சோதனைப் பிழை" } },
+    { "id": "legacy", "label": { "en": "Not scanned (legacy)", "ta": "சோதிக்கப்படவில்லை (பழையது)" } }
+  ],
+  "kyc_rejection_reasons": [
+    { "id": "unreadable_document", "label": { "en": "Document is unreadable or blurry", "ta": "ஆவணம் தெளிவாக இல்லை" } },
+    { "id": "expired_document", "label": { "en": "Document has expired", "ta": "ஆவணம் காலாவதியாகிவிட்டது" } },
+    { "id": "mismatch_identity", "label": { "en": "Name or details do not match", "ta": "பெயர் அல்லது விவரங்கள் பொருந்தவில்லை" } },
+    { "id": "wrong_document_type", "label": { "en": "Wrong document type submitted", "ta": "தவறான ஆவண வகை சமர்ப்பிக்கப்பட்டது" } },
+    { "id": "incomplete_document", "label": { "en": "Document is incomplete or cropped", "ta": "ஆவணம் முழுமையாக இல்லை" } },
+    { "id": "suspected_tampering", "label": { "en": "Document appears altered or tampered", "ta": "ஆவணம் மாற்றப்பட்டதாகத் தெரிகிறது" } },
+    { "id": "other", "label": { "en": "Other reason", "ta": "பிற காரணம்" } }
   ],
   "payment_methods": [
     { "id": "razorpay", "label": { "en": "UPI / card via Razorpay", "ta": "ரேஸர்பே வழியாக UPI / கார்டு" } },

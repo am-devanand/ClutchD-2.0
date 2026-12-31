@@ -2404,6 +2404,63 @@ executed on this Linux host and remain CI-verified only.
 
 ---
 
+## 2026-12-31 — VG-02 KYC schema, PG roles, storage adapter & bounded upload (M2a)
+
+### Changed
+
+- Canonical taxonomy (`packages/domain/taxonomy.json`, TS & Python loaders):
+  added `superseded` to `kyc_statuses` and added `kyc_upload_statuses`,
+  `kyc_scan_statuses`, and `kyc_rejection_reasons` (EN & TA labels).
+- Pure domain modules: `apps/api/app/domain/kyc_state.py` (state transitions
+  and evidence-eligibility rules) and `apps/api/app/domain/kyc_media.py`
+  (magic-byte MIME sniffing, constant-time SHA-256 hex/base64 verification,
+  printable-ASCII idempotency keys).
+- Storage adapter & config: `apps/api/app/services/kyc_storage.py`
+  (`S3KycObjectStore` targeting AWS S3 `ap-south-1` / MinIO + dev/test
+  `LocalFakeKycObjectStore`), `boto3>=1.35,<2` in `pyproject.toml`, and
+  production boot guards in `Settings._check_kyc_storage`.
+- Schema & migration `0010_kyc_evidence_lifecycle`: added upload/scan/review/
+  supersession/deletion lifecycle columns to `provider_kyc_documents`,
+  `kyc_grandfather_snapshot` table, portable ANSI CHECK constraints,
+  `uq_kyc_provider_idempotency` partial unique index, `ix_kyc_scan_queue`,
+  PostgreSQL `trg_kyc_grandfather_guard` trigger, and fail-closed downgrade
+  guard for `superseded` or non-legacy `completed` rows.
+- Upload API: `POST /api/v1/providers/{provider_id}/kyc/upload` (bounded 64 KiB
+  streaming, hard 8 MiB abort, provider row lock, active-doc & 24h quotas,
+  idempotency replay, version pinning) and `KYC_ALLOW_LEGACY_IDENTIFIER_ONLY`
+  retirement flag on `POST /{provider_id}/kyc` (`410 kyc_upload_required`).
+- Web error mappings & EN/TA dictionaries updated for all new KYC error codes.
+- CI updated (`kyc_grandfather_snapshot` in migration allowlist +
+  `tests/test_kyc_postgres_roles.py` in `postgres-concurrency`).
+
+### Verified
+
+| Command | Result |
+| --- | --- |
+| SQLite `alembic upgrade head && alembic check && alembic downgrade 0009_auth_session_mfa_verified && alembic upgrade head` | exit 0 (`No new upgrade operations detected.`) |
+| `make lint` | exit 0 (`All checks passed!`) |
+| `make secret-scan` | exit 0 (`No obvious credentials found.`) |
+| `pytest -q tests/test_kyc_domain.py tests/test_kyc_upload.py tests/test_booking_flow.py tests/test_booking_wizard.py tests/test_service_dispatch.py tests/test_payment_lifecycle.py` | exit 0 (**83 passed**, 3 Starlette 422 warnings; 130.91s) |
+| `npm --workspace @clutchd/domain run test` | exit 0 (**32 passed**, 0 skipped) |
+| `npm --workspace @clutchd/web run test` (incl. `api-errors.test.ts`) | exit 0 (**210 passed, 11 skipped**) |
+| `npm run typecheck && npm run typecheck:mobile` | exit 0 |
+| `npm run test:mobile` | exit 0 (**core 52, customer 133, provider 80 passed**) |
+| `make build` | exit 0 (Next.js 16.2.3 Turbopack, 21/21 pages) |
+
+PostgreSQL role/trigger tests (`test_kyc_postgres_roles.py`), full PG
+migrations/concurrency, Redis geocoder, Restic, Playwright, and native builds
+run in GitHub Actions CI.
+
+### Open
+
+- M2b: ClamAV malware scanner & durable lease worker.
+- M2c: Admin review transition/lock enforcement, verification gate & safe
+  rasterized PNG preview.
+- M2d: Native Provider mobile KYC upload UI & EN/TA copy.
+- M2e: Configurable DPDP retention, version-aware deletion & orphan sweeper.
+
+---
+
 ```
 ## YYYY-MM-DD — <milestone>
 

@@ -40,6 +40,7 @@ export const fuelTypes: readonly EnumDefinition[] = taxonomy.fuel_types;
 export const transmissions: readonly EnumDefinition[] = taxonomy.transmissions;
 export const cancellationReasons: readonly EnumDefinition[] = taxonomy.cancellation_reasons;
 export const kycDocumentTypes: readonly EnumDefinition[] = taxonomy.kyc_document_types;
+export const kycRejectionReasons: readonly EnumDefinition[] = taxonomy.kyc_rejection_reasons;
 
 const serviceIndex = new Map<string, ServiceDefinition & { category_id: string }>();
 for (const category of taxonomy.service_categories) {
@@ -128,6 +129,18 @@ export function kycDocumentTypeLabel(id: string, locale: Locale = "en"): string 
 
 export function kycStatusLabel(id: string, locale: Locale = "en"): string {
   return enumLabel(taxonomy.kyc_statuses, id, locale);
+}
+
+export function kycUploadStatusLabel(id: string, locale: Locale = "en"): string {
+  return enumLabel(taxonomy.kyc_upload_statuses, id, locale);
+}
+
+export function kycScanStatusLabel(id: string, locale: Locale = "en"): string {
+  return enumLabel(taxonomy.kyc_scan_statuses, id, locale);
+}
+
+export function kycRejectionReasonLabel(id: string, locale: Locale = "en"): string {
+  return enumLabel(taxonomy.kyc_rejection_reasons, id, locale);
 }
 
 export function paymentMethodLabel(id: string | null | undefined, locale: Locale = "en"): string {

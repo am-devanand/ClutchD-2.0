@@ -137,6 +137,31 @@ def expertise_ids() -> frozenset[str]:
     return frozenset(item["id"] for item in load_taxonomy()["expertise"])
 
 
+@lru_cache
+def kyc_document_type_ids() -> frozenset[str]:
+    return frozenset(item["id"] for item in load_taxonomy()["kyc_document_types"])
+
+
+@lru_cache
+def kyc_status_ids() -> frozenset[str]:
+    return frozenset(item["id"] for item in load_taxonomy()["kyc_statuses"])
+
+
+@lru_cache
+def kyc_upload_status_ids() -> frozenset[str]:
+    return frozenset(item["id"] for item in load_taxonomy()["kyc_upload_statuses"])
+
+
+@lru_cache
+def kyc_scan_status_ids() -> frozenset[str]:
+    return frozenset(item["id"] for item in load_taxonomy()["kyc_scan_statuses"])
+
+
+@lru_cache
+def kyc_rejection_reason_ids() -> frozenset[str]:
+    return frozenset(item["id"] for item in load_taxonomy()["kyc_rejection_reasons"])
+
+
 def issue_tag_to_expertise(tag: str | None) -> str | None:
     """Idempotent: accepts both an issue tag and an expertise id.
 

@@ -41,7 +41,7 @@ ENGINE = "PostgreSQL + PostGIS"
 
 # The current Alembic head. Update this whenever a migration is added, so a
 # forgotten revision is caught here instead of only in a deploy.
-HEAD_REVISION = "0009_auth_session_mfa_verified"
+HEAD_REVISION = "0010_kyc_evidence_lifecycle"
 
 # Every application table the migrations create, apart from PostGIS-owned objects.
 APP_TABLES = {
@@ -52,6 +52,7 @@ APP_TABLES = {
     "bookings",
     "deployment_identity",
     "device_tokens",
+    "kyc_grandfather_snapshot",
     "notifications",
     "outbox_events",
     "password_reset_tokens",

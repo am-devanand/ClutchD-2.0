@@ -169,8 +169,9 @@ without a session.
 | GET | `/me` | all providers owned/membered by caller |
 | GET | `/{provider_id}` | provider detail |
 | PATCH | `/{provider_id}` | owner/manager only; availability, location, profile, `expertise`, `services` (a supplied list replaces the saved rows; a services-only write unions with the saved expertise) |
-| POST | `/{provider_id}/kyc` | 201; masked identifier + file key |
-| GET | `/{provider_id}/kyc` | owner/manager/admin; status list |
+| POST | `/{provider_id}/kyc/upload` | 201 (200 on idempotent replay); bounded multipart evidence upload (PDF/JPEG/PNG, max 8 MiB, magic-byte sniff, SHA-256 verify, pinned version ID, per-provider quotas) |
+| POST | `/{provider_id}/kyc` | 201 (`evidence_required: true`) while `KYC_ALLOW_LEGACY_IDENTIFIER_ONLY=true`; `410 kyc_upload_required` when retired |
+| GET | `/{provider_id}/kyc` | owner/manager/admin; safe status summary (`upload_status`, `scan_status`, `is_legacy`, `mime_type`, `size_bytes`; never exposes `storage_key`/`file_key`) |
 
 `search` requires authentication in the current build (it is marketplace data,
 not public). `kind` must be one of the three provider kinds; `limit` 1–30.

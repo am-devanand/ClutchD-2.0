@@ -100,10 +100,21 @@ class Settings(BaseSettings):
     # from the request Host header.
     public_checkout_origin: str | None = None
 
-    # ── Uploads ─────────────────────────────────────────────────────────
+    # ── Uploads / KYC object storage ────────────────────────────────────
     upload_dir: Path = Path("./uploads")
     max_upload_mb: int = 8
     public_media_base_url: str = "http://localhost:8000"
+    kyc_storage_backend: Literal["local", "s3"] = "local"
+    kyc_storage_bucket: str | None = None
+    kyc_storage_region: str = "ap-south-1"
+    kyc_storage_endpoint_url: str | None = None
+    kyc_storage_access_key_id: str | None = None
+    kyc_storage_secret_access_key: str | None = None
+    kyc_require_versioning: bool = True
+    kyc_max_upload_bytes: int = 8_388_608
+    kyc_max_active_docs_per_provider: int = 10
+    kyc_max_uploads_per_24h: int = 20
+    kyc_allow_legacy_identifier_only: bool = True
 
     # ── Geocoder (same policy as the web tier's /api/geocode) ───────────
     # Both tiers may serve lookups, and both must share one outbound budget:
@@ -208,6 +219,22 @@ class Settings(BaseSettings):
             raise ValueError(
                 "PUBLIC_CHECKOUT_ORIGIN is required for Razorpay checkout in production"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _check_kyc_storage(self) -> "Settings":
+        if self.app_env == "production":
+            if self.kyc_storage_backend != "s3":
+                raise ValueError("KYC_STORAGE_BACKEND must be 's3' in production")
+            if not (self.kyc_storage_bucket or "").strip():
+                raise ValueError("KYC_STORAGE_BUCKET is required in production")
+            if not self.kyc_require_versioning:
+                raise ValueError("KYC_REQUIRE_VERSIONING must be true in production")
+        if self.kyc_storage_backend == "s3":
+            if not (self.kyc_storage_bucket or "").strip():
+                raise ValueError("KYC_STORAGE_BUCKET is required when KYC_STORAGE_BACKEND=s3")
+            if not (self.kyc_storage_region or "").strip():
+                raise ValueError("KYC_STORAGE_REGION is required when KYC_STORAGE_BACKEND=s3")
         return self
 
     @property
