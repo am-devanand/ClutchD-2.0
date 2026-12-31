@@ -668,6 +668,11 @@ export const en = {
   "error.unknown_service": "That service option is not available.",
   "error.virtual_garage_only": "Virtual Garage details can only be set for a Virtual Garage provider.",
   "error.invalid_virtual_garage_details": "Enter a whole-number storage capacity of 0 or more and a pickup choice.",
+  "error.physical_garage_only": "Physical Garage details can only be set for a Physical Garage provider.",
+  "error.invalid_physical_garage_details": "Enter a whole-number bay count of 0 or more.",
+  "error.member_exists": "This account is already a member of the provider team.",
+  "error.cannot_remove_owner": "The provider owner cannot be removed from the team.",
+  "error.penalty_reason_required": "A reason is required when penalizing or suspending a provider.",
   "error.out_of_area":
     "That location is outside our current Coimbatore service area.",
   "error.scheduled_too_soon":

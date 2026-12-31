@@ -76,6 +76,12 @@ class Provider(UUIDPrimaryKey, Timestamps, Base):
         cascade="all, delete-orphan",
         lazy="selectin",
     )
+    physical_garage_details: Mapped[PhysicalGarageDetails | None] = relationship(
+        back_populates="provider",
+        uselist=False,
+        cascade="all, delete-orphan",
+        lazy="selectin",
+    )
 
 
 class ProviderMember(Base):
@@ -297,3 +303,5 @@ class PhysicalGarageDetails(Base):
     )
     bay_count: Mapped[int] = mapped_column(Integer, default=0)
     opening_hours: Mapped[str | None] = mapped_column(String(80))
+
+    provider: Mapped[Provider] = relationship(back_populates="physical_garage_details")

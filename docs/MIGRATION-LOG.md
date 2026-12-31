@@ -2612,6 +2612,48 @@ run in GitHub Actions CI.
 
 ---
 
+## 2026-12-31 — M3: Provider operations (Physical Garage PATCH, earnings, team, penalties)
+
+### Changed
+
+- Added `physical_garage_details` relationship on `Provider` and back-pop on
+  `PhysicalGarageDetails` in `apps/api/app/models/provider.py`.
+- Added `PhysicalGarageDetailsOut`, `ProviderMemberIn`, `ProviderMemberOut`,
+  `ProviderEarningItemOut`, `ProviderEarningsOut`, and `ProviderPenaltyIn` in
+  `apps/api/app/schemas/__init__.py`. Enforced `bay_count`/`opening_hours` as
+  `physical_garage`-only on create and PATCH.
+- Added `_pg_payload`, Physical Garage PATCH support, `provider_earnings`
+  (captured payments only, integer paise), `list_provider_members`,
+  `add_provider_member`, `remove_provider_member`, and `set_provider_penalty`
+  in `apps/api/app/services/providers.py`.
+- Added `GET /api/v1/providers/{id}/earnings`,
+  `GET/POST /api/v1/providers/{id}/members`, and
+  `DELETE /api/v1/providers/{id}/members/{member_user_id}` (owner-only mutating
+  routes) in `apps/api/app/api/v1/providers.py`.
+- Added audited `POST /api/v1/admin/providers/{id}/penalty` (admin + MFA,
+  mandatory reason, takes provider offline immediately, optional `suspend`) in
+  `apps/api/app/api/v1/admin.py`.
+- Added EN/TA error mappings for `physical_garage_only`,
+  `invalid_physical_garage_details`, `member_exists`, `cannot_remove_owner`,
+  and `penalty_reason_required` in `apps/web/src/lib/api.ts`, `en.ts`, and
+  `ta.ts`.
+- Added `apps/api/tests/test_provider_ops.py`.
+
+### Verified
+
+- `make lint` — exit 0 (`All checks passed!`)
+- `make secret-scan` — exit 0 (`No obvious credentials found.`)
+- `git diff --check` — exit 0
+- `apps/api/.venv/bin/pytest -q apps/api/tests/test_provider_ops.py` — **3 passed** (1 Starlette 422 deprecation warning) in 6.76s
+- `apps/api/.venv/bin/pytest -q apps/api/tests/test_virtual_garage_profile.py apps/api/tests/test_service_dispatch.py` — **39 passed** (ran with `test_provider_ops.py` before fixture updates)
+
+### Open
+
+- Mobile/web UI surfaces for Physical Garage editing, earnings tab, team
+  management, and admin penalty controls follow on top of these endpoints.
+
+---
+
 ```
 ## YYYY-MM-DD — <milestone>
 

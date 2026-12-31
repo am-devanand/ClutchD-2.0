@@ -22,6 +22,8 @@ from app.domain.taxonomy import (
     expertise_ids,
 )
 from app.models import (
+    Booking,
+    Payment,
     PhysicalGarageDetails,
     Provider,
     ProviderExpertise,
@@ -63,6 +65,7 @@ def provider_payload(provider: Provider) -> dict:
         "expertise": sorted(item.expertise_id for item in provider.expertise),
         "services": sorted(item.service_id for item in provider.services),
         "virtual_garage_details": _vg_payload(provider),
+        "physical_garage_details": _pg_payload(provider),
         "created_at": provider.created_at,
     }
 
@@ -79,6 +82,16 @@ def _vg_payload(provider: Provider) -> dict | None:
         "storage_capacity": details.storage_capacity,
         "access_hours": details.access_hours,
         "pickup_available": details.pickup_available,
+    }
+
+
+def _pg_payload(provider: Provider) -> dict | None:
+    details = provider.__dict__.get("physical_garage_details")
+    if details is None:
+        return None
+    return {
+        "bay_count": details.bay_count,
+        "opening_hours": details.opening_hours,
     }
 
 def _validate_tags(expertise: list[str], services: list[str]) -> list[str]:
@@ -159,12 +172,10 @@ async def create_provider(
             pickup_available=bool(payload.pickup_available),
         )
     elif payload.kind == "physical_garage":
-        db.add(
-            PhysicalGarageDetails(
-                provider_id=provider.id,
-                bay_count=payload.bay_count or 0,
-                opening_hours=payload.opening_hours,
-            )
+        provider.physical_garage_details = PhysicalGarageDetails(
+            provider_id=provider.id,
+            bay_count=payload.bay_count or 0,
+            opening_hours=payload.opening_hours,
         )
 
     await db.flush()
@@ -219,6 +230,24 @@ async def update_provider(
                 "storage_capacity and pickup_available cannot be null",
                 status_code=422,
             )
+    pg_data = {
+        key: data.pop(key)
+        for key in ("bay_count", "opening_hours")
+        if key in data
+    }
+    if pg_data:
+        if provider.kind != "physical_garage":
+            raise ApiError(
+                "physical_garage_only",
+                "Physical Garage details can only be set on a physical_garage provider",
+                status_code=422,
+            )
+        if pg_data.get("bay_count", 0) is None:
+            raise ApiError(
+                "invalid_physical_garage_details",
+                "bay_count cannot be null",
+                status_code=422,
+            )
     for field, value in data.items():
         setattr(provider, field, value)
     if vg_data:
@@ -233,6 +262,17 @@ async def update_provider(
             provider.virtual_garage_details = details
         for field, value in vg_data.items():
             setattr(details, field, value)
+    if pg_data:
+        pg_details = provider.physical_garage_details
+        if pg_details is None:
+            pg_details = PhysicalGarageDetails(
+                provider_id=provider.id,
+                bay_count=0,
+                opening_hours=None,
+            )
+            provider.physical_garage_details = pg_details
+        for field, value in pg_data.items():
+            setattr(pg_details, field, value)
 
     if expertise is not None or services is not None:
         new_expertise = expertise if expertise is not None else [
@@ -417,3 +457,168 @@ async def review_kyc(
 
 async def provider_out(db: AsyncSession, provider: Provider) -> ProviderOut:
     return ProviderOut(**provider_payload(provider))
+
+
+async def provider_payment_summary(db: AsyncSession, provider: Provider) -> dict:
+    """Return gross captured booking-payment totals (integer paise) for owner review.
+
+    This is NOT net provider earnings or withdrawable balance: commission,
+    GST/TDS deductions and a payout ledger are not implemented yet.
+    """
+    rows = list(
+        (
+            await db.execute(
+                select(Payment)
+                .join(Booking, Booking.id == Payment.booking_id)
+                .where(
+                    Booking.provider_id == provider.id,
+                    Payment.status == "captured",
+                )
+                .order_by(Payment.captured_at.desc(), Payment.created_at.desc())
+            )
+        ).scalars()
+    )
+    by_method: dict[str, int] = {}
+    total = 0
+    for payment in rows:
+        amount = int(payment.amount_paise)
+        total += amount
+        by_method[payment.method] = by_method.get(payment.method, 0) + amount
+    return {
+        "provider_id": provider.id,
+        "currency": "INR",
+        "total_captured_payments_paise": total,
+        "captured_count": len(rows),
+        "by_method": by_method,
+        "is_net_earnings": False,
+        "is_withdrawable_balance": False,
+        "ledger_note": (
+            "Gross captured booking-payment total only. Commission, GST/TDS, "
+            "and payout ledger are not implemented yet."
+        ),
+        "recent": [
+            {
+                "payment_id": p.id,
+                "booking_id": p.booking_id,
+                "method": p.method,
+                "amount_paise": int(p.amount_paise),
+                "currency": p.currency,
+                "captured_at": p.captured_at,
+            }
+            for p in rows[:50]
+        ],
+    }
+
+
+async def list_provider_members(db: AsyncSession, provider: Provider) -> list[dict]:
+    rows = (
+        await db.execute(
+            select(ProviderMember, User)
+            .join(User, User.id == ProviderMember.user_id)
+            .where(ProviderMember.provider_id == provider.id)
+            .order_by(ProviderMember.created_at.asc())
+        )
+    ).all()
+    return [
+        {
+            "id": member.id,
+            "user_id": user.id,
+            "email": user.email,
+            "full_name": user.full_name,
+            "member_role": member.member_role,
+            "created_at": member.created_at,
+        }
+        for member, user in rows
+    ]
+
+
+async def add_provider_member(
+    db: AsyncSession, provider: Provider, *, email: str
+) -> dict:
+    normalized = email.strip().lower()
+    user = (
+        await db.execute(select(User).where(User.email == normalized))
+    ).scalar_one_or_none()
+    if user is None:
+        raise ApiError("not_found", "User account not found", status_code=404)
+    existing = (
+        await db.execute(
+            select(ProviderMember).where(
+                ProviderMember.provider_id == provider.id,
+                ProviderMember.user_id == user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        raise ApiError(
+            "member_exists",
+            "This account is already a member of the provider team",
+            status_code=409,
+        )
+    member = ProviderMember(
+        provider_id=provider.id,
+        user_id=user.id,
+        member_role="member",
+    )
+    db.add(member)
+    await db.flush()
+    return {
+        "id": member.id,
+        "user_id": user.id,
+        "email": user.email,
+        "full_name": user.full_name,
+        "member_role": member.member_role,
+        "created_at": member.created_at,
+    }
+
+
+async def remove_provider_member(
+    db: AsyncSession, provider: Provider, *, member_user_id
+) -> None:
+    if str(provider.owner_user_id) == str(member_user_id):
+        raise ApiError(
+            "cannot_remove_owner",
+            "The provider owner cannot be removed from the team",
+            status_code=409,
+        )
+    member = (
+        await db.execute(
+            select(ProviderMember).where(
+                ProviderMember.provider_id == provider.id,
+                ProviderMember.user_id == member_user_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if member is None:
+        raise ApiError("not_found", "Provider member not found", status_code=404)
+    await db.delete(member)
+    await db.flush()
+
+
+async def set_provider_penalty(
+    db: AsyncSession,
+    provider: Provider,
+    *,
+    penalized: bool,
+    suspend: bool = False,
+    reason: str | None = None,
+) -> Provider:
+    cleaned = (reason or "").strip() or None
+    if penalized and not cleaned:
+        raise ApiError(
+            "penalty_reason_required",
+            "A reason is required when penalizing or suspending a provider",
+            status_code=422,
+        )
+    provider.penalized = penalized
+    if penalized:
+        provider.available = False
+        if suspend:
+            provider.status = "suspended"
+    else:
+        if provider.status == "suspended":
+            provider.status = (
+                "verified" if provider.verified else "pending_verification"
+            )
+    await db.flush()
+    return provider
