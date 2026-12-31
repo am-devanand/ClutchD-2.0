@@ -21,6 +21,7 @@ from app.models import (
 )
 from app.schemas import (
     KycReviewIn,
+    PaymentRefundIn,
     ProviderOut,
     ProviderPenaltyIn,
     ProviderVerifyIn,
@@ -38,6 +39,8 @@ from app.services.payments import (
     TOPIC_REFUND_REQUIRED,
     TOPIC_WEBHOOK_UNKNOWN_ORDER,
     TOPIC_WEBHOOK_UNMATCHED,
+    daily_payment_summary,
+    request_or_record_refund,
 )
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_roles("admin"))])
@@ -799,6 +802,47 @@ async def sweep_expired_offers(
     return {
         "expired_offers": result.expired_offers,
         "expired_bookings": result.expired_bookings,
+    }
+
+
+@router.get("/payments/daily-summary")
+async def payment_daily_summary(
+    db: SessionDep,
+    date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+) -> dict:
+    """IST daily settlement reconciliation summary in integer paise."""
+    return await daily_payment_summary(db, day_iso=date)
+
+
+@router.post("/payments/{payment_id}/refund")
+async def admin_refund_payment(
+    payment_id: UUID,
+    payload: PaymentRefundIn,
+    db: SessionDep,
+    auth=Depends(require_roles("admin")),
+) -> dict:
+    """Queue a refund instruction or record an audited manual attestation."""
+    updated, outcome = await request_or_record_refund(
+        db,
+        payment_id,
+        actor_user_id=auth.user_id,
+        reason=payload.reason,
+        refund_reference=payload.refund_reference,
+        attestation_confirmed=payload.attestation_confirmed,
+    )
+    await db.commit()
+    return {
+        "id": updated.id,
+        "booking_id": updated.booking_id,
+        "status": updated.status,
+        "outcome": outcome,
+        "amount_paise": updated.amount_paise,
+        "currency": updated.currency,
+        "refund_reference": updated.refund_reference,
+        "refund_source": updated.refund_source,
+        "refund_attested_by_user_id": updated.refund_attested_by_user_id,
+        "manual_reconciliation_required": updated.manual_reconciliation_required,
+        "refunded_at": updated.refunded_at,
     }
 
 

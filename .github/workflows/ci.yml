@@ -286,6 +286,7 @@ jobs:
           tests/test_mfa_session_postgres.py
           tests/test_kyc_postgres_roles.py
           tests/test_kyc_postgres_concurrency.py
+          tests/test_payment_refund_concurrency.py
       - name: Payment, booking, invoice, operations, MFA session and KYC role tests (must not skip)
         run: >
           pytest -q -ra
@@ -296,6 +297,7 @@ jobs:
           tests/test_mfa_session_postgres.py
           tests/test_kyc_postgres_roles.py
           tests/test_kyc_postgres_concurrency.py
+          tests/test_payment_refund_concurrency.py
 
   backup-restore:
     name: Backup/restore drills (PostgreSQL 16 + PostGIS, local Restic)

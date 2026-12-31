@@ -97,6 +97,18 @@ class Payment(UUIDPrimaryKey, Timestamps, Base):
             postgresql_where=text("manual_reference_normalized IS NOT NULL"),
             sqlite_where=text("manual_reference_normalized IS NOT NULL"),
         ),
+        CheckConstraint(
+            "refund_source IS NULL OR refund_source IN "
+            "('manual_attestation', 'gateway_verified')",
+            name="refund_source_valid",
+        ),
+        Index(
+            "uq_payments_refund_reference_normalized",
+            "refund_reference_normalized",
+            unique=True,
+            postgresql_where=text("refund_reference_normalized IS NOT NULL"),
+            sqlite_where=text("refund_reference_normalized IS NOT NULL"),
+        ),
     )
 
     booking_id: Mapped[uuid.UUID] = mapped_column(
@@ -130,6 +142,16 @@ class Payment(UUIDPrimaryKey, Timestamps, Base):
     failure_reason: Mapped[str | None] = mapped_column(String(255))
     captured_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     refunded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Original operator/gateway refund reference and normalized unique form so
+    # one external refund cannot close two payments. ``refund_source``
+    # distinguishes manual operator attestation from future gateway-verified
+    # refund callbacks.
+    refund_reference: Mapped[str | None] = mapped_column(String(120))
+    refund_reference_normalized: Mapped[str | None] = mapped_column(String(120))
+    refund_source: Mapped[str | None] = mapped_column(String(32))
+    refund_attested_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
 
 
 class PaymentCheckoutSession(UUIDPrimaryKey, Base):

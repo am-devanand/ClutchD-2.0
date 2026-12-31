@@ -41,7 +41,7 @@ ENGINE = "PostgreSQL + PostGIS"
 
 # The current Alembic head. Update this whenever a migration is added, so a
 # forgotten revision is caught here instead of only in a deploy.
-HEAD_REVISION = "0010_kyc_evidence_lifecycle"
+HEAD_REVISION = "0011_payment_refund_evidence"
 
 # Every application table the migrations create, apart from PostGIS-owned objects.
 APP_TABLES = {
